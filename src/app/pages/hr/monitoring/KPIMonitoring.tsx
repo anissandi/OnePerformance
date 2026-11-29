@@ -107,6 +107,9 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
   }, []);
   const [search, setSearch] = useState("");
   const [unitFilter, setUnitFilter] = useState("Semua Unit");
+  const [divisiFilter, setDivisiFilter] = useState("Semua Divisi");
+  const [deptFilter, setDeptFilter] = useState("Semua Departemen");
+  const [bagianFilter, setBagianFilter] = useState("Semua Bagian");
   const [statusFilter, setStatusFilter] = useState("Semua Status");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -176,25 +179,76 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
       return { emp, kpi };
     });
   }, [filteredEmployees, tick]);
-  const filteredKPI = useMemo(() => allRows.map((r) => r.kpi), [allRows]);
+  const divisiOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          filteredEmployees
+            .filter((e) => unitFilter === "Semua Unit" || e.unit === unitFilter)
+            .map((e) => (e.division || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [filteredEmployees, unitFilter],
+  );
+  const deptOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          filteredEmployees
+            .filter((e) => unitFilter === "Semua Unit" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "Semua Divisi" || (e.division || "").trim() === divisiFilter)
+            .map((e) => (e.department || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [filteredEmployees, unitFilter, divisiFilter],
+  );
+  const bagianOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          filteredEmployees
+            .filter((e) => unitFilter === "Semua Unit" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "Semua Divisi" || (e.division || "").trim() === divisiFilter)
+            .filter((e) => deptFilter === "Semua Departemen" || (e.department || "").trim() === deptFilter)
+            .map((e) => (e.bagian || "").trim())
+            .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+        ),
+      ).sort(),
+    [filteredEmployees, unitFilter, divisiFilter, deptFilter],
+  );
 
   const rows = useMemo(() => {
     const q = search.toLowerCase();
     return allRows.filter(({ emp, kpi }) => {
-      const matchSearch = !q || emp.name.toLowerCase().includes(q) || emp.unit.toLowerCase().includes(q) || emp.division.toLowerCase().includes(q);
+      const matchSearch =
+        !q ||
+        emp.name.toLowerCase().includes(q) ||
+        emp.id.toLowerCase().includes(q) ||
+        emp.unit.toLowerCase().includes(q) ||
+        emp.division.toLowerCase().includes(q) ||
+        (emp.department ?? "").toLowerCase().includes(q) ||
+        (emp.bagian ?? "").toLowerCase().includes(q);
       const matchUnit = unitFilter === "Semua Unit" || emp.unit === unitFilter;
+      const matchDiv = divisiFilter === "Semua Divisi" || (emp.division || "").trim() === divisiFilter;
+      const matchDept = deptFilter === "Semua Departemen" || (emp.department || "").trim() === deptFilter;
+      const matchBagian = bagianFilter === "Semua Bagian" || (emp.bagian || "").trim() === bagianFilter;
       const matchStatus =
         statusFilter === "Semua Status" ||
         statusFilter === "All Status" ||
         kpi.status === statusFilter ||
         kpi.measurementStatus === statusFilter;
-      return matchSearch && matchUnit && matchStatus;
+      return matchSearch && matchUnit && matchDiv && matchDept && matchBagian && matchStatus;
     });
-  }, [allRows, search, unitFilter, statusFilter]);
+  }, [allRows, search, unitFilter, divisiFilter, deptFilter, bagianFilter, statusFilter]);
+
+  // Summary card selalu mengikuti hasil filter aktif (rows)
+  const filteredKPI = useMemo(() => rows.map((r) => r.kpi), [rows]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, unitFilter, statusFilter]);
+  }, [search, unitFilter, divisiFilter, deptFilter, bagianFilter, statusFilter]);
 
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pagedRows = useMemo(
@@ -202,7 +256,12 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
     [rows, safePage, pageSize],
   );
 
-  const hasActiveFilters = unitFilter !== "Semua Unit" || statusFilter !== "Semua Status";
+  const hasActiveFilters =
+    unitFilter !== "Semua Unit" ||
+    divisiFilter !== "Semua Divisi" ||
+    deptFilter !== "Semua Departemen" ||
+    bagianFilter !== "Semua Bagian" ||
+    (statusFilter !== "Semua Status" && statusFilter !== "All Status");
 
   const totalSubmitted = filteredKPI.filter((k) => k.status === "Validated").length;
   const totalDraft     = filteredKPI.filter((k) => k.status !== "Unsubmitted" && k.status !== "Validated").length;
@@ -228,7 +287,7 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
       {/* Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {([
-          { label: "Total Employees", value: filteredEmployees.length, sub: "registered", tone: "navy" as AnalyticsCardTone, icon: <Users className="w-5 h-5" /> },
+          { label: "Total Employees", value: rows.length, sub: "in KPI module scope", tone: "navy" as AnalyticsCardTone, icon: <Users className="w-5 h-5" /> },
           { label: "Submitted", value: totalSubmitted, sub: `${totalDraft} draft · ${totalBlm} not started`, tone: "emerald" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
           { label: "Avg. Achievement", value: `${avgAch}%`, sub: "across all active KPIs", tone: "teal" as AnalyticsCardTone, icon: <TrendingUp className="w-5 h-5" /> },
           { label: "Pending RCA", value: rcaPending, sub: "requires follow-up", tone: "rose" as AnalyticsCardTone, icon: <AlertCircle className="w-5 h-5" /> },
@@ -245,18 +304,69 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
         </div>
         <div className="flex items-center gap-2">
           <Filter className="w-3.5 h-3.5 text-gray-400" />
-          <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)} className="text-sm outline-none bg-transparent text-gray-600 cursor-pointer">
+          <select
+            value={unitFilter}
+            onChange={(e) => {
+              setUnitFilter(e.target.value);
+              setDivisiFilter("Semua Divisi");
+              setDeptFilter("Semua Departemen");
+              setBagianFilter("Semua Bagian");
+            }}
+            className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-600 cursor-pointer"
+          >
             <option value="Semua Unit">Semua Unit</option>
             {(lockedUnits ?? COMPANY_UNITS).map((u) => <option key={u}>{u}</option>)}
           </select>
         </div>
+        <select
+          value={divisiFilter}
+          onChange={(e) => {
+            setDivisiFilter(e.target.value);
+            setDeptFilter("Semua Departemen");
+            setBagianFilter("Semua Bagian");
+          }}
+          className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-600 cursor-pointer"
+        >
+          <option value="Semua Divisi">Semua Divisi</option>
+          {divisiOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select
+          value={deptFilter}
+          onChange={(e) => {
+            setDeptFilter(e.target.value);
+            setBagianFilter("Semua Bagian");
+          }}
+          className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-600 cursor-pointer"
+        >
+          <option value="Semua Departemen">Semua Departemen</option>
+          {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select
+          value={bagianFilter}
+          onChange={(e) => setBagianFilter(e.target.value)}
+          className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-600 cursor-pointer"
+        >
+          <option value="Semua Bagian">Semua Bagian</option>
+          {bagianOptions.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
         <div className="flex items-center gap-2">
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-sm outline-none bg-transparent text-gray-600 cursor-pointer">
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white text-gray-600 cursor-pointer">
             {["All Status", "Unsubmitted", "Tracking Progress", "Pending-Check", "Pending-Approver 1", "Pending-Approver 2", "Pending-Validate", "Revision", "Validated"].map((s) => <option key={s}>{s}</option>)}
           </select>
         </div>
         {hasActiveFilters && (
-          <button onClick={() => { setUnitFilter("Semua Unit"); setStatusFilter("Semua Status"); }} className="text-xs text-red-500 hover:text-red-700 underline">Reset filters</button>
+          <button
+            onClick={() => {
+              setUnitFilter("Semua Unit");
+              setDivisiFilter("Semua Divisi");
+              setDeptFilter("Semua Departemen");
+              setBagianFilter("Semua Bagian");
+              setStatusFilter("Semua Status");
+            }}
+            className="text-xs text-red-500 hover:text-red-700 underline"
+          >
+            Reset filters
+          </button>
         )}
         <span className="ml-auto text-xs text-gray-400">{rows.length} employees shown</span>
       </div>

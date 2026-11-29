@@ -6,16 +6,26 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { toast } from "sonner";
 import {
   Save, Edit2, Building2, ChevronRight, ChevronDown, ArrowLeft, Eye, Send, Layers, Lock,
-  CheckCircle2, Clock, X, RefreshCw, Users, Archive, RotateCcw, Sparkles, AlertTriangle, TrendingUp, Percent,
+  CheckCircle2, Clock, X, RefreshCw, Users, Archive, RotateCcw, Sparkles, AlertTriangle, TrendingUp, Percent, BarChart2,
 } from "lucide-react";
 import { ANALYTICS_CARD_TONES, AnalyticsStatCard, type AnalyticsCardTone } from "../../components/AnalyticsStatCard";
 import { Tooltip as UiTooltip, TooltipContent as UiTooltipContent, TooltipTrigger as UiTooltipTrigger } from "../../components/ui/tooltip";
 import {
-  ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis,
+  ResponsiveContainer, ComposedChart, BarChart, Bar, Line, XAxis, YAxis,
   CartesianGrid, Tooltip, Legend, Dot,
 } from "recharts";
 import { loadPersistedState, safeGetLocalRaw, savePersistedState, syncToSupabase } from "../../services/supabaseClient";
-import { canonicalizeCompanyUnitName, isExcludedFromAppraisalCalibration, loadManagedUsers, useAuthStore } from "../../store/authStore";
+import {
+  canonicalizeCompanyUnitName,
+  isExcludedFromAppraisalCalibration,
+  isSameCompanyUnit,
+  loadManagedUsers,
+  resolveUserAllowedModules,
+  useAuthStore,
+} from "../../store/authStore";
+import { evaluateEmployeeKPITracking } from "../employee/KPIPage";
+import { getKpiMonthStatuses } from "../shared/appraisalWorkflowStore";
+import { resolveGradeForScore } from "../shared/scoringWeightStore";
 import { archiveUsers, EOY_ARCHIVE_REASON, loadArchivedUsers } from "../../store/archiveStore";
 import {
   CALIBRATION_GROUPS,
@@ -2673,7 +2683,8 @@ function UnitDetail({
             {[
               { value: "start", label: "HC Awal Tahun (SOY)", icon: Users, idle: "bg-[#EBF2FA]/70 text-[#2F5597] border-[#C9DCF0]", active: "bg-[#2F5597] text-white border-[#2F5597] shadow-xs" },
               { value: "end", label: "HC Akhir Tahun (EOY)", icon: CheckCircle2, idle: "bg-[#E6F3F1]/70 text-[#1D6863] border-[#B8DDD8]", active: "bg-[#248277] text-white border-[#248277] shadow-xs" },
-              { value: "summary", label: "Summary", icon: TrendingUp, idle: "bg-[#FDF3E7]/70 text-[#9A5B13] border-[#F3CFA4]", active: "bg-[#C07A28] text-white border-[#C07A28] shadow-xs" },
+              { value: "summary", label: "Headcount Summary", icon: TrendingUp, idle: "bg-[#FDF3E7]/70 text-[#9A5B13] border-[#F3CFA4]", active: "bg-[#C07A28] text-white border-[#C07A28] shadow-xs" },
+              { value: "kpi-summary", label: "KPI Summary (YTD)", icon: BarChart2, idle: "bg-sky-50/80 text-sky-800 border-sky-200", active: "bg-[#1A284F] text-white border-[#1A284F] shadow-xs" },
             ].map((t) => {
               const IconComp = t.icon;
               const isAct = hcTab === t.value;
@@ -2889,6 +2900,11 @@ function UnitDetail({
         {!embedded && (
           <Tabs.Content value="summary">
             <HeadcountSummary unit={unit} hideBagian={hideBagian} />
+          </Tabs.Content>
+        )}
+        {!embedded && (
+          <Tabs.Content value="kpi-summary">
+            <CompanyUnitKpiYtdSummary unit={unit} />
           </Tabs.Content>
         )}
       </Tabs.Root>
@@ -4454,7 +4470,7 @@ function GroupDetail({
   onSubmitGroupSoy: (committedGroup: CalibrationGroupSetting, committedMemberUnits: CompanyUnit[]) => void;
   onResetGroupSoy: () => void;
 }) {
-  const [hcTab, setHcTab] = useState<"start" | "end" | "summary">("start");
+  const [hcTab, setHcTab] = useState<"start" | "end" | "summary" | "kpi-summary">("start");
   const [soyEditMode, setSoyEditMode] = useState(false);
   const [soyPageMode, setSoyPageMode] = useState<PageMode>("edit");
   const [soySaved, setSoySaved] = useState(false);
@@ -5087,13 +5103,14 @@ function GroupDetail({
         </div>
       ) : null}
 
-      {/* Sub-Tabs: HC Awal Tahun (SOY) | HC Akhir Tahun (EOY) | Summary */}
-      <Tabs.Root value={hcTab} onValueChange={(v) => setHcTab(v as "start" | "end" | "summary")} className="space-y-6">
+      {/* Sub-Tabs: HC Awal Tahun (SOY) | HC Akhir Tahun (EOY) | Headcount Summary | KPI Summary (YTD) */}
+      <Tabs.Root value={hcTab} onValueChange={(v) => setHcTab(v as "start" | "end" | "summary" | "kpi-summary")} className="space-y-6">
         <Tabs.List aria-label="Pengaturan Headcount Group" className="flex flex-wrap gap-2 border-b border-gray-200 pb-2.5">
           {[
             { value: "start", label: "HC Awal Tahun (SOY)", icon: Users, idle: "bg-[#EBF2FA]/70 text-[#2F5597] border-[#C9DCF0]", active: "bg-[#2F5597] text-white border-[#2F5597] shadow-xs" },
             { value: "end", label: "HC Akhir Tahun (EOY)", icon: CheckCircle2, idle: "bg-[#E6F3F1]/70 text-[#1D6863] border-[#B8DDD8]", active: "bg-[#248277] text-white border-[#248277] shadow-xs" },
-            { value: "summary", label: "Summary", icon: TrendingUp, idle: "bg-[#FDF3E7]/70 text-[#9A5B13] border-[#F3CFA4]", active: "bg-[#C07A28] text-white border-[#C07A28] shadow-xs" },
+            { value: "summary", label: "Headcount Summary", icon: TrendingUp, idle: "bg-[#FDF3E7]/70 text-[#9A5B13] border-[#F3CFA4]", active: "bg-[#C07A28] text-white border-[#C07A28] shadow-xs" },
+            { value: "kpi-summary", label: "KPI Summary (YTD)", icon: BarChart2, idle: "bg-sky-50/80 text-sky-800 border-sky-200", active: "bg-[#1A284F] text-white border-[#1A284F] shadow-xs" },
           ].map((t) => {
             const IconComp = t.icon;
             const isAct = hcTab === t.value;
@@ -5438,9 +5455,751 @@ function GroupDetail({
         <Tabs.Content value="summary">
           <GroupHeadcountSummary group={group} memberUnits={memberUnits} soyApproval={soyApproval} />
         </Tabs.Content>
+
+        {/* TAB 4: KPI SUMMARY (YTD) */}
+        <Tabs.Content value="kpi-summary">
+          <GroupKpiYtdSummary group={group} memberUnits={memberUnits} />
+        </Tabs.Content>
       </Tabs.Root>
     </div>
   );
 }
+
+// ─── KPI Summary (YTD) — Group & Company Units (Auto-Synced) ──────────────────
+
+const CALIBRATION_KPI_YTD_SYNC_KEY = "pa_calibration_kpi_ytd_summary_v1";
+const KPI_GRADE_KEYS = ["A+", "A", "B", "C", "D", "E"] as const;
+
+interface DivisionKpiYtdSummaryRow {
+  division: string;
+  eligibleHC: number;
+  trackedHC: number;
+  avgValidatedMonths: number;
+  avgYtdScore: number;
+  avgGrade: string;
+  gradeCounts: Record<string, number>;
+}
+
+interface UnitKpiYtdSummaryRow {
+  unitId: string;
+  unitName: string;
+  unitCode: string;
+  groupName: string;
+  eligibleHC: number;
+  trackedHC: number;
+  participationPct: number;
+  avgValidatedMonths: number;
+  avgYtdScore: number;
+  avgGrade: string;
+  gradeCounts: Record<string, number>;
+  divisions: DivisionKpiYtdSummaryRow[];
+  syncedAt: string;
+}
+
+function computeUnitKpiYtdSummary(unit: CompanyUnit, groupName: string): UnitKpiYtdSummaryRow {
+  const archivedList = loadArchivedUsers();
+  const archivedSet = new Set(
+    archivedList.map((a) => {
+      const comp = canonicalizeCompanyUnitName(a.user.company ?? "").trim().toLowerCase();
+      const ref = String(a.user.regNo || a.user.employeeId || "").trim().toLowerCase();
+      return `${comp}::${ref}`;
+    }),
+  );
+  const canonUnit = canonicalizeCompanyUnitName(unit.name);
+  const eligibleUsers = loadManagedUsers().filter((u) => {
+    if (u.status !== "Active") return false;
+    if (isExcludedFromAppraisalCalibration(u)) return false;
+    if (!isSameCompanyUnit(u.company, canonUnit)) return false;
+    const refKey = `${canonicalizeCompanyUnitName(u.company).trim().toLowerCase()}::${String(u.regNo || u.employeeId || "").trim().toLowerCase()}`;
+    if (archivedSet.has(refKey)) return false;
+    return resolveUserAllowedModules(u).includes("KPI (Setting/Measurement)");
+  });
+
+  const gradeCounts: Record<string, number> = { "A+": 0, A: 0, B: 0, C: 0, D: 0, E: 0 };
+  const divBucket = new Map<
+    string,
+    {
+      eligibleHC: number;
+      trackedHC: number;
+      validatedMonthsSum: number;
+      ytdScores: number[];
+      gradeCounts: Record<string, number>;
+    }
+  >();
+
+  let trackedHC = 0;
+  let validatedMonthsTotal = 0;
+  const trackedScores: number[] = [];
+
+  for (const u of eligibleUsers) {
+    const divName = (u.division || "Lainnya").trim() || "Lainnya";
+    if (!divBucket.has(divName)) {
+      divBucket.set(divName, {
+        eligibleHC: 0,
+        trackedHC: 0,
+        validatedMonthsSum: 0,
+        ytdScores: [],
+        gradeCounts: { "A+": 0, A: 0, B: 0, C: 0, D: 0, E: 0 },
+      });
+    }
+    const dStat = divBucket.get(divName)!;
+    dStat.eligibleHC += 1;
+
+    const evalKpi = evaluateEmployeeKPITracking(u.employeeId);
+    const valMonths = getKpiMonthStatuses(u.employeeId).filter((m) => m.state === "validated").length;
+    validatedMonthsTotal += valMonths;
+    dStat.validatedMonthsSum += valMonths;
+
+    if (evalKpi.hasAnyTrackingData || evalKpi.ytdScore > 0) {
+      trackedHC += 1;
+      dStat.trackedHC += 1;
+      trackedScores.push(evalKpi.ytdScore);
+      dStat.ytdScores.push(evalKpi.ytdScore);
+      const g = resolveGradeForScore(evalKpi.ytdScore, canonUnit);
+      if (gradeCounts[g] !== undefined) gradeCounts[g] += 1;
+      if (dStat.gradeCounts[g] !== undefined) dStat.gradeCounts[g] += 1;
+    }
+  }
+
+  const avgYtdScore =
+    trackedScores.length > 0
+      ? Math.round((trackedScores.reduce((a, b) => a + b, 0) / trackedScores.length) * 10) / 10
+      : 0;
+  const avgValidatedMonths =
+    eligibleUsers.length > 0 ? Math.round((validatedMonthsTotal / eligibleUsers.length) * 10) / 10 : 0;
+  const avgGrade = trackedScores.length > 0 ? resolveGradeForScore(avgYtdScore, canonUnit) : "—";
+  const participationPct =
+    eligibleUsers.length > 0 ? Math.round((trackedHC / eligibleUsers.length) * 1000) / 10 : 0;
+
+  const divisions: DivisionKpiYtdSummaryRow[] = Array.from(divBucket.entries())
+    .map(([division, st]) => {
+      const dAvg =
+        st.ytdScores.length > 0
+          ? Math.round((st.ytdScores.reduce((a, b) => a + b, 0) / st.ytdScores.length) * 10) / 10
+          : 0;
+      return {
+        division,
+        eligibleHC: st.eligibleHC,
+        trackedHC: st.trackedHC,
+        avgValidatedMonths:
+          st.eligibleHC > 0 ? Math.round((st.validatedMonthsSum / st.eligibleHC) * 10) / 10 : 0,
+        avgYtdScore: dAvg,
+        avgGrade: st.ytdScores.length > 0 ? resolveGradeForScore(dAvg, canonUnit) : "—",
+        gradeCounts: st.gradeCounts,
+      };
+    })
+    .sort((a, b) => b.eligibleHC - a.eligibleHC || a.division.localeCompare(b.division));
+
+  return {
+    unitId: unit.id,
+    unitName: canonUnit,
+    unitCode: unit.code,
+    groupName,
+    eligibleHC: eligibleUsers.length,
+    trackedHC,
+    participationPct,
+    avgValidatedMonths,
+    avgYtdScore,
+    avgGrade,
+    gradeCounts,
+    divisions,
+    syncedAt: new Date().toISOString(),
+  };
+}
+
+function persistSyncedUnitKpiSummaries(rows: UnitKpiYtdSummaryRow[]) {
+  if (rows.length === 0) return;
+  try {
+    const existing = loadPersistedState<Record<string, UnitKpiYtdSummaryRow>>(CALIBRATION_KPI_YTD_SYNC_KEY, {});
+    let changed = false;
+    const next: Record<string, UnitKpiYtdSummaryRow> = { ...(existing ?? {}) };
+    for (const r of rows) {
+      const prev = next[r.unitName];
+      const same =
+        prev &&
+        prev.eligibleHC === r.eligibleHC &&
+        prev.trackedHC === r.trackedHC &&
+        prev.avgYtdScore === r.avgYtdScore &&
+        prev.avgValidatedMonths === r.avgValidatedMonths &&
+        prev.divisions.length === r.divisions.length;
+      if (!same) {
+        next[r.unitName] = r;
+        changed = true;
+      }
+    }
+    if (changed) {
+      savePersistedState(CALIBRATION_KPI_YTD_SYNC_KEY, next);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function KpiScoreBadge({ score, grade, unitName }: { score: number; grade: string; unitName?: string }) {
+  if (grade === "—") {
+    return <span className="text-xs text-gray-400 font-medium">Belum ada data</span>;
+  }
+  const hex = resolveGradeColorHex(grade, unitName) ?? GRADE_COLORS[grade] ?? "#1A284F";
+  return (
+    <div className="inline-flex items-center gap-2">
+      <span className="text-sm font-bold text-[#1A284F] tabular-nums">{score.toFixed(1)}%</span>
+      <span
+        className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-black text-white shadow-2xs"
+        style={{ backgroundColor: hex }}
+      >
+        {grade}
+      </span>
+    </div>
+  );
+}
+
+function GroupKpiYtdSummary({
+  group,
+  memberUnits,
+}: {
+  group: CalibrationGroupSetting;
+  memberUnits: CompanyUnit[];
+}) {
+  const [tick, setTick] = useState(0);
+  const [expandedUnitName, setExpandedUnitName] = useState<string | null>(null);
+
+  useEffect(() => {
+    const refresh = () => setTick((t) => t + 1);
+    window.addEventListener("appraisal-updated", refresh);
+    window.addEventListener("pa-auth-updated", refresh);
+    window.addEventListener("pa-db-hydrated", refresh);
+    window.addEventListener("pa-employees-imported", refresh);
+    return () => {
+      window.removeEventListener("appraisal-updated", refresh);
+      window.removeEventListener("pa-auth-updated", refresh);
+      window.removeEventListener("pa-db-hydrated", refresh);
+      window.removeEventListener("pa-employees-imported", refresh);
+    };
+  }, []);
+
+  const unitSummaries = useMemo(() => {
+    void tick;
+    return memberUnits.map((u) => computeUnitKpiYtdSummary(u, group.name));
+  }, [memberUnits, group.name, tick]);
+
+  // Otomatis insert / sinkronkan hasil summary tiap Unit Usaha ke store Company Units
+  useEffect(() => {
+    persistSyncedUnitKpiSummaries(unitSummaries);
+  }, [unitSummaries]);
+
+  const groupTotals = useMemo(() => {
+    const eligibleHC = unitSummaries.reduce((s, u) => s + u.eligibleHC, 0);
+    const trackedHC = unitSummaries.reduce((s, u) => s + u.trackedHC, 0);
+    const weightedScoreNum = unitSummaries.reduce((s, u) => s + u.avgYtdScore * u.trackedHC, 0);
+    const avgYtdScore = trackedHC > 0 ? Math.round((weightedScoreNum / trackedHC) * 10) / 10 : 0;
+    const avgValidatedMonths =
+      eligibleHC > 0
+        ? Math.round(
+            (unitSummaries.reduce((s, u) => s + u.avgValidatedMonths * u.eligibleHC, 0) / eligibleHC) * 10,
+          ) / 10
+        : 0;
+    const avgGrade = trackedHC > 0 ? resolveGradeForScore(avgYtdScore, memberUnits[0]?.name) : "—";
+    const participationPct = eligibleHC > 0 ? Math.round((trackedHC / eligibleHC) * 1000) / 10 : 0;
+    const gradeCounts: Record<string, number> = { "A+": 0, A: 0, B: 0, C: 0, D: 0, E: 0 };
+    for (const u of unitSummaries) {
+      for (const g of KPI_GRADE_KEYS) {
+        gradeCounts[g] += u.gradeCounts[g] ?? 0;
+      }
+    }
+    return { eligibleHC, trackedHC, participationPct, avgYtdScore, avgValidatedMonths, avgGrade, gradeCounts };
+  }, [unitSummaries, memberUnits]);
+
+  const chartData = useMemo(
+    () =>
+      unitSummaries.map((u) => ({
+        name: u.unitCode || u.unitName,
+        fullName: u.unitName,
+        avgYtd: u.avgYtdScore,
+        partisipasi: u.participationPct,
+        trackedHC: u.trackedHC,
+        eligibleHC: u.eligibleHC,
+      })),
+    [unitSummaries],
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Banner sinkronisasi otomatis ke Company Units */}
+      <div className="flex items-center justify-between gap-3 flex-wrap rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50/90 via-white to-emerald-50/50 px-5 py-3.5">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[#1A284F] text-white flex items-center justify-center shrink-0">
+            <BarChart2 className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-[#1A284F]">
+              KPI Summary (YTD) — Konsolidasi {group.name} &amp; Breakdown Unit Usaha
+            </h3>
+            <p className="text-xs text-gray-600 mt-0.5">
+              Ringkasan pencapaian KPI Tracking (YTD) konsolidasi {group.name} dan breakdown per Unit Usaha otomatis ter-insert pada tab <strong>KPI Summary (YTD)</strong> di menu <strong>Company Units</strong>.
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
+          <CheckCircle2 className="w-3.5 h-3.5" /> Auto-Synced ke Company Units
+        </span>
+      </div>
+
+      {/* Stat Cards Summary per Group */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <AnalyticsStatCard
+          title={`Unit Usaha (${group.name})`}
+          value={unitSummaries.length}
+          subtitle={`${groupTotals.eligibleHC.toLocaleString()} peserta KPI aktif`}
+          icon={<Building2 className="w-5 h-5" />}
+          tone="navy"
+          index={0}
+        />
+        <AnalyticsStatCard
+          title="Partisipasi KPI Tracking"
+          value={`${groupTotals.trackedHC.toLocaleString()} / ${groupTotals.eligibleHC.toLocaleString()}`}
+          subtitle={`${groupTotals.participationPct}% karyawan aktif telah tracking`}
+          icon={<Users className="w-5 h-5" />}
+          tone="teal"
+          index={1}
+        />
+        <AnalyticsStatCard
+          title="Rata-rata Pencapaian KPI (YTD)"
+          value={groupTotals.trackedHC > 0 ? `${groupTotals.avgYtdScore.toFixed(1)}%` : "—"}
+          subtitle={groupTotals.avgGrade !== "—" ? `Grade Rata-rata Group: ${groupTotals.avgGrade}` : "Belum ada realisasi KPI"}
+          icon={<TrendingUp className="w-5 h-5" />}
+          tone="emerald"
+          index={2}
+        />
+        <AnalyticsStatCard
+          title="Rata-rata Bulan Validated"
+          value={`${groupTotals.avgValidatedMonths} / 12`}
+          subtitle="Bulan KPI Tracking Full Approved"
+          icon={<CheckCircle2 className="w-5 h-5" />}
+          tone="terracotta"
+          index={3}
+        />
+      </div>
+
+      {/* Grafik Perbandingan Pencapaian KPI Tracking YTD Antar Unit Usaha */}
+      <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm">
+        <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
+          <div>
+            <h4 className="text-sm font-bold text-[#1A284F]">
+              Perbandingan Pencapaian KPI Tracking (YTD) per Unit Usaha — {group.name}
+            </h4>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Rata-rata skor pencapaian KPI YTD (%) vs tingkat partisipasi pengisian per Unit Usaha
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-gray-500">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded-sm bg-[#1A284F]" /> Avg. KPI YTD (%)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded-sm bg-[#0EA5E9]" /> Partisipasi Tracking (%)
+            </span>
+          </div>
+        </div>
+        <div className="h-64 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} margin={{ top: 8, right: 16, left: -12, bottom: 4 }} barGap={6}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#EEF2F6" />
+              <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#334155", fontWeight: 600 }} tickLine={false} axisLine={false} />
+              <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11, fill: "#64748B" }} tickLine={false} axisLine={false} />
+              <Tooltip
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const d = payload[0].payload as (typeof chartData)[number];
+                  return (
+                    <div className="bg-white border border-gray-200 rounded-xl px-3.5 py-2.5 shadow-lg text-xs space-y-1">
+                      <p className="font-bold text-[#1A284F]">{d.fullName}</p>
+                      <p className="text-gray-600">
+                        Avg. KPI YTD: <strong className="text-emerald-700">{d.avgYtd.toFixed(1)}%</strong>
+                      </p>
+                      <p className="text-gray-600">
+                        Partisipasi Tracking: <strong className="text-sky-700">{d.partisipasi.toFixed(1)}%</strong> ({d.trackedHC}/{d.eligibleHC})
+                      </p>
+                    </div>
+                  );
+                }}
+              />
+              <Bar dataKey="avgYtd" name="Avg. KPI YTD (%)" fill="#1A284F" radius={[6, 6, 0, 0]} maxBarSize={38} />
+              <Bar dataKey="partisipasi" name="Partisipasi (%)" fill="#0EA5E9" radius={[6, 6, 0, 0]} maxBarSize={38} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Tabel Summary per Group & Breakdown per Unit Usaha */}
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-3.5 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h4 className="text-sm font-bold">Summary Group &amp; Breakdown Pencapaian KPI Tracking (YTD) per Unit Usaha</h4>
+            <p className="text-[11px] text-blue-100 mt-0.5">
+              Klik baris Unit Usaha untuk melihat breakdown pencapaian KPI Tracking (YTD) per Divisi
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-white/15 text-xs font-semibold">
+            {unitSummaries.length} Unit Usaha
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider">
+                <th className="px-4 py-3">Unit Usaha</th>
+                <th className="px-3 py-3 text-center">Peserta KPI</th>
+                <th className="px-3 py-3 text-center">Sudah Tracking</th>
+                <th className="px-3 py-3 text-center">Partisipasi</th>
+                <th className="px-3 py-3 text-center">Avg. Bulan Validated</th>
+                <th className="px-4 py-3 text-center">Avg. Pencapaian YTD</th>
+                {KPI_GRADE_KEYS.map((g) => (
+                  <th key={g} className="px-2.5 py-3 text-center">
+                    <span
+                      className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[10px] font-black text-white"
+                      style={{ backgroundColor: GRADE_COLORS[g] }}
+                    >
+                      {g}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {unitSummaries.map((row, idx) => {
+                const isExpanded = expandedUnitName === row.unitName;
+                return (
+                  <React.Fragment key={row.unitId}>
+                    <tr
+                      onClick={() => setExpandedUnitName(isExpanded ? null : row.unitName)}
+                      className={`cursor-pointer transition-colors ${EXTRA_SOFT_ROW_PALETTE[idx % EXTRA_SOFT_ROW_PALETTE.length]}`}
+                    >
+                      <td className="px-4 py-3 font-semibold text-[#1A284F]">
+                        <div className="flex items-center gap-2">
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-[#1A284F] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+                          )}
+                          <span>{row.unitName}</span>
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-gray-200 text-gray-500">
+                            {row.unitCode}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-center font-semibold text-gray-700 tabular-nums">{row.eligibleHC}</td>
+                      <td className="px-3 py-3 text-center font-semibold text-emerald-700 tabular-nums">{row.trackedHC}</td>
+                      <td className="px-3 py-3 text-center font-semibold text-sky-700 tabular-nums">{row.participationPct.toFixed(1)}%</td>
+                      <td className="px-3 py-3 text-center text-gray-600 tabular-nums">{row.avgValidatedMonths} / 12</td>
+                      <td className="px-4 py-3 text-center">
+                        <KpiScoreBadge score={row.avgYtdScore} grade={row.avgGrade} unitName={row.unitName} />
+                      </td>
+                      {KPI_GRADE_KEYS.map((g) => (
+                        <td key={g} className="px-2.5 py-3 text-center font-semibold text-gray-700 tabular-nums">
+                          {row.gradeCounts[g] ?? 0}
+                        </td>
+                      ))}
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-slate-50/70">
+                        <td colSpan={12} className="px-6 py-4">
+                          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                            <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+                              <span className="text-[11px] font-bold text-[#1A284F] uppercase tracking-wider">
+                                Breakdown Divisi — {row.unitName}
+                              </span>
+                              <span className="text-[11px] text-gray-500">{row.divisions.length} Divisi</span>
+                            </div>
+                            {row.divisions.length === 0 ? (
+                              <p className="p-4 text-center text-xs text-gray-400">Belum ada peserta KPI aktif di unit ini.</p>
+                            ) : (
+                              <table className="w-full text-xs border-collapse">
+                                <thead>
+                                  <tr className="border-b border-gray-100 text-gray-500 text-[11px]">
+                                    <th className="px-4 py-2 text-left">Divisi</th>
+                                    <th className="px-3 py-2 text-center">Peserta KPI</th>
+                                    <th className="px-3 py-2 text-center">Sudah Tracking</th>
+                                    <th className="px-3 py-2 text-center">Avg. Bulan Validated</th>
+                                    <th className="px-4 py-2 text-center">Avg. Pencapaian YTD</th>
+                                    {KPI_GRADE_KEYS.map((g) => (
+                                      <th key={g} className="px-2 py-2 text-center">{g}</th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-50">
+                                  {row.divisions.map((dv) => (
+                                    <tr key={dv.division} className="hover:bg-gray-50/70">
+                                      <td className="px-4 py-2 font-medium text-gray-800">{dv.division}</td>
+                                      <td className="px-3 py-2 text-center tabular-nums">{dv.eligibleHC}</td>
+                                      <td className="px-3 py-2 text-center text-emerald-700 font-semibold tabular-nums">{dv.trackedHC}</td>
+                                      <td className="px-3 py-2 text-center text-gray-600 tabular-nums">{dv.avgValidatedMonths} / 12</td>
+                                      <td className="px-4 py-2 text-center">
+                                        <KpiScoreBadge score={dv.avgYtdScore} grade={dv.avgGrade} unitName={row.unitName} />
+                                      </td>
+                                      {KPI_GRADE_KEYS.map((g) => (
+                                        <td key={g} className="px-2 py-2 text-center tabular-nums text-gray-600">{dv.gradeCounts[g] ?? 0}</td>
+                                      ))}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+              {/* Baris Total / Summary Konsolidasi Group */}
+              <tr className="bg-[#1A284F]/8 border-t-2 border-[#1A284F]/25 font-bold text-[#1A284F]">
+                <td className="px-4 py-3.5">
+                  Total / Summary Konsolidasi {group.name}
+                </td>
+                <td className="px-3 py-3.5 text-center tabular-nums">{groupTotals.eligibleHC}</td>
+                <td className="px-3 py-3.5 text-center text-emerald-800 tabular-nums">{groupTotals.trackedHC}</td>
+                <td className="px-3 py-3.5 text-center text-sky-800 tabular-nums">{groupTotals.participationPct.toFixed(1)}%</td>
+                <td className="px-3 py-3.5 text-center tabular-nums">{groupTotals.avgValidatedMonths} / 12</td>
+                <td className="px-4 py-3.5 text-center">
+                  <KpiScoreBadge score={groupTotals.avgYtdScore} grade={groupTotals.avgGrade} unitName={memberUnits[0]?.name} />
+                </td>
+                {KPI_GRADE_KEYS.map((g) => (
+                  <td key={g} className="px-2.5 py-3.5 text-center tabular-nums">{groupTotals.gradeCounts[g] ?? 0}</td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CompanyUnitKpiYtdSummary({ unit }: { unit: CompanyUnit }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const refresh = () => setTick((t) => t + 1);
+    window.addEventListener("appraisal-updated", refresh);
+    window.addEventListener("pa-auth-updated", refresh);
+    window.addEventListener("pa-db-hydrated", refresh);
+    window.addEventListener("pa-employees-imported", refresh);
+    return () => {
+      window.removeEventListener("appraisal-updated", refresh);
+      window.removeEventListener("pa-auth-updated", refresh);
+      window.removeEventListener("pa-db-hydrated", refresh);
+      window.removeEventListener("pa-employees-imported", refresh);
+    };
+  }, []);
+
+  const parentGroup = getCalibrationGroupByUnitName(unit.name);
+  const groupName = parentGroup?.name ?? "Group";
+
+  // Hitung live & otomatis simpan/sinkronkan dengan data Group induknya
+  const { unitSummary, siblingSummaries, groupAvgYtd, groupEligibleHC, groupTrackedHC } = useMemo(() => {
+    void tick;
+    const allDefaultUnits = buildDynamicDefaultCompanyUnits();
+    const groupUnits = parentGroup
+      ? allDefaultUnits.filter((cu) =>
+          parentGroup.unitNames.some((un) => isSameCompanyUnit(un, cu.name)),
+        )
+      : [unit];
+    const effectiveList = groupUnits.some((cu) => isSameCompanyUnit(cu.name, unit.name))
+      ? groupUnits
+      : [unit, ...groupUnits];
+    const summaries = effectiveList.map((cu) => computeUnitKpiYtdSummary(cu, groupName));
+    const current =
+      summaries.find((s) => isSameCompanyUnit(s.unitName, unit.name)) ??
+      computeUnitKpiYtdSummary(unit, groupName);
+    const gEligible = summaries.reduce((acc, s) => acc + s.eligibleHC, 0);
+    const gTracked = summaries.reduce((acc, s) => acc + s.trackedHC, 0);
+    const gWeighted = summaries.reduce((acc, s) => acc + s.avgYtdScore * s.trackedHC, 0);
+    const gAvg = gTracked > 0 ? Math.round((gWeighted / gTracked) * 10) / 10 : 0;
+    return {
+      unitSummary: current,
+      siblingSummaries: summaries,
+      groupAvgYtd: gAvg,
+      groupEligibleHC: gEligible,
+      groupTrackedHC: gTracked,
+    };
+  }, [unit, parentGroup, groupName, tick]);
+
+  useEffect(() => {
+    persistSyncedUnitKpiSummaries(siblingSummaries);
+  }, [siblingSummaries]);
+
+  return (
+    <div className="space-y-6">
+      {/* Info Auto-Insert dari Group */}
+      <div className="flex items-center justify-between gap-3 flex-wrap rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50/90 via-white to-slate-50 px-5 py-3.5">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[#1A284F] text-white flex items-center justify-center shrink-0">
+            <Layers className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-[#1A284F]">
+              KPI Summary (YTD) — {unitSummary.unitName} ({groupName})
+            </h3>
+            <p className="text-xs text-gray-600 mt-0.5">
+              Otomatis ter-insert &amp; tersinkron dari konsolidasi KPI Tracking <strong>{groupName}</strong> ({groupTrackedHC}/{groupEligibleHC} karyawan tracking · Avg Group YTD:{" "}
+              <strong>{groupTrackedHC > 0 ? `${groupAvgYtd.toFixed(1)}%` : "—"}</strong>).
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-xs font-semibold">
+          <CheckCircle2 className="w-3.5 h-3.5" /> Terintegrasi dengan {groupName}
+        </span>
+      </div>
+
+      {/* Stat Cards Unit Usaha */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <AnalyticsStatCard
+          title="Peserta KPI Unit"
+          value={unitSummary.eligibleHC}
+          subtitle={unitSummary.unitName}
+          icon={<Users className="w-5 h-5" />}
+          tone="navy"
+          index={0}
+        />
+        <AnalyticsStatCard
+          title="Sudah Tracking KPI"
+          value={`${unitSummary.trackedHC} / ${unitSummary.eligibleHC}`}
+          subtitle={`${unitSummary.participationPct.toFixed(1)}% partisipasi unit`}
+          icon={<CheckCircle2 className="w-5 h-5" />}
+          tone="teal"
+          index={1}
+        />
+        <AnalyticsStatCard
+          title="Avg. Pencapaian KPI Unit (YTD)"
+          value={unitSummary.trackedHC > 0 ? `${unitSummary.avgYtdScore.toFixed(1)}%` : "—"}
+          subtitle={unitSummary.avgGrade !== "—" ? `Grade Rata-rata Unit: ${unitSummary.avgGrade}` : "Belum ada realisasi KPI"}
+          icon={<TrendingUp className="w-5 h-5" />}
+          tone="emerald"
+          index={2}
+        />
+        <AnalyticsStatCard
+          title={`Avg. Pencapaian ${groupName} (YTD)`}
+          value={groupTrackedHC > 0 ? `${groupAvgYtd.toFixed(1)}%` : "—"}
+          subtitle={`Pembanding konsolidasi ${siblingSummaries.length} Unit Usaha`}
+          icon={<BarChart2 className="w-5 h-5" />}
+          tone="terracotta"
+          index={3}
+        />
+      </div>
+
+      {/* Tabel Posisi Unit di dalam Group */}
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-3 bg-slate-50 border-b border-gray-200 flex items-center justify-between flex-wrap gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-[#1A284F]">
+            Ringkasan {groupName} &amp; Posisi {unitSummary.unitName}
+          </span>
+          <span className="text-xs text-gray-500">Baris unit aktif ditandai sorotan biru</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="border-b border-gray-200 bg-white text-gray-500 font-semibold">
+                <th className="px-4 py-2.5">Unit Usaha</th>
+                <th className="px-3 py-2.5 text-center">Peserta KPI</th>
+                <th className="px-3 py-2.5 text-center">Sudah Tracking</th>
+                <th className="px-3 py-2.5 text-center">Partisipasi</th>
+                <th className="px-3 py-2.5 text-center">Avg. Bulan Validated</th>
+                <th className="px-4 py-2.5 text-center">Avg. Pencapaian YTD</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {siblingSummaries.map((s) => {
+                const isCurrent = isSameCompanyUnit(s.unitName, unit.name);
+                return (
+                  <tr key={s.unitName} className={isCurrent ? "bg-sky-50/80 font-semibold" : "hover:bg-gray-50/60"}>
+                    <td className="px-4 py-2.5 text-[#1A284F]">
+                      <div className="flex items-center gap-2">
+                        <span>{s.unitName}</span>
+                        {isCurrent && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#1A284F] text-white text-[10px] font-bold">
+                            Unit Ini
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-center tabular-nums">{s.eligibleHC}</td>
+                    <td className="px-3 py-2.5 text-center text-emerald-700 tabular-nums">{s.trackedHC}</td>
+                    <td className="px-3 py-2.5 text-center text-sky-700 tabular-nums">{s.participationPct.toFixed(1)}%</td>
+                    <td className="px-3 py-2.5 text-center text-gray-600 tabular-nums">{s.avgValidatedMonths} / 12</td>
+                    <td className="px-4 py-2.5 text-center">
+                      <KpiScoreBadge score={s.avgYtdScore} grade={s.avgGrade} unitName={s.unitName} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Breakdown Pencapaian KPI YTD per Divisi pada Unit Usaha Ini */}
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-3.5 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h4 className="text-sm font-bold">Breakdown Pencapaian KPI Tracking (YTD) per Divisi — {unitSummary.unitName}</h4>
+            <p className="text-[11px] text-blue-100 mt-0.5">
+              Rekapitulasi otomatis berdasarkan transaksi KPI Tracking karyawan aktif di {unitSummary.unitName}
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full bg-white/15 text-xs font-semibold">
+            {unitSummary.divisions.length} Divisi
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          {unitSummary.divisions.length === 0 ? (
+            <p className="p-8 text-center text-xs text-gray-400">
+              Belum ada peserta KPI aktif pada {unitSummary.unitName}.
+            </p>
+          ) : (
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider">
+                  <th className="px-4 py-3">Divisi</th>
+                  <th className="px-3 py-3 text-center">Peserta KPI</th>
+                  <th className="px-3 py-3 text-center">Sudah Tracking</th>
+                  <th className="px-3 py-3 text-center">Avg. Bulan Validated</th>
+                  <th className="px-4 py-3 text-center">Avg. Pencapaian YTD</th>
+                  {KPI_GRADE_KEYS.map((g) => (
+                    <th key={g} className="px-2.5 py-3 text-center">
+                      <span
+                        className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[10px] font-black text-white"
+                        style={{ backgroundColor: GRADE_COLORS[g] }}
+                      >
+                        {g}
+                      </span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {unitSummary.divisions.map((dv, idx) => (
+                  <tr key={dv.division} className={EXTRA_SOFT_ROW_PALETTE[idx % EXTRA_SOFT_ROW_PALETTE.length]}>
+                    <td className="px-4 py-3 font-semibold text-gray-800">{dv.division}</td>
+                    <td className="px-3 py-3 text-center tabular-nums">{dv.eligibleHC}</td>
+                    <td className="px-3 py-3 text-center font-semibold text-emerald-700 tabular-nums">{dv.trackedHC}</td>
+                    <td className="px-3 py-3 text-center text-gray-600 tabular-nums">{dv.avgValidatedMonths} / 12</td>
+                    <td className="px-4 py-3 text-center">
+                      <KpiScoreBadge score={dv.avgYtdScore} grade={dv.avgGrade} unitName={unitSummary.unitName} />
+                    </td>
+                    {KPI_GRADE_KEYS.map((g) => (
+                      <td key={g} className="px-2.5 py-3 text-center font-semibold text-gray-700 tabular-nums">
+                        {dv.gradeCounts[g] ?? 0}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 import { getMasterCompanyLocations, MASTER_COMPANY_UPDATED_EVENT } from "./settings/masterCompanyStore";
 import { resolveGradeColorHex } from "../shared/scoringWeightStore";

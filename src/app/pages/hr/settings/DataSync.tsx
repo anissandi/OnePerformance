@@ -204,6 +204,11 @@ export function DataSyncPage() {
   const [selectedUnit, setSelectedUnit] = useState<string>(COMPANY_UNIT_LOCATIONS[0].company);
   const [users, setUsers] = useState<ManagedUser[]>(() => loadManagedUsers());
   const [searchQuery, setSearchQuery] = useState("");
+  const [divisiFilter, setDivisiFilter] = useState("ALL");
+  const [deptFilter, setDeptFilter] = useState("ALL");
+  const [bagianFilter, setBagianFilter] = useState("ALL");
+  const [roleFilter, setRoleFilter] = useState("ALL");
+  const [groupingFilter, setGroupingFilter] = useState("ALL");
   const [importMode, setImportMode] = useState<"merge" | "update_clear_tx" | "replace_all_trial">("merge");
   const [uploadPlan, setUploadPlan] = useState<ParsedUploadPlan | null>(null);
   const [confirmStep, setConfirmStep] = useState<1 | 2>(1);
@@ -400,7 +405,10 @@ export function DataSyncPage() {
           const cleanRegNoCell = rawRegNoCell === "-" || rawRegNoCell === "—" ? "" : rawRegNoCell;
           if (!name || (!empId && !cleanRegNoCell)) continue;
 
-          const no = String(r["No"] ?? idx + 1).trim();
+          // Kolom No dinamis & berurutan (1, 2, 3, ...) apabila user lupa memberi nomor urut pada Excel
+          const rawNoVal = String(r["No"] ?? "").trim();
+          const seqNumber = importedRows.length + 1;
+          const no = /^\d+$/.test(rawNoVal) && Number(rawNoVal) > 0 ? rawNoVal : String(seqNumber);
           const effectiveEmpId = empId || cleanRegNoCell;
           const regNo = cleanRegNoCell || effectiveEmpId;
           const division = String(r["Divisi"] ?? r["Division"] ?? "Staff Management").trim();
@@ -498,6 +506,7 @@ export function DataSyncPage() {
             role: inferredRole,
             groupings: rawGrouping ? grouping : prev?.groupings || grouping,
             status: importMode === "replace_all_trial" ? "Active" : (prev?.status ?? "Active"),
+            appraisalStatus: importMode === "replace_all_trial" ? "Active" : (prev?.appraisalStatus ?? "Active"),
             lastLogin: importMode === "replace_all_trial" ? "" : (prev?.lastLogin ?? ""),
             isHrUnitChecker: inferredRole === "HR Unit" ? true : (importMode === "replace_all_trial" ? false : prev?.isHrUnitChecker),
             isHrIcfValidator:
@@ -710,9 +719,41 @@ export function DataSyncPage() {
     return found ? `${regNo} · ${found.name}` : regNo;
   };
 
-  const filteredUsers = users.filter((u) => {
-    const unitOk = selectedUnit === "ALL" || u.company === selectedUnit;
-    if (!unitOk) return false;
+  const unitScopedUsers = users.filter((u) => selectedUnit === "ALL" || u.company === selectedUnit);
+  const divisiOptions = Array.from(new Set(unitScopedUsers.map((u) => (u.division || "").trim()).filter(Boolean))).sort();
+  const deptOptions = Array.from(
+    new Set(
+      unitScopedUsers
+        .filter((u) => divisiFilter === "ALL" || (u.division || "").trim() === divisiFilter)
+        .map((u) => (u.department || "").trim())
+        .filter(Boolean),
+    ),
+  ).sort();
+  const bagianOptions = Array.from(
+    new Set(
+      unitScopedUsers
+        .filter((u) => divisiFilter === "ALL" || (u.division || "").trim() === divisiFilter)
+        .filter((u) => deptFilter === "ALL" || (u.department || "").trim() === deptFilter)
+        .map((u) => (u.bagian || "").trim())
+        .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+    ),
+  ).sort();
+  const roleOptions = Array.from(new Set(unitScopedUsers.map((u) => String(u.role || "Employee").trim()).filter(Boolean))).sort();
+  const groupingOptions = Array.from(new Set(unitScopedUsers.map((u) => (u.groupings || "").trim()).filter(Boolean))).sort();
+
+  const hasTableTagFilter =
+    divisiFilter !== "ALL" ||
+    deptFilter !== "ALL" ||
+    bagianFilter !== "ALL" ||
+    roleFilter !== "ALL" ||
+    groupingFilter !== "ALL";
+
+  const filteredUsers = unitScopedUsers.filter((u) => {
+    if (divisiFilter !== "ALL" && (u.division || "").trim() !== divisiFilter) return false;
+    if (deptFilter !== "ALL" && (u.department || "").trim() !== deptFilter) return false;
+    if (bagianFilter !== "ALL" && (u.bagian || "").trim() !== bagianFilter) return false;
+    if (roleFilter !== "ALL" && String(u.role || "Employee").trim() !== roleFilter) return false;
+    if (groupingFilter !== "ALL" && (u.groupings || "").trim() !== groupingFilter) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -888,7 +929,14 @@ export function DataSyncPage() {
               <Building2 className="w-4 h-4 text-gray-500" />
               <select
                 value={selectedUnit}
-                onChange={(e) => setSelectedUnit(e.target.value)}
+                onChange={(e) => {
+                  setSelectedUnit(e.target.value);
+                  setDivisiFilter("ALL");
+                  setDeptFilter("ALL");
+                  setBagianFilter("ALL");
+                  setRoleFilter("ALL");
+                  setGroupingFilter("ALL");
+                }}
                 className="text-xs font-semibold text-gray-700 bg-transparent focus:outline-none"
               >
                 <option value="ALL" disabled={importMode === "replace_all_trial"}>
@@ -955,6 +1003,7 @@ export function DataSyncPage() {
               <Users className="w-4 h-4 text-[#1A284F]" />
               <span>
                 Menampilkan <strong>{filteredUsers.length}</strong> karyawan terdaftar
+                {unitScopedUsers.length !== filteredUsers.length ? ` (dari ${unitScopedUsers.length})` : ""}
               </span>
             </div>
             <div className="relative w-72">
@@ -967,6 +1016,93 @@ export function DataSyncPage() {
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:border-[#1A284F]"
               />
             </div>
+          </div>
+
+          {/* Tag Filter di atas tabel: Divisi, Departemen, Bagian, Role, Groupings */}
+          <div className="flex items-center gap-2 flex-wrap mb-3 pb-3 border-b border-gray-100">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Filter:</span>
+            {[
+              {
+                label: "Divisi",
+                value: divisiFilter,
+                options: divisiOptions,
+                tone: "bg-sky-50/80 border-sky-200 text-sky-900",
+                onChange: (v: string) => {
+                  setDivisiFilter(v);
+                  setDeptFilter("ALL");
+                  setBagianFilter("ALL");
+                },
+              },
+              {
+                label: "Departemen",
+                value: deptFilter,
+                options: deptOptions,
+                tone: "bg-teal-50/80 border-teal-200 text-teal-900",
+                onChange: (v: string) => {
+                  setDeptFilter(v);
+                  setBagianFilter("ALL");
+                },
+              },
+              {
+                label: "Bagian",
+                value: bagianFilter,
+                options: bagianOptions,
+                tone: "bg-emerald-50/80 border-emerald-200 text-emerald-900",
+                onChange: setBagianFilter,
+              },
+              {
+                label: "Role",
+                value: roleFilter,
+                options: roleOptions,
+                tone: "bg-amber-50/80 border-amber-200 text-amber-900",
+                onChange: setRoleFilter,
+              },
+              {
+                label: "Groupings",
+                value: groupingFilter,
+                options: groupingOptions,
+                tone: "bg-slate-100 border-slate-200 text-slate-800",
+                onChange: setGroupingFilter,
+              },
+            ].map((flt) => (
+              <label
+                key={flt.label}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                  flt.value !== "ALL" ? "bg-[#1A284F] text-white border-[#1A284F]" : flt.tone
+                }`}
+              >
+                <span>{flt.label}:</span>
+                <select
+                  value={flt.value}
+                  onChange={(e) => flt.onChange(e.target.value)}
+                  className="bg-transparent focus:outline-none cursor-pointer font-bold max-w-[160px] truncate [color-scheme:light]"
+                >
+                  <option value="ALL" className="bg-white text-gray-800">
+                    Semua ({flt.options.length})
+                  </option>
+                  {flt.options.map((opt) => (
+                    <option key={opt} value={opt} className="bg-white text-gray-800">
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            {hasTableTagFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDivisiFilter("ALL");
+                  setDeptFilter("ALL");
+                  setBagianFilter("ALL");
+                  setRoleFilter("ALL");
+                  setGroupingFilter("ALL");
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" /> Reset Tag Filter
+              </button>
+            )}
           </div>
 
           <div className="overflow-x-auto border border-gray-200 rounded-xl max-h-[340px]">
@@ -983,7 +1119,7 @@ export function DataSyncPage() {
               <tbody className="divide-y divide-gray-100">
                 {filteredUsers.map((u, idx) => (
                   <tr key={u.id} className="hover:bg-gray-50/80">
-                    <td className="px-3 py-2 text-gray-500">{u.no ?? idx + 1}</td>
+                    <td className="px-3 py-2 text-gray-500 font-semibold tabular-nums">{idx + 1}</td>
                     <td className="px-3 py-2 font-mono font-semibold text-[#1A284F]">
                       {u.regNo || u.employeeId}
                     </td>

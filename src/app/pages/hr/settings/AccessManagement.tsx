@@ -420,7 +420,7 @@ export const MENU_STRUCTURE: MenuItem[] = [
     ]
   },
   { id: "history",   label: "PA Cycle History" },
-  { id: "documents", label: "Documents" },
+  { id: "documents", label: "User Guide" },
   {
     id: "feedback", label: "Feedback",
     children: [
@@ -1246,7 +1246,7 @@ function deepClone<T>(obj: T): T {
 interface PermRowProps {
   item: MenuItem;
   depth: number;
-  perms: RolePermissions;
+  selectedPermsList: RolePermissions[];
   onChange: (id: string, key: keyof Permission, val: boolean) => void;
   expanded: Set<string>;
   toggleExpand: (id: string) => void;
@@ -1258,13 +1258,21 @@ function matchSearch(item: MenuItem, q: string): boolean {
   return item.children?.some(c => matchSearch(c, q)) ?? false;
 }
 
-function PermRow({ item, depth, perms, onChange, expanded, toggleExpand, search }: PermRowProps) {
+function PermRow({ item, depth, selectedPermsList, onChange, expanded, toggleExpand, search }: PermRowProps) {
   const q = search.toLowerCase();
   if (q && !matchSearch(item, q)) return null;
 
   const hasChildren = item.children && item.children.length > 0;
   const isExpanded = expanded.has(item.id);
-  const perm = perms[item.id] ?? { view: false, create: false, edit: false, delete: false, approve: false };
+  const getCellState = (key: keyof Permission): "all" | "none" | "indeterminate" => {
+    if (selectedPermsList.length === 0) return "none";
+    const checkedCount = selectedPermsList.filter(
+      (rp) => (rp[item.id] ?? EMPTY_PERM)[key],
+    ).length;
+    if (checkedCount === 0) return "none";
+    if (checkedCount === selectedPermsList.length) return "all";
+    return "indeterminate";
+  };
 
   return (
     <>
@@ -1283,11 +1291,9 @@ function PermRow({ item, depth, perms, onChange, expanded, toggleExpand, search 
         </td>
         {PERM_KEYS.map(key => (
           <td key={key} className="px-4 py-2.5 text-center">
-            <input
-              type="checkbox"
-              checked={perm[key]}
-              onChange={e => onChange(item.id, key, e.target.checked)}
-              className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
+            <IndeterminateCheckbox
+              state={getCellState(key)}
+              onChange={val => onChange(item.id, key, val)}
             />
           </td>
         ))}
@@ -1297,7 +1303,7 @@ function PermRow({ item, depth, perms, onChange, expanded, toggleExpand, search 
           key={child.id}
           item={child}
           depth={depth + 1}
-          perms={perms}
+          selectedPermsList={selectedPermsList}
           onChange={onChange}
           expanded={expanded}
           toggleExpand={toggleExpand}
@@ -1309,25 +1315,30 @@ function PermRow({ item, depth, perms, onChange, expanded, toggleExpand, search 
 }
 
 interface SaveModalProps {
-  role: Role;
+  roles: Role[];
   onConfirm: () => void;
   onClose: () => void;
 }
 
-function SaveModal({ role, onConfirm, onClose }: SaveModalProps) {
+function SaveModal({ roles, onConfirm, onClose }: SaveModalProps) {
+  const rolesLabel = roles.join(", ");
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-sm mx-4 p-6" onClick={e => e.stopPropagation()}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-md mx-4 p-6" onClick={e => e.stopPropagation()}>
         <div className="flex items-center gap-3 mb-4">
           <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center">
             <Shield size={18} className="text-blue-600" />
           </div>
           <div>
             <h2 className="font-semibold text-gray-800">Save Changes</h2>
-            <p className="text-sm text-gray-500">Update access for <span className="font-medium">{role}</span>?</p>
+            <p className="text-sm text-gray-500">
+              Update access for <span className="font-medium">{roles.length} Role{roles.length > 1 ? "s" : ""}</span>?
+            </p>
           </div>
         </div>
-        <p className="text-sm text-gray-600 mb-5">This will update the permissions for all users with the <strong>{role}</strong> role across the system.</p>
+        <p className="text-sm text-gray-600 mb-5 leading-relaxed">
+          Perubahan hak akses akan disimpan sekaligus untuk role: <strong>{rolesLabel}</strong>.
+        </p>
         <div className="flex justify-end gap-2">
           <button onClick={onClose} className="px-4 py-2 text-sm border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50">Cancel</button>
           <button onClick={() => { onConfirm(); onClose(); }} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-1.5">
@@ -2162,7 +2173,21 @@ function AddGroupModal({ existingGroups, onAdd, onClose }: AddGroupModalProps) {
 export function AccessManagementPage() {
   const [mainTab, setMainTab] = useState<"role" | "group">("role");
   const [roles, setRoles] = useState<Role[]>(() => loadAccessRoles());
-  const [activeRole, setActiveRole] = useState<Role>("Administrator");
+  const [selectedRoles, setSelectedRoles] = useState<Role[]>(["Administrator"]);
+  const activeRole: Role = selectedRoles[0] ?? roles[0] ?? "Administrator";
+  const setActiveRole = (nextRole: Role) => {
+    setSelectedRoles([nextRole]);
+  };
+  const toggleRoleChecked = (role: Role) => {
+    setSaved(false);
+    setSelectedRoles((prev) => {
+      if (prev.includes(role)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((r) => r !== role);
+      }
+      return [...prev, role];
+    });
+  };
   const [permissions, setPermissions] = useState<Record<Role, RolePermissions>>(() => loadRolePermissionsMap());
   const [roleMetaMap, setRoleMetaMap] = useState<Record<Role, AccessRoleMetadata>>(() => loadAccessRoleMetadataMap());
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(getAllExpandableIds()));
@@ -2205,85 +2230,95 @@ export function AccessManagementPage() {
 
   function handleChange(menuId: string, key: keyof Permission, val: boolean) {
     setSaved(false);
+    const descendants = findDescendantIds(menuId);
+    const ancestors = val ? findAncestorIds(menuId) : [];
     setPermissions(prev => {
-      const rolePerm = { ...(prev[activeRole] ?? emptyPermissions()) };
-      const currentItemPerm = rolePerm[menuId] ?? { ...EMPTY_PERM };
-      rolePerm[menuId] = {
-        ...currentItemPerm,
-        [key]: val,
-        // Jika mencentang create/edit/delete/approve, otomatis view = true
-        ...(val && key !== "view" ? { view: true } : {}),
-      };
-
-      // Cascade ke seluruh descendant (sub-menu) jika menuId adalah parent
-      const descendants = findDescendantIds(menuId);
-      for (const descId of descendants) {
-        const descPerm = rolePerm[descId] ?? { ...EMPTY_PERM };
-        rolePerm[descId] = {
-          ...descPerm,
+      const nextMap = { ...prev };
+      const targets = selectedRoles.length > 0 ? selectedRoles : [activeRole];
+      for (const r of targets) {
+        const rolePerm = { ...(nextMap[r] ?? emptyPermissions()) };
+        const currentItemPerm = rolePerm[menuId] ?? { ...EMPTY_PERM };
+        rolePerm[menuId] = {
+          ...currentItemPerm,
           [key]: val,
           ...(val && key !== "view" ? { view: true } : {}),
         };
-      }
-
-      // Jika mencentang true pada child, pastikan seluruh parent memiliki view = true (dan key = true bila relevan)
-      if (val) {
-        const ancestors = findAncestorIds(menuId);
-        for (const ancId of ancestors) {
-          const ancPerm = rolePerm[ancId] ?? { ...EMPTY_PERM };
-          rolePerm[ancId] = {
-            ...ancPerm,
-            view: true,
-            ...(key === "view" ? { view: true } : {}),
+        for (const descId of descendants) {
+          const descPerm = rolePerm[descId] ?? { ...EMPTY_PERM };
+          rolePerm[descId] = {
+            ...descPerm,
+            [key]: val,
+            ...(val && key !== "view" ? { view: true } : {}),
           };
         }
+        if (val) {
+          for (const ancId of ancestors) {
+            const ancPerm = rolePerm[ancId] ?? { ...EMPTY_PERM };
+            rolePerm[ancId] = {
+              ...ancPerm,
+              view: true,
+              ...(key === "view" ? { view: true } : {}),
+            };
+          }
+        }
+        nextMap[r] = rolePerm;
       }
-
-      return {
-        ...prev,
-        [activeRole]: rolePerm,
-      };
+      return nextMap;
     });
   }
 
   function handleReset() {
     setSaved(false);
-    const isBuiltin = (BUILTIN_ROLES as string[]).includes(activeRole);
-    const resetRolePerms = isBuiltin
-      ? deepClone(BUILTIN_DEFAULTS[activeRole as BuiltinRole])
-      : emptyPermissions();
+    const targets = selectedRoles.length > 0 ? selectedRoles : [activeRole];
     setPermissions(prev => {
-      const next = { ...prev, [activeRole]: resetRolePerms };
-      savePersistedState(ACCESS_PERMS_KEY, next, {
-        kind: "role-permissions",
-        role: activeRole,
-        permissions: resetRolePerms,
-        audit: {
-          action: "Update",
-          module: "HR Settings",
-          subModule: "Access Management",
-          description: `Reset access permissions for role ${activeRole} to default`,
-        },
-      });
+      const next = { ...prev };
+      for (const r of targets) {
+        const isBuiltin = (BUILTIN_ROLES as string[]).includes(r);
+        next[r] = isBuiltin ? deepClone(BUILTIN_DEFAULTS[r as BuiltinRole]) : emptyPermissions();
+      }
+      for (const [idx, r] of targets.entries()) {
+        savePersistedState(ACCESS_PERMS_KEY, next, {
+          kind: "role-permissions",
+          role: r,
+          permissions: next[r],
+          ...(idx === targets.length - 1
+            ? {
+                audit: {
+                  action: "Update",
+                  module: "HR Settings",
+                  subModule: "Access Management",
+                  description: `Reset access permissions for role(s): ${targets.join(", ")} to default`,
+                },
+              }
+            : {}),
+        });
+      }
       queueMicrotask(() => window.dispatchEvent(new Event(ACCESS_UPDATED_EVENT)));
       return next;
     });
   }
 
   function handleSaveConfirm() {
-    const rolePerm = permissions[activeRole] ?? emptyPermissions();
+    const targets = selectedRoles.length > 0 ? selectedRoles : [activeRole];
     savePersistedState(ACCESS_ROLES_KEY, roles);
-    savePersistedState(ACCESS_PERMS_KEY, permissions, {
-      kind: "role-permissions",
-      role: activeRole,
-      permissions: rolePerm,
-      audit: {
-        action: "Update",
-        module: "HR Settings",
-        subModule: "Access Management",
-        description: `Saved access permissions for role ${activeRole}`,
-      },
-    });
+    for (const [idx, r] of targets.entries()) {
+      const rolePerm = permissions[r] ?? emptyPermissions();
+      savePersistedState(ACCESS_PERMS_KEY, permissions, {
+        kind: "role-permissions",
+        role: r,
+        permissions: rolePerm,
+        ...(idx === targets.length - 1
+          ? {
+              audit: {
+                action: "Update",
+                module: "HR Settings",
+                subModule: "Access Management",
+                description: `Saved access permissions for role(s): ${targets.join(", ")}`,
+              },
+            }
+          : {}),
+      });
+    }
     queueMicrotask(() => window.dispatchEvent(new Event(ACCESS_UPDATED_EVENT)));
     setSaved(true);
   }
@@ -2291,21 +2326,38 @@ export function AccessManagementPage() {
   function handleCheckAllColumn(key: keyof Permission, val: boolean) {
     setSaved(false);
     const ids = allMenuIds();
+    const targets = selectedRoles.length > 0 ? selectedRoles : [activeRole];
     setPermissions(prev => {
-      const rolePerm = { ...prev[activeRole] };
-      ids.forEach(id => {
-        rolePerm[id] = { ...(rolePerm[id] ?? { ...EMPTY_PERM }), [key]: val };
-      });
-      return { ...prev, [activeRole]: rolePerm };
+      const next = { ...prev };
+      for (const r of targets) {
+        const rolePerm = { ...(next[r] ?? emptyPermissions()) };
+        ids.forEach(id => {
+          rolePerm[id] = {
+            ...(rolePerm[id] ?? { ...EMPTY_PERM }),
+            [key]: val,
+            ...(val && key !== "view" ? { view: true } : {}),
+          };
+        });
+        next[r] = rolePerm;
+      }
+      return next;
     });
   }
 
   function getColumnCheckState(key: keyof Permission): "all" | "none" | "indeterminate" {
     const ids = allMenuIds();
-    const rolePerm = permissions[activeRole] ?? {};
-    const checkedCount = ids.filter(id => (rolePerm[id] ?? EMPTY_PERM)[key]).length;
+    const targets = selectedRoles.length > 0 ? selectedRoles : [activeRole];
+    const totalCells = ids.length * targets.length;
+    if (totalCells === 0) return "none";
+    let checkedCount = 0;
+    for (const r of targets) {
+      const rolePerm = permissions[r] ?? {};
+      for (const id of ids) {
+        if ((rolePerm[id] ?? EMPTY_PERM)[key]) checkedCount++;
+      }
+    }
     if (checkedCount === 0) return "none";
-    if (checkedCount === ids.length) return "all";
+    if (checkedCount === totalCells) return "all";
     return "indeterminate";
   }
 
@@ -2581,32 +2633,71 @@ export function AccessManagementPage() {
 
       {mainTab === "role" && (
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm mb-4">
-        <div className="flex items-center gap-1 p-3 border-b border-gray-100 flex-wrap">
-          {roles.map(role => (
-            <button
-              key={role}
-              onClick={() => { setActiveRole(role); setSaved(false); }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                activeRole === role
-                  ? "bg-blue-600 text-white shadow-sm"
-                  : "text-gray-600 hover:bg-gray-50"
-              }`}
-            >
-              <Shield size={14} />
-              {role}
-            </button>
-          ))}
-          <div className="flex-1" />
-          <button
-            onClick={() => setShowAddAccess(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium rounded-lg border border-dashed border-indigo-300 text-indigo-600 hover:bg-indigo-50 transition-colors"
-          >
-            <Plus size={14} />
-            Add New Access
-          </button>
-          <span className={`ml-2 text-xs font-medium px-2.5 py-1 rounded-full border ${roleColor}`}>
-            Editing: {activeRole}
-          </span>
+        <div className="p-3.5 border-b border-gray-100 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-xs text-gray-500">
+              <span className="font-semibold text-[#1A284F]">Pilih Satu atau Lebih Role (Checklist Multi-Role):</span>
+              <span>Centang beberapa role sekaligus untuk menerapkan hak akses yang sama secara bersamaan.</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSaved(false);
+                  setSelectedRoles([...roles]);
+                }}
+                className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 transition-colors cursor-pointer"
+              >
+                Pilih Semua Role
+              </button>
+              {selectedRoles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaved(false);
+                    setSelectedRoles([activeRole]);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-gray-600 text-xs font-semibold hover:bg-gray-50 transition-colors cursor-pointer"
+                >
+                  Reset ke 1 Role ({activeRole})
+                </button>
+              )}
+              <button
+                onClick={() => setShowAddAccess(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-dashed border-indigo-300 text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
+              >
+                <Plus size={13} />
+                Add New Access
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {roles.map(role => {
+              const isChecked = selectedRoles.includes(role);
+              return (
+                <label
+                  key={role}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors cursor-pointer select-none ${
+                    isChecked
+                      ? "bg-[#1A284F] text-white border-[#1A284F] shadow-xs"
+                      : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleRoleChecked(role)}
+                    className="w-3.5 h-3.5 rounded accent-sky-500 cursor-pointer"
+                  />
+                  <span>{role}</span>
+                </label>
+              );
+            })}
+            <div className="flex-1" />
+            <span className={`text-xs font-semibold px-3 py-1 rounded-full border ${selectedRoles.length > 1 ? "bg-sky-50 text-sky-800 border-sky-200" : roleColor}`}>
+              Editing ({selectedRoles.length}): {selectedRoles.join(", ")}
+            </span>
+          </div>
         </div>
 
         {/* Toolbar */}
@@ -2635,12 +2726,13 @@ export function AccessManagementPage() {
           <div className="flex-1" />
           <button
             onClick={() => setShowEditRole(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-indigo-200 bg-indigo-50/60 rounded-lg text-indigo-700 hover:bg-indigo-100"
-            title="Edit Role Settings (Headcount & Verification)"
+            disabled={selectedRoles.length !== 1}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-indigo-200 bg-indigo-50/60 rounded-lg text-indigo-700 hover:bg-indigo-100 disabled:opacity-45 disabled:cursor-not-allowed"
+            title={selectedRoles.length === 1 ? "Edit Role Settings (Headcount & Verification)" : "Pilih 1 Role untuk mengubah metadata Headcount & Verification"}
           >
             <Edit2 size={13} /> Edit Role
           </button>
-          {!isBuiltinActive && (
+          {selectedRoles.length === 1 && !isBuiltinActive && (
             <button
               onClick={() => handleDeleteRole(activeRole)}
               className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-red-200 rounded-lg text-red-500 hover:bg-red-50"
@@ -2664,7 +2756,7 @@ export function AccessManagementPage() {
 
         {saved && (
           <div className="mx-4 mb-3 px-4 py-2.5 bg-green-50 border border-green-200 rounded-lg text-sm text-green-700 flex items-center gap-2">
-            <span className="font-medium">Saved!</span> Permissions for <strong>{activeRole}</strong> have been updated successfully.
+            <span className="font-medium">Saved!</span> Permissions for <strong>{selectedRoles.join(", ")}</strong> have been updated successfully.
           </div>
         )}
 
@@ -2693,7 +2785,9 @@ export function AccessManagementPage() {
                   key={item.id}
                   item={item}
                   depth={0}
-                  perms={permissions[activeRole] ?? emptyPermissions()}
+                  selectedPermsList={(selectedRoles.length > 0 ? selectedRoles : [activeRole]).map(
+                    (r) => permissions[r] ?? emptyPermissions(),
+                  )}
                   onChange={handleChange}
                   expanded={expanded}
                   toggleExpand={toggleExpand}
@@ -2894,7 +2988,7 @@ export function AccessManagementPage() {
 
       {showSave && (
         <SaveModal
-          role={activeRole}
+          roles={selectedRoles.length > 0 ? selectedRoles : [activeRole]}
           onConfirm={handleSaveConfirm}
           onClose={() => setShowSave(false)}
         />

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { RouterProvider } from "react-router";
 import { Toaster } from "sonner";
 import { router } from "./routes";
+import { SessionGreetingModals } from "./components/SessionGreetingModals";
 import { hasWarmLocalAuthCache, waitForFastAuthBoot } from "./services/supabaseClient";
 
 export default function App() {
@@ -33,6 +34,7 @@ export default function App() {
   return (
     <>
       <RouterProvider router={router} />
+      <SessionGreetingModals />
       <Toaster position="top-right" richColors closeButton />
     </>
   );

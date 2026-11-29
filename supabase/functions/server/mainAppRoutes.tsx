@@ -169,6 +169,7 @@ async function upsertPaUserSafe(client: SupabaseClient, u: Record<string, unknow
     role: String(u.role || "Employee"),
     groupings: String(u.groupings ?? "Operasional"),
     status: String(u.status ?? "Active"),
+    appraisal_status: (u.appraisalStatus ?? u.appraisal_status) === "Inactive" ? "Inactive" : "Active",
     last_login: String(u.lastLogin ?? ""),
     reg_no_ap1: apPair.regNoAp1,
     reg_no_ap2: apPair.regNoAp2,
@@ -215,6 +216,7 @@ async function upsertPaUserSafe(client: SupabaseClient, u: Record<string, unknow
   const { error } = await client.from("pa_users").upsert(fullRow);
   if (error) {
     const {
+      appraisal_status: _as,
       checker_units: _cu,
       managed_units: _mu,
       is_kpi_business_checker: _ikbc,

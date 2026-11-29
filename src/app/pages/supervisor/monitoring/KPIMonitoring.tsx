@@ -1076,6 +1076,9 @@ export function SupervisorMonitoringKPI() {
   }, []);
   const [search, setSearch]     = useState("");
   const [unitFilter, setUnitFilter] = useState("All Units");
+  const [divisiFilter, setDivisiFilter] = useState("All Divisions");
+  const [deptFilter, setDeptFilter] = useState("All Departments");
+  const [bagianFilter, setBagianFilter] = useState("All Bagian");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [kpiModal, setKpiModal] = useState<{ rec: KPIRecord; empName: string } | null>(null);
@@ -1089,6 +1092,45 @@ export function SupervisorMonitoringKPI() {
   const unitOptions = useMemo(
     () => Array.from(new Set(allowedTeamEmployees.map((e) => e.unit).filter(Boolean))).sort(),
     [allowedTeamEmployees],
+  );
+  const divisiOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .map((e) => (e.division || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter],
+  );
+  const deptOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+            .map((e) => (e.department || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter, divisiFilter],
+  );
+  const bagianOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+            .filter((e) => deptFilter === "All Departments" || (e.department || "").trim() === deptFilter)
+            .map((e) => (e.bagian || "").trim())
+            .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter, divisiFilter, deptFilter],
   );
   const allTeamRows = useMemo(() => {
     const wfByEmp = loadWorkflowRecordsByEmployeeMap();
@@ -1139,28 +1181,40 @@ export function SupervisorMonitoringKPI() {
     const q = search.toLowerCase();
     return allTeamRows.filter(({ emp }) => {
       if (unitFilter !== "All Units" && emp.unit !== unitFilter) return false;
+      if (divisiFilter !== "All Divisions" && (emp.division || "").trim() !== divisiFilter) return false;
+      if (deptFilter !== "All Departments" && (emp.department || "").trim() !== deptFilter) return false;
+      if (bagianFilter !== "All Bagian" && (emp.bagian || "").trim() !== bagianFilter) return false;
       if (!q) return true;
       return (
         emp.name.toLowerCase().includes(q) ||
         emp.id.toLowerCase().includes(q) ||
         emp.unit.toLowerCase().includes(q) ||
-        (emp.division || "").toLowerCase().includes(q)
+        (emp.division || "").toLowerCase().includes(q) ||
+        (emp.department || "").toLowerCase().includes(q) ||
+        (emp.bagian || "").toLowerCase().includes(q)
       );
     });
-  }, [allTeamRows, search, unitFilter]);
+  }, [allTeamRows, search, unitFilter, divisiFilter, deptFilter, bagianFilter]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, unitFilter]);
+  }, [search, unitFilter, divisiFilter, deptFilter, bagianFilter]);
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pagedRows = useMemo(
     () => rows.slice((safePage - 1) * pageSize, safePage * pageSize),
     [rows, safePage, pageSize],
   );
 
-  const totalSubmitted = KPI_DATA.filter((k) => k.totalKPI > 0 && k.submittedKPI === k.totalKPI).length;
-  const avgAch         = KPI_DATA.length ? Math.round(KPI_DATA.reduce((s, k) => s + k.avgAchievement, 0) / KPI_DATA.length) : 0;
-  const rcaPending     = KPI_DATA.reduce((s, k) => s + (k.rcaRequired - k.rcaCompleted), 0);
+  const activeKpis     = rows.map((r) => r.kpi);
+  const totalSubmitted = rows.filter((r) => r.settingStatus === "Validated").length;
+  const avgKpiRows     = activeKpis.filter((k) => k.avgAchievement > 0);
+  const avgAch         = avgKpiRows.length ? Math.round(avgKpiRows.reduce((s, k) => s + k.avgAchievement, 0) / avgKpiRows.length) : 0;
+  const rcaPending     = activeKpis.reduce((s, k) => s + Math.max(0, k.rcaRequired - k.rcaCompleted), 0);
+  const hasActiveFilters =
+    unitFilter !== "All Units" ||
+    divisiFilter !== "All Divisions" ||
+    deptFilter !== "All Departments" ||
+    bagianFilter !== "All Bagian";
 
   return (
     <div className="w-full flex flex-col gap-6">
@@ -1180,8 +1234,8 @@ export function SupervisorMonitoringKPI() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {([
-          { label: "Team Members",     value: TEAM_EMPLOYEES.length, sub: "in your department",                                tone: "navy" as AnalyticsCardTone,    icon: <Users className="w-5 h-5" /> },
-          { label: "Fully Submitted",  value: totalSubmitted,        sub: `${TEAM_EMPLOYEES.length - totalSubmitted} incomplete`, tone: "emerald" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
+          { label: "Total Employees",  value: rows.length,           sub: "in KPI module scope",                               tone: "navy" as AnalyticsCardTone,    icon: <Users className="w-5 h-5" /> },
+          { label: "Fully Submitted",  value: totalSubmitted,        sub: `${Math.max(0, rows.length - totalSubmitted)} incomplete`, tone: "emerald" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
           { label: "Avg. Achievement", value: `${avgAch}%`,          sub: "across active KPIs",                                tone: "teal" as AnalyticsCardTone,    icon: <TrendingUp className="w-5 h-5" /> },
           { label: "Pending RCA",      value: rcaPending,            sub: "requires follow-up",                                tone: "rose" as AnalyticsCardTone,    icon: <AlertCircle className="w-5 h-5" /> },
         ]).map((s, idx) => (
@@ -1198,7 +1252,12 @@ export function SupervisorMonitoringKPI() {
         {unitOptions.length > 1 && (
           <select
             value={unitFilter}
-            onChange={(e) => setUnitFilter(e.target.value)}
+            onChange={(e) => {
+              setUnitFilter(e.target.value);
+              setDivisiFilter("All Divisions");
+              setDeptFilter("All Departments");
+              setBagianFilter("All Bagian");
+            }}
             className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-semibold text-[#1A284F] bg-gray-50 focus:outline-none focus:border-[#1A284F]"
           >
             <option value="All Units">Semua Unit Usaha ({unitOptions.length})</option>
@@ -1208,6 +1267,51 @@ export function SupervisorMonitoringKPI() {
               </option>
             ))}
           </select>
+        )}
+        <select
+          value={divisiFilter}
+          onChange={(e) => {
+            setDivisiFilter(e.target.value);
+            setDeptFilter("All Departments");
+            setBagianFilter("All Bagian");
+          }}
+          className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]"
+        >
+          <option value="All Divisions">Semua Divisi</option>
+          {divisiOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select
+          value={deptFilter}
+          onChange={(e) => {
+            setDeptFilter(e.target.value);
+            setBagianFilter("All Bagian");
+          }}
+          className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]"
+        >
+          <option value="All Departments">Semua Departemen</option>
+          {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select
+          value={bagianFilter}
+          onChange={(e) => setBagianFilter(e.target.value)}
+          className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]"
+        >
+          <option value="All Bagian">Semua Bagian</option>
+          {bagianOptions.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={() => {
+              setUnitFilter("All Units");
+              setDivisiFilter("All Divisions");
+              setDeptFilter("All Departments");
+              setBagianFilter("All Bagian");
+            }}
+            className="text-xs text-red-500 hover:text-red-700 underline"
+          >
+            Reset filters
+          </button>
         )}
         <span className="ml-auto text-xs text-gray-400">{rows.length} members shown</span>
       </div>

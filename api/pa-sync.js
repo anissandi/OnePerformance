@@ -159,6 +159,7 @@ function toPaUserRow(u, now, mode = "full") {
   }
   return {
     ...extended,
+    appraisal_status: (u.appraisalStatus ?? u.appraisal_status) === "Inactive" ? "Inactive" : "Active",
     checker_units: Array.from(new Set(rawCheckerUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean))),
     managed_units: Array.from(new Set(rawManagedUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean))),
     is_kpi_business_checker: Boolean(u.isKpiBusinessChecker ?? u.is_kpi_business_checker ?? false),

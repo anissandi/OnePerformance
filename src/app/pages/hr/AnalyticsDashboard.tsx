@@ -20,6 +20,8 @@ import {
   BarChart3,
   GitPullRequest,
   RotateCcw,
+  X,
+  Search,
 } from "lucide-react";
 import {
   BarChart,
@@ -52,6 +54,7 @@ import {
 import {
   canCheckerHandleCompanyUnit,
   canonicalizeCompanyUnitName,
+  doesUserMatchApproverRef,
   getEffectiveCheckerUnits,
   getAuthorizedSubordinates,
   isAdminOrHrIcfRole,
@@ -119,14 +122,29 @@ function getWorkflowsByNormEmpMap(workflows: WorkflowRecord[]): Map<string, Work
 }
 
 // ── Live Transactional Completion Calculator ──────────────────────────────────
+type ModuleUserStatus = "Completed" | "In Progress" | "Not Started";
+
+interface ModuleUserCompletionItem {
+  user: ManagedUser;
+  status: ModuleUserStatus;
+  detailNote: string;
+}
+
 function computeModuleStatsForUsers(
   users: ManagedUser[],
   workflows: WorkflowRecord[],
   modLabel: string,
   year: string,
-): { total: number; completed: number; inProgress: number; pending: number } {
+): {
+  total: number;
+  completed: number;
+  inProgress: number;
+  pending: number;
+  items: ModuleUserCompletionItem[];
+} {
   const eligibleUsers = users.filter((u) => {
     if (u.status !== "Active") return false;
+    if (isExcludedFromAppraisalCalibration(u)) return false;
     const allowed = resolveUserAllowedModules(u);
     if (modLabel === "KPI (Setting)" || modLabel === "KPI (Tracking)") {
       return allowed.includes("KPI (Setting/Measurement)");
@@ -142,7 +160,7 @@ function computeModuleStatsForUsers(
     return true;
   });
   const total = eligibleUsers.length;
-  if (total === 0) return { total: 0, completed: 0, inProgress: 0, pending: 0 };
+  if (total === 0) return { total: 0, completed: 0, inProgress: 0, pending: 0, items: [] };
 
   let projectByEmp: Record<string, { rows?: unknown[]; submitted?: boolean }> = {};
   if (modLabel === "Project OJS") {
@@ -176,6 +194,7 @@ function computeModuleStatsForUsers(
   let completed = 0;
   let inProgress = 0;
   let pending = 0;
+  const items: ModuleUserCompletionItem[] = [];
 
   for (const u of eligibleUsers) {
     const normId = normalizeEmployeeId(u.employeeId);
@@ -195,10 +214,17 @@ function computeModuleStatsForUsers(
       );
       if (evalKpi.isFullYearMonthsComplete && isVal) {
         completed++;
+        items.push({ user: u, status: "Completed", detailNote: `12/12 bulan · Validated (${evalKpi.ytdScore.toFixed(1)}%)` });
       } else if (rec || evalKpi.hasAnyTrackingData) {
         inProgress++;
+        items.push({
+          user: u,
+          status: "In Progress",
+          detailNote: `${evalKpi.trackedMonthsCount}/12 bulan terisi${evalKpi.ytdScore > 0 ? ` · YTD ${evalKpi.ytdScore.toFixed(1)}%` : ""}`,
+        });
       } else {
         pending++;
+        items.push({ user: u, status: "Not Started", detailNote: "Belum mulai mengisi KPI Tracking" });
       }
       continue;
     }
@@ -209,13 +235,24 @@ function computeModuleStatsForUsers(
     ) {
       if (!rec) {
         pending++;
+        items.push({ user: u, status: "Not Started", detailNote: "Belum disubmit" });
       } else if (
         rec.decisions.validator?.status === "Validated" ||
         rec.decisions.approver2?.status === "Validated"
       ) {
         completed++;
+        items.push({
+          user: u,
+          status: "Completed",
+          detailNote: `Validated${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
+        });
       } else {
         inProgress++;
+        items.push({
+          user: u,
+          status: "In Progress",
+          detailNote: rec.submittedDate ? `Dalam proses approval · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : "Dalam proses approval",
+        });
       }
       continue;
     }
@@ -229,10 +266,13 @@ function computeModuleStatsForUsers(
       );
       if (fbDone) {
         completed++;
+        items.push({ user: u, status: "Completed", detailNote: "Feedback & Tindak Lanjut Selesai" });
       } else if (fb || rec) {
         inProgress++;
+        items.push({ user: u, status: "In Progress", detailNote: "Sedang berlangsung" });
       } else {
         pending++;
+        items.push({ user: u, status: "Not Started", detailNote: "Belum dimulai" });
       }
       continue;
     }
@@ -241,10 +281,12 @@ function computeModuleStatsForUsers(
         const prj = projectByEmp[normId] ?? projectByEmp[u.employeeId];
         if (prj && Array.isArray(prj.rows) && prj.rows.length > 0) {
           inProgress++;
+          items.push({ user: u, status: "In Progress", detailNote: `${prj.rows.length} project terdaftar (menunggu approval)` });
           continue;
         }
       }
       pending++;
+      items.push({ user: u, status: "Not Started", detailNote: "Belum dimulai" });
       continue;
     }
     const a2 = rec.decisions.approver2?.status ?? "";
@@ -256,12 +298,22 @@ function computeModuleStatsForUsers(
       (!u.regNoAp2 && (a1 === "Approved" || a1.startsWith("Assessed")))
     ) {
       completed++;
+      items.push({
+        user: u,
+        status: "Completed",
+        detailNote: `Approved${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
+      });
     } else {
       inProgress++;
+      items.push({
+        user: u,
+        status: "In Progress",
+        detailNote: rec.submittedDate ? `Dalam proses approval · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : "Dalam proses approval",
+      });
     }
   }
 
-  return { total, completed, inProgress, pending };
+  return { total, completed, inProgress, pending, items };
 }
 
 // ── PA Cycle Timeline ──────────────────────────────────────────────────────────
@@ -405,13 +457,18 @@ function ModuleCompletionOverview({
 }) {
   const isAllUnits = companyUnit === "All Units";
   const [collapsed, setCollapsed] = useState(false);
+  const [detailPopup, setDetailPopup] = useState<{
+    mod: string;
+    initialStatus: "ALL" | ModuleUserStatus;
+  } | null>(null);
+  const [popupSearch, setPopupSearch] = useState("");
 
   const rows = useMemo(
     () =>
       ALL_MODULES.map((mod) => {
-        const { total, completed, inProgress, pending } = computeModuleStatsForUsers(scopedUsers, workflows, mod, year);
+        const { total, completed, inProgress, pending, items } = computeModuleStatsForUsers(scopedUsers, workflows, mod, year);
         const rate = total > 0 ? (completed / total) * 100 : 0;
-        return { mod, total, completed, inProgress, pending, rate };
+        return { mod, total, completed, inProgress, pending, rate, items };
       }),
     [scopedUsers, workflows, year],
   );
@@ -476,7 +533,10 @@ function ModuleCompletionOverview({
             return (
               <div
                 key={mod}
-                onClick={() => onSelectModule(isActive ? "All Modules" : mod)}
+                onClick={() => {
+                  setPopupSearch("");
+                  setDetailPopup({ mod, initialStatus: "ALL" });
+                }}
                 style={{ animationDelay: `${cardIdx * 45}ms` }}
                 className={`group cursor-pointer rounded-2xl border p-5 ${theme.surface} pa-card-motion ${
                   isActive
@@ -499,6 +559,21 @@ function ModuleCompletionOverview({
                       {total} {total === 1 ? "employee" : "employees"} in scope
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectModule(isActive ? "All Modules" : mod);
+                    }}
+                    title={isActive ? "Reset filter modul" : `Filter dashboard ke ${MODULE_SHORT[mod]}`}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors shrink-0 ${
+                      isActive
+                        ? "bg-[#1A284F] text-white border-[#1A284F]"
+                        : "bg-white/80 text-gray-500 border-gray-200 hover:border-[#1A284F]/40 hover:text-[#1A284F]"
+                    }`}
+                  >
+                    {isActive ? "Active Filter" : "Filter"}
+                  </button>
                 </div>
 
                 {/* Donut + Breakdown bars */}
@@ -554,7 +629,14 @@ function ModuleCompletionOverview({
                   {/* 3 Status rows */}
                   <div className="flex-1 min-w-0 flex flex-col gap-2.5">
                     {/* Completed */}
-                    <div>
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPopupSearch("");
+                        setDetailPopup({ mod, initialStatus: "Completed" });
+                      }}
+                      className="rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-emerald-50/70 transition-colors"
+                    >
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="flex items-center gap-1.5 text-gray-500">
                           <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
@@ -571,7 +653,14 @@ function ModuleCompletionOverview({
                     </div>
 
                     {/* In Progress */}
-                    <div>
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPopupSearch("");
+                        setDetailPopup({ mod, initialStatus: "In Progress" });
+                      }}
+                      className="rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-amber-50/70 transition-colors"
+                    >
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="flex items-center gap-1.5 text-gray-500">
                           <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
@@ -588,7 +677,14 @@ function ModuleCompletionOverview({
                     </div>
 
                     {/* Not Started */}
-                    <div>
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPopupSearch("");
+                        setDetailPopup({ mod, initialStatus: "Not Started" });
+                      }}
+                      className="rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-slate-100/80 transition-colors"
+                    >
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="flex items-center gap-1.5 text-gray-400">
                           <span className="w-2 h-2 rounded-full bg-gray-300 shrink-0" />
@@ -610,6 +706,144 @@ function ModuleCompletionOverview({
           })}
         </div>
       )}
+
+      {/* Popup Detail Module Completion Overview (Completed / In Progress / Not Started) */}
+      {detailPopup && (() => {
+        const targetRow = rows.find((r) => r.mod === detailPopup.mod);
+        if (!targetRow) return null;
+        const activeTab = detailPopup.initialStatus;
+        const q = popupSearch.trim().toLowerCase();
+        const filteredItems = targetRow.items.filter((it) => {
+          if (activeTab !== "ALL" && it.status !== activeTab) return false;
+          if (!q) return true;
+          return (
+            it.user.name.toLowerCase().includes(q) ||
+            it.user.employeeId.toLowerCase().includes(q) ||
+            String(it.user.regNo ?? "").toLowerCase().includes(q) ||
+            it.user.company.toLowerCase().includes(q) ||
+            it.user.division.toLowerCase().includes(q) ||
+            it.user.department.toLowerCase().includes(q)
+          );
+        });
+        const statusTone: Record<ModuleUserStatus, string> = {
+          Completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+          "In Progress": "bg-amber-50 text-amber-700 border-amber-200",
+          "Not Started": "bg-slate-100 text-slate-600 border-slate-200",
+        };
+        return (
+          <div
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+            onClick={() => setDetailPopup(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold">
+                    Detail Module Completion — {MODULE_SHORT[targetRow.mod] ?? targetRow.mod}
+                  </h3>
+                  <p className="text-xs text-blue-100 mt-0.5">
+                    Total peserta dalam cakupan akses Anda: <strong>{targetRow.total}</strong> karyawan
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailPopup(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-6 py-3.5 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {([
+                    { key: "ALL" as const, label: "Semua", count: targetRow.total, activeCls: "bg-[#1A284F] text-white border-[#1A284F]" },
+                    { key: "Completed" as const, label: "Completed", count: targetRow.completed, activeCls: "bg-emerald-600 text-white border-emerald-600" },
+                    { key: "In Progress" as const, label: "In Progress", count: targetRow.inProgress, activeCls: "bg-amber-500 text-white border-amber-500" },
+                    { key: "Not Started" as const, label: "Not Started", count: targetRow.pending, activeCls: "bg-slate-600 text-white border-slate-600" },
+                  ]).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setDetailPopup({ mod: targetRow.mod, initialStatus: tab.key })}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        activeTab === tab.key
+                          ? tab.activeCls
+                          : "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+                <div className="relative w-64">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={popupSearch}
+                    onChange={(e) => setPopupSearch(e.target.value)}
+                    placeholder="Cari nama, ID, unit, divisi..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-[#1A284F]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {filteredItems.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-gray-400">
+                    Tidak ada karyawan yang cocok dengan filter status / pencarian saat ini.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className="bg-gray-50 sticky top-0 z-10 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-4 py-2.5 text-center w-12">No</th>
+                        <th className="px-3 py-2.5">ID / Reg No</th>
+                        <th className="px-4 py-2.5">Nama Karyawan</th>
+                        <th className="px-3 py-2.5">Unit Usaha</th>
+                        <th className="px-3 py-2.5">Divisi / Departemen</th>
+                        <th className="px-3 py-2.5 text-center">Status</th>
+                        <th className="px-4 py-2.5">Keterangan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {filteredItems.map((it, idx) => (
+                        <tr key={`${it.user.id}-${idx}`} className="hover:bg-sky-50/40">
+                          <td className="px-4 py-2.5 text-center text-gray-500 font-semibold tabular-nums">{idx + 1}</td>
+                          <td className="px-3 py-2.5 font-mono font-semibold text-[#1A284F] whitespace-nowrap">
+                            {it.user.employeeId}
+                            {it.user.regNo && it.user.regNo !== it.user.employeeId ? (
+                              <span className="block text-[10px] text-gray-400 font-normal">Reg: {it.user.regNo}</span>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-gray-900">{it.user.name}</p>
+                            <p className="text-[11px] text-gray-400">{it.user.position}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap">{it.user.company}</td>
+                          <td className="px-3 py-2.5 text-gray-600">
+                            <p className="font-medium text-gray-700">{it.user.division}</p>
+                            <p className="text-[11px] text-gray-400">{it.user.department}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                            <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${statusTone[it.status]}`}>
+                              {it.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-gray-600">{it.detailNote}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -969,6 +1203,21 @@ function MultiModuleDivisionSection({
 }
 
 // ── Approval Tracking & Bottleneck (Gambar 1 Right) ────────────────────────────
+interface BottleneckDetailEntry {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  companyUnit: string;
+  division: string;
+  moduleDisplay: string;
+  stageLabel: string;
+  approverRoleLabel: string;
+  approverName: string;
+  incomingDate: string;
+  status: "waiting" | "revision";
+  revisionNote?: string;
+}
+
 function ApprovalTrackingBottleneckSection({
   scopedUsers,
   workflows,
@@ -988,9 +1237,78 @@ function ApprovalTrackingBottleneckSection({
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
+  const [bottleneckPopup, setBottleneckPopup] = useState<{
+    stage: string;
+    status: "waiting" | "revision";
+  } | null>(null);
+  const [bottleneckSearch, setBottleneckSearch] = useState("");
+
   const chainStats = useMemo(() => {
+    const allManaged = loadManagedUsers();
+    const scopedByNormId = new Map<string, ManagedUser>();
+    const scopedByRawLower = new Map<string, ManagedUser>();
+    for (const u of scopedUsers) {
+      scopedByNormId.set(normalizeEmployeeId(u.employeeId), u);
+      scopedByRawLower.set(u.employeeId.trim().toLowerCase(), u);
+    }
     const scopedIds = new Set(scopedUsers.map((u) => normalizeEmployeeId(u.employeeId)));
     const scopedRawIds = new Set(scopedUsers.map((u) => u.employeeId.toLowerCase()));
+
+    const formatWorkflowModuleName = (w: WorkflowRecord): string => {
+      if (w.module === "KPI") return w.phase === "setting" ? "KPI (Setting)" : "KPI (Tracking)";
+      if (w.module === "SMART Goals") return w.phase === "setting" ? "SMART Goals (Setting)" : "SMART Goals (Measurement)";
+      if (w.module === "Project") return "Project Outside Job Scope";
+      return w.module;
+    };
+
+    const resolveApproverPerson = (
+      owner: ManagedUser | undefined,
+      stageKey: "Checking" | "Approval 1" | "Approval 2" | "Validate",
+    ): { roleLabel: string; name: string } => {
+      if (stageKey === "Checking") {
+        const checkers = allManaged.filter(
+          (u) =>
+            u.status === "Active" &&
+            u.employeeId.toLowerCase() !== (owner?.employeeId ?? "").toLowerCase() &&
+            canCheckerHandleCompanyUnit(u, owner?.company ?? ""),
+        );
+        const sameUnitChecker = checkers.find((u) => owner && isSameCompanyUnit(u.company, owner.company));
+        const chosen = sameUnitChecker ?? checkers[0];
+        return {
+          roleLabel: "Checker HR Unit",
+          name: chosen ? chosen.name : "HR Unit",
+        };
+      }
+      if (stageKey === "Approval 1") {
+        const ref = owner?.regNoAp1 ?? "";
+        const found = ref
+          ? allManaged.find((u) => owner && isSameCompanyUnit(u.company, owner.company) && doesUserMatchApproverRef(u, ref, allManaged)) ??
+            allManaged.find((u) => doesUserMatchApproverRef(u, ref, allManaged))
+          : undefined;
+        return {
+          roleLabel: "Approver 1",
+          name: found ? found.name : (ref || "Belum ditetapkan"),
+        };
+      }
+      if (stageKey === "Approval 2") {
+        const ref = owner?.regNoAp2 || owner?.regNoAp1 || "";
+        const found = ref
+          ? allManaged.find((u) => owner && isSameCompanyUnit(u.company, owner.company) && doesUserMatchApproverRef(u, ref, allManaged)) ??
+            allManaged.find((u) => doesUserMatchApproverRef(u, ref, allManaged))
+          : undefined;
+        return {
+          roleLabel: "Approver 2",
+          name: found ? found.name : (ref || "Belum ditetapkan"),
+        };
+      }
+      const validators = allManaged.filter(
+        (u) => u.status === "Active" && (u.role === "HR ICF" || u.isHrIcfValidator),
+      );
+      return {
+        roleLabel: "Validator (HR ICF)",
+        name: validators[0]?.name ?? "HR ICF",
+      };
+    };
 
     const matchesSelectedModule = (w: WorkflowRecord): boolean => {
       if (module === "All Modules") return true;
@@ -1011,15 +1329,22 @@ function ApprovalTrackingBottleneckSection({
     );
 
     const stages = [
-      { stage: "Submitted", funnelLabel: "Submitted", completed: 0, waiting: 0, revision: 0 },
-      { stage: "Checking", funnelLabel: "Checking", completed: 0, waiting: 0, revision: 0 },
-      { stage: "Approval 1", funnelLabel: "Approval 1", completed: 0, waiting: 0, revision: 0 },
-      { stage: "Approval 2", funnelLabel: "Approval 2", completed: 0, waiting: 0, revision: 0 },
-      { stage: "Validate", funnelLabel: "Validate", completed: 0, waiting: 0, revision: 0 },
+      { stage: "Submitted", funnelLabel: "Submitted", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+      { stage: "Checking", funnelLabel: "Checking", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+      { stage: "Approval 1", funnelLabel: "Approval 1", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+      { stage: "Approval 2", funnelLabel: "Approval 2", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+      { stage: "Validate", funnelLabel: "Validate", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
     ];
 
     for (const rec of relevant) {
       stages[0].completed += 1;
+      const owner =
+        scopedByNormId.get(normalizeEmployeeId(rec.employeeId)) ??
+        scopedByRawLower.get(rec.employeeId.trim().toLowerCase());
+      const empName = owner?.name || rec.employeeId;
+      const empCompany = owner?.company || "-";
+      const empDiv = owner?.division || "-";
+      const modDisplay = formatWorkflowModuleName(rec);
 
       const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
       const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(rec.employeeId);
@@ -1039,10 +1364,39 @@ function ApprovalTrackingBottleneckSection({
       if (isFourStep) {
         if (chk === "Revision") {
           stages[1].revision += 1;
+          const ap = resolveApproverPerson(owner, "Checking");
+          stages[1].revisionItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-rev`,
+            employeeId: owner?.employeeId || rec.employeeId,
+            employeeName: empName,
+            companyUnit: empCompany,
+            division: empDiv,
+            moduleDisplay: modDisplay,
+            stageLabel: "Checking",
+            approverRoleLabel: ap.roleLabel,
+            approverName: rec.decisions.checker?.approverName || ap.name,
+            incomingDate: normalizeDateDDMMYYYY(rec.decisions.checker?.date || rec.submittedDate),
+            status: "revision",
+            revisionNote: rec.decisions.checker?.note,
+          });
         } else if (chkDone) {
           stages[1].completed += 1;
         } else {
           stages[1].waiting += 1;
+          const ap = resolveApproverPerson(owner, "Checking");
+          stages[1].waitingItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-wait`,
+            employeeId: owner?.employeeId || rec.employeeId,
+            employeeName: empName,
+            companyUnit: empCompany,
+            division: empDiv,
+            moduleDisplay: modDisplay,
+            stageLabel: "Checking",
+            approverRoleLabel: ap.roleLabel,
+            approverName: ap.name,
+            incomingDate: normalizeDateDDMMYYYY(rec.submittedDate),
+            status: "waiting",
+          });
         }
       } else {
         stages[1].completed += 1;
@@ -1051,29 +1405,123 @@ function ApprovalTrackingBottleneckSection({
       // Approval 1 stage
       if (a1 === "Revision") {
         stages[2].revision += 1;
+        const ap = resolveApproverPerson(owner, "Approval 1");
+        stages[2].revisionItems.push({
+          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-rev`,
+          employeeId: owner?.employeeId || rec.employeeId,
+          employeeName: empName,
+          companyUnit: empCompany,
+          division: empDiv,
+          moduleDisplay: modDisplay,
+          stageLabel: "Approval 1",
+          approverRoleLabel: ap.roleLabel,
+          approverName: rec.decisions.approver1?.approverName || ap.name,
+          incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver1?.date || rec.decisions.checker?.date || rec.submittedDate),
+          status: "revision",
+          revisionNote: rec.decisions.approver1?.note,
+        });
       } else if (a1Done) {
         stages[2].completed += 1;
       } else if (chkDone && chk !== "Revision") {
         stages[2].waiting += 1;
+        const ap = resolveApproverPerson(owner, "Approval 1");
+        // Tanggal masuk ke Approver 1 mengambil tanggal selesai Checker (atau tanggal submit jika bypass/2-step)
+        const enteredA1Date =
+          isFourStep && !bypassCheck && rec.decisions.checker?.date
+            ? rec.decisions.checker.date
+            : rec.submittedDate;
+        stages[2].waitingItems.push({
+          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-wait`,
+          employeeId: owner?.employeeId || rec.employeeId,
+          employeeName: empName,
+          companyUnit: empCompany,
+          division: empDiv,
+          moduleDisplay: modDisplay,
+          stageLabel: "Approval 1",
+          approverRoleLabel: ap.roleLabel,
+          approverName: ap.name,
+          incomingDate: normalizeDateDDMMYYYY(enteredA1Date),
+          status: "waiting",
+        });
       }
 
       // Approval 2 stage
       if (a2 === "Revision") {
         stages[3].revision += 1;
+        const ap = resolveApproverPerson(owner, "Approval 2");
+        stages[3].revisionItems.push({
+          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-rev`,
+          employeeId: owner?.employeeId || rec.employeeId,
+          employeeName: empName,
+          companyUnit: empCompany,
+          division: empDiv,
+          moduleDisplay: modDisplay,
+          stageLabel: "Approval 2",
+          approverRoleLabel: ap.roleLabel,
+          approverName: rec.decisions.approver2?.approverName || ap.name,
+          incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate),
+          status: "revision",
+          revisionNote: rec.decisions.approver2?.note,
+        });
       } else if (a2Done) {
         stages[3].completed += 1;
       } else if (a1Done && a1 !== "Revision") {
         stages[3].waiting += 1;
+        const ap = resolveApproverPerson(owner, "Approval 2");
+        const enteredA2Date = rec.decisions.approver1?.date || rec.submittedDate;
+        stages[3].waitingItems.push({
+          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-wait`,
+          employeeId: owner?.employeeId || rec.employeeId,
+          employeeName: empName,
+          companyUnit: empCompany,
+          division: empDiv,
+          moduleDisplay: modDisplay,
+          stageLabel: "Approval 2",
+          approverRoleLabel: ap.roleLabel,
+          approverName: ap.name,
+          incomingDate: normalizeDateDDMMYYYY(enteredA2Date),
+          status: "waiting",
+        });
       }
 
       // Validate stage
       if (isFourStep) {
         if (val === "Revision") {
           stages[4].revision += 1;
+          const ap = resolveApproverPerson(owner, "Validate");
+          stages[4].revisionItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-rev`,
+            employeeId: owner?.employeeId || rec.employeeId,
+            employeeName: empName,
+            companyUnit: empCompany,
+            division: empDiv,
+            moduleDisplay: modDisplay,
+            stageLabel: "Validate",
+            approverRoleLabel: ap.roleLabel,
+            approverName: rec.decisions.validator?.approverName || ap.name,
+            incomingDate: normalizeDateDDMMYYYY(rec.decisions.validator?.date || rec.decisions.approver2?.date || rec.submittedDate),
+            status: "revision",
+            revisionNote: rec.decisions.validator?.note,
+          });
         } else if (valDone) {
           stages[4].completed += 1;
         } else if (a2Done && a2 !== "Revision") {
           stages[4].waiting += 1;
+          const ap = resolveApproverPerson(owner, "Validate");
+          const enteredValDate = rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate;
+          stages[4].waitingItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-wait`,
+            employeeId: owner?.employeeId || rec.employeeId,
+            employeeName: empName,
+            companyUnit: empCompany,
+            division: empDiv,
+            moduleDisplay: modDisplay,
+            stageLabel: "Validate",
+            approverRoleLabel: ap.roleLabel,
+            approverName: ap.name,
+            incomingDate: normalizeDateDDMMYYYY(enteredValDate),
+            status: "waiting",
+          });
         }
       } else if (a2Done) {
         stages[4].completed += 1;
@@ -1189,8 +1637,8 @@ function ApprovalTrackingBottleneckSection({
                       <div className="bg-white border border-gray-200 rounded-xl px-3 py-2 shadow-lg text-xs space-y-0.5">
                         <p className="font-bold text-gray-900 mb-1">{d.stage}</p>
                         <p className="text-teal-700 font-semibold">Completed: {d.completed}</p>
-                        <p className="text-amber-600 font-semibold">Waiting: {d.waiting}</p>
-                        <p className="text-rose-600 font-semibold">Revision: {d.revision}</p>
+                        <p className="text-amber-600 font-semibold">Waiting: {d.waiting} {d.waiting > 0 ? "(klik bar untuk detail)" : ""}</p>
+                        <p className="text-rose-600 font-semibold">Revision: {d.revision} {d.revision > 0 ? "(klik bar untuk detail)" : ""}</p>
                       </div>
                     );
                   }}
@@ -1212,6 +1660,13 @@ function ApprovalTrackingBottleneckSection({
                   radius={[0, 2, 2, 0]}
                   isAnimationActive={true}
                   animationDuration={900}
+                  cursor="pointer"
+                  onClick={(barData: { stage?: string; waiting?: number }) => {
+                    if (barData?.stage && (barData.waiting ?? 0) > 0) {
+                      setBottleneckSearch("");
+                      setBottleneckPopup({ stage: barData.stage, status: "waiting" });
+                    }
+                  }}
                 />
                 <Bar
                   dataKey="revision"
@@ -1221,26 +1676,209 @@ function ApprovalTrackingBottleneckSection({
                   radius={[0, 4, 4, 0]}
                   isAnimationActive={true}
                   animationDuration={950}
+                  cursor="pointer"
+                  onClick={(barData: { stage?: string; revision?: number }) => {
+                    if (barData?.stage && (barData.revision ?? 0) > 0) {
+                      setBottleneckSearch("");
+                      setBottleneckPopup({ stage: barData.stage, status: "revision" });
+                    }
+                  }}
                 />
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="flex items-center justify-center gap-3.5 pt-2 text-[10px] text-gray-600 font-medium">
+          <div className="flex items-center justify-center gap-3.5 pt-2 text-[10px] text-gray-600 font-medium flex-wrap">
             <span className="flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-teal-700 inline-block" />
               Completed
             </span>
-            <span className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const firstWait = chainStats.stages.find((s) => s.waiting > 0);
+                if (firstWait) {
+                  setBottleneckSearch("");
+                  setBottleneckPopup({ stage: "ALL", status: "waiting" });
+                }
+              }}
+              className="flex items-center gap-1 hover:text-amber-700 cursor-pointer"
+              title="Klik untuk melihat seluruh daftar Waiting"
+            >
               <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
               Waiting
-            </span>
-            <span className="flex items-center gap-1">
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const firstRev = chainStats.stages.find((s) => s.revision > 0);
+                if (firstRev) {
+                  setBottleneckSearch("");
+                  setBottleneckPopup({ stage: "ALL", status: "revision" });
+                }
+              }}
+              className="flex items-center gap-1 hover:text-rose-700 cursor-pointer"
+              title="Klik untuk melihat seluruh daftar Revision"
+            >
               <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" />
               Revision
-            </span>
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Popup Detail Approval Tracking & Bottleneck (Waiting / Revision) */}
+      {bottleneckPopup && (() => {
+        const sourceStages =
+          bottleneckPopup.stage === "ALL"
+            ? chainStats.stages
+            : chainStats.stages.filter((s) => s.stage === bottleneckPopup.stage);
+        const rawEntries = sourceStages.flatMap((s) =>
+          bottleneckPopup.status === "waiting" ? s.waitingItems : s.revisionItems,
+        );
+        const q = bottleneckSearch.trim().toLowerCase();
+        const filteredEntries = rawEntries.filter((e) => {
+          if (!q) return true;
+          return (
+            e.employeeName.toLowerCase().includes(q) ||
+            e.employeeId.toLowerCase().includes(q) ||
+            e.moduleDisplay.toLowerCase().includes(q) ||
+            e.approverName.toLowerCase().includes(q) ||
+            e.companyUnit.toLowerCase().includes(q) ||
+            e.division.toLowerCase().includes(q)
+          );
+        });
+        const isWaitingMode = bottleneckPopup.status === "waiting";
+        return (
+          <div
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+            onClick={() => setBottleneckPopup(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+              onClick={(ev) => ev.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold">
+                    Detail Approval Tracking — Status {isWaitingMode ? "Waiting" : "Revision"}
+                    {bottleneckPopup.stage !== "ALL" ? ` (${bottleneckPopup.stage})` : " (Semua Tahap)"}
+                  </h3>
+                  <p className="text-xs text-blue-100 mt-0.5">
+                    Menampilkan <strong>{filteredEntries.length}</strong> pengajuan sesuai cakupan akses akun Anda
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBottleneckPopup(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-6 py-3 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(["waiting", "revision"] as const).map((stKey) => {
+                    const cnt = (bottleneckPopup.stage === "ALL"
+                      ? chainStats.stages
+                      : chainStats.stages.filter((s) => s.stage === bottleneckPopup.stage)
+                    ).reduce((acc, s) => acc + (stKey === "waiting" ? s.waitingItems.length : s.revisionItems.length), 0);
+                    return (
+                      <button
+                        key={stKey}
+                        type="button"
+                        onClick={() => setBottleneckPopup((p) => (p ? { ...p, status: stKey } : p))}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                          bottleneckPopup.status === stKey
+                            ? stKey === "waiting"
+                              ? "bg-amber-500 text-white border-amber-500"
+                              : "bg-rose-600 text-white border-rose-600"
+                            : "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
+                        }`}
+                      >
+                        {stKey === "waiting" ? "Waiting" : "Revision"} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="relative w-64">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={bottleneckSearch}
+                    onChange={(ev) => setBottleneckSearch(ev.target.value)}
+                    placeholder="Cari karyawan, modul, approver..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-[#1A284F]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
+                {filteredEntries.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-gray-400">
+                    Tidak ada pengajuan berstatus {isWaitingMode ? "Waiting" : "Revision"} pada tahap ini.
+                  </p>
+                ) : (
+                  filteredEntries.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-4 ${
+                        isWaitingMode
+                          ? "bg-amber-50/45 border-amber-200/80"
+                          : "bg-rose-50/45 border-rose-200/80"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span className="w-6 h-6 rounded-full bg-[#1A284F] text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          {isWaitingMode ? (
+                            <p className="text-xs text-gray-800 leading-relaxed">
+                              <strong className="text-[#1A284F]">{entry.employeeName}</strong> ({entry.employeeId}) menunggu approval{" "}
+                              <strong className="text-sky-800">{entry.moduleDisplay}</strong> dari{" "}
+                              <strong className="text-amber-800">
+                                {entry.approverRoleLabel} {entry.approverName}
+                              </strong>{" "}
+                              yang disubmit tgl <strong className="text-gray-900">{entry.incomingDate || "—"}</strong>
+                            </p>
+                          ) : (
+                            <p className="text-xs text-gray-800 leading-relaxed">
+                              <strong className="text-[#1A284F]">{entry.employeeName}</strong> ({entry.employeeId}) diminta revisi pada modul{" "}
+                              <strong className="text-sky-800">{entry.moduleDisplay}</strong> oleh{" "}
+                              <strong className="text-rose-700">
+                                {entry.approverRoleLabel} {entry.approverName}
+                              </strong>{" "}
+                              pada tgl <strong className="text-gray-900">{entry.incomingDate || "—"}</strong>
+                              {entry.revisionNote ? (
+                                <span className="block text-[11px] text-rose-700 mt-0.5">
+                                  Catatan Revisi: “{entry.revisionNote}”
+                                </span>
+                              ) : null}
+                            </p>
+                          )}
+                          <p className="text-[11px] text-gray-500">
+                            {entry.companyUnit} · {entry.division}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          isWaitingMode
+                            ? "bg-amber-100 text-amber-800 border-amber-300"
+                            : "bg-rose-100 text-rose-700 border-rose-300"
+                        }`}
+                      >
+                        {entry.stageLabel}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1257,6 +1895,8 @@ function ScoreGradeDistributionDashboard({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [chartReady, setChartReady] = useState(false);
+  const [selectedGradePopup, setSelectedGradePopup] = useState<string | null>(null);
+  const [gradePopupSearch, setGradePopupSearch] = useState("");
   useEffect(() => {
     if (collapsed) return;
     setChartReady(false);
@@ -1498,8 +2138,39 @@ function ScoreGradeDistributionDashboard({
                 />
                 <YAxis key="yaxis" tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: "#9CA3AF" }} tickFormatter={v => `${v}%`} />
                 <Tooltip key="tooltip" formatter={(v: number) => `${v}%`} />
-                <Bar key="bar-target" dataKey="barTarget" name="Setting" radius={[4, 4, 0, 0]} fill="#C7D2FE" isAnimationActive={true} animationDuration={850} animationEasing="ease-out" />
-                <Bar key="bar-actual" dataKey="barActual" name="Actual" radius={[4, 4, 0, 0]} isAnimationActive={true} animationDuration={950} animationEasing="ease-out">
+                <Bar
+                  key="bar-target"
+                  dataKey="barTarget"
+                  name="Setting"
+                  radius={[4, 4, 0, 0]}
+                  fill="#C7D2FE"
+                  cursor="pointer"
+                  onClick={(d: { grade?: string }) => {
+                    if (d?.grade) {
+                      setGradePopupSearch("");
+                      setSelectedGradePopup(d.grade);
+                    }
+                  }}
+                  isAnimationActive={true}
+                  animationDuration={850}
+                  animationEasing="ease-out"
+                />
+                <Bar
+                  key="bar-actual"
+                  dataKey="barActual"
+                  name="Actual"
+                  radius={[4, 4, 0, 0]}
+                  cursor="pointer"
+                  onClick={(d: { grade?: string }) => {
+                    if (d?.grade) {
+                      setGradePopupSearch("");
+                      setSelectedGradePopup(d.grade);
+                    }
+                  }}
+                  isAnimationActive={true}
+                  animationDuration={950}
+                  animationEasing="ease-out"
+                >
                   {bellData.map((d, i) => (
                     <Cell key={`ad-bar-cell-${i}`} fill={d.color} />
                   ))}
@@ -1511,11 +2182,16 @@ function ScoreGradeDistributionDashboard({
             {actualCounts.map((cg, idx) => (
               <motion.div
                 key={cg.grade}
+                onClick={() => {
+                  setGradePopupSearch("");
+                  setSelectedGradePopup(cg.grade);
+                }}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 whileHover={{ y: -1.5 }}
                 transition={{ duration: 0.35, delay: 0.16 + idx * 0.05, ease: [0.22, 1, 0.36, 1] }}
-                className="flex items-center gap-1.5 text-xs bg-gray-50 rounded-lg px-2.5 py-1.5 border border-gray-100 transition-shadow hover:shadow-xs"
+                title={`Klik untuk melihat daftar karyawan Grade ${cg.grade}`}
+                className="flex items-center gap-1.5 text-xs bg-gray-50 rounded-lg px-2.5 py-1.5 border border-gray-100 transition-shadow hover:shadow-xs hover:border-gray-300 cursor-pointer"
               >
                 <span className="font-bold" style={{ color: cg.color }}>{cg.grade}</span>
                 <span className="text-gray-400">{cg.actual} emp</span>
@@ -1528,6 +2204,154 @@ function ScoreGradeDistributionDashboard({
         </motion.div>
       </div>
       )}
+
+      {/* Popup Detail Score / Grade Distribution (Setting vs Actual Proportion) */}
+      {selectedGradePopup && (() => {
+        const cgMeta = gradeMap[selectedGradePopup];
+        const q = gradePopupSearch.trim().toLowerCase();
+        const matchingEmployees = evaluatedEmployees
+          .filter((e) => e.grade === selectedGradePopup)
+          .filter((e) => {
+            if (!q) return true;
+            return (
+              e.fullName.toLowerCase().includes(q) ||
+              e.id.toLowerCase().includes(q) ||
+              String(e.regNo ?? "").toLowerCase().includes(q) ||
+              e.companyUnit.toLowerCase().includes(q) ||
+              e.division.toLowerCase().includes(q) ||
+              e.department.toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => b.totalScore - a.totalScore || a.fullName.localeCompare(b.fullName));
+
+        return (
+          <div
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+            onClick={() => setSelectedGradePopup(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+              onClick={(ev) => ev.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span
+                    className="inline-flex h-9 min-w-[36px] items-center justify-center rounded-xl px-2.5 text-sm font-black text-white shadow-sm"
+                    style={{ backgroundColor: cgMeta?.color ?? "#10B981" }}
+                  >
+                    {selectedGradePopup}
+                  </span>
+                  <div>
+                    <h3 className="text-base font-bold">
+                      Detail Karyawan Grade Aktual {selectedGradePopup}{module !== "All Modules" ? ` — ${module}` : ""}
+                    </h3>
+                    <p className="text-xs text-blue-100 mt-0.5">
+                      Menampilkan <strong>{matchingEmployees.length}</strong> karyawan dalam cakupan akses Anda (Target Setting: {cgMeta?.target ?? 0}%)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedGradePopup(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-6 py-3 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {GRADE_ORDER.map((g) => {
+                    const cnt = evaluatedEmployees.filter((e) => e.grade === g).length;
+                    const gColor = gradeMap[g]?.color ?? "#1A284F";
+                    const isAct = selectedGradePopup === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setSelectedGradePopup(g)}
+                        className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                          isAct
+                            ? "text-white shadow-2xs"
+                            : "bg-white text-gray-700 border-gray-200 hover:bg-gray-100"
+                        }`}
+                        style={isAct ? { backgroundColor: gColor, borderColor: gColor } : undefined}
+                      >
+                        {g} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="relative w-64">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={gradePopupSearch}
+                    onChange={(ev) => setGradePopupSearch(ev.target.value)}
+                    placeholder="Cari nama, ID, unit, divisi..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-[#1A284F]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {matchingEmployees.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-gray-400">
+                    Belum ada karyawan dengan Grade Aktual {selectedGradePopup} pada cakupan filter saat ini.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className="bg-gray-50 sticky top-0 z-10 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-4 py-2.5 text-center w-12">No</th>
+                        <th className="px-3 py-2.5">ID / Reg No</th>
+                        <th className="px-4 py-2.5">Nama Karyawan</th>
+                        <th className="px-3 py-2.5">Unit Usaha</th>
+                        <th className="px-3 py-2.5">Divisi / Departemen</th>
+                        <th className="px-3 py-2.5 text-center">Score Aktual</th>
+                        <th className="px-3 py-2.5 text-center">Grade Aktual</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {matchingEmployees.map((emp, idx) => (
+                        <tr key={`${emp.id}-${idx}`} className="hover:bg-sky-50/40">
+                          <td className="px-4 py-2.5 text-center text-gray-500 font-semibold tabular-nums">{idx + 1}</td>
+                          <td className="px-3 py-2.5 font-mono font-semibold text-[#1A284F] whitespace-nowrap">
+                            {emp.id}
+                            {emp.regNo && emp.regNo !== emp.id ? (
+                              <span className="block text-[10px] text-gray-400 font-normal">Reg: {emp.regNo}</span>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-gray-900">{emp.fullName}</p>
+                            <p className="text-[11px] text-gray-400">{emp.position}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap">{emp.companyUnit}</td>
+                          <td className="px-3 py-2.5 text-gray-600">
+                            <p className="font-medium text-gray-700">{emp.division}</p>
+                            <p className="text-[11px] text-gray-400">{emp.department}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-extrabold text-[#1A284F] tabular-nums">
+                            {emp.totalScore.toFixed(1)}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span
+                              className="inline-flex px-2.5 py-0.5 rounded-md text-[11px] font-black text-white"
+                              style={{ backgroundColor: cgMeta?.color ?? "#10B981" }}
+                            >
+                              {emp.grade}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

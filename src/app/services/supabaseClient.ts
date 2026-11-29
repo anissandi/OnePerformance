@@ -290,6 +290,7 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
       role: String(u.role || "Employee"),
       groupings: String(u.groupings ?? "Operasional"),
       status: String(u.status ?? "Active"),
+      appraisal_status: u.appraisalStatus === "Inactive" ? "Inactive" : "Active",
       last_login: String(u.lastLogin ?? ""),
       reg_no_ap1: apPair.regNoAp1,
       reg_no_ap2: apPair.regNoAp2,
@@ -335,6 +336,7 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
     ok = await restUpsert("pa_users", fullRow, "employee_id");
     if (!ok) {
       const {
+        appraisal_status: _as,
         checker_units: _cu,
         managed_units: _mu,
         is_kpi_business_checker: _ikbc,
@@ -403,6 +405,7 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
         role: String(u.role || "Employee"),
         groupings: String(u.groupings || "Operasional"),
         status: u.status === "Inactive" ? "Inactive" : "Active",
+        appraisal_status: u.appraisalStatus === "Inactive" ? "Inactive" : "Active",
         last_login: String(u.lastLogin ?? ""),
         reg_no_ap1: apPair.regNoAp1,
         reg_no_ap2: apPair.regNoAp2,
@@ -431,6 +434,7 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
       if (!ok) {
         const legacyBatchRows = fullRows.map(
           ({
+            appraisal_status: _as,
             checker_units: _cu,
             managed_units: _mu,
             is_kpi_business_checker: _ikbc,
@@ -441,7 +445,7 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
         ok = await restUpsert("pa_users", legacyBatchRows, "employee_id");
       }
       if (!ok) {
-        const legacyRows = fullRows.map(({ checker_units: _cu, managed_units: _mu, ...rest }) => rest);
+        const legacyRows = fullRows.map(({ appraisal_status: _as, checker_units: _cu, managed_units: _mu, ...rest }) => rest);
         ok = await restUpsert("pa_users", legacyRows, "employee_id");
       }
       if (!ok) {
@@ -2981,6 +2985,8 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
         role: kvU.role !== undefined ? String(kvU.role) : String(dbU?.role || "Employee"),
         groupings: String(kvU.groupings || dbU?.groupings || "Operasional"),
         status: String(kvU.status || dbU?.status || "Active"),
+        appraisalStatus:
+          (kvU.appraisalStatus ?? dbU?.appraisal_status) === "Inactive" ? "Inactive" : "Active",
         lastLogin: String(dbU?.last_login || kvU.lastLogin || ""),
         email: kvU.email !== undefined ? String(kvU.email) : String(dbU?.email ?? ""),
         regNoAp1: apPair.regNoAp1,
@@ -3179,6 +3185,7 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
     role: String(u.role || "Employee"),
     groupings: String(u.groupings || "Operasional"),
     status: String(u.status || "Active"),
+    appraisalStatus: u.appraisal_status === "Inactive" ? "Inactive" : "Active",
     lastLogin: String(u.last_login || ""),
     email: String(u.email ?? ""),
     isHrUnitChecker: Boolean(u.is_hr_unit_checker ?? u.role === "HR Unit"),

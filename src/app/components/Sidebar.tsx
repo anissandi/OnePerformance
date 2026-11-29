@@ -159,7 +159,7 @@ const hrLinks = [
     ]
   },
   { to: "/hr/history", icon: History, label: "PA Cycle History" },
-  { to: "/hr/documents", icon: BookOpen, label: "Documents" },
+  { to: "/hr/documents", icon: BookOpen, label: "User Guide" },
   {
     label: "Setting",
     icon: Settings,
@@ -240,7 +240,7 @@ const supervisorLinks = [
     ]
   },
   { to: "/supervisor/history", icon: History, label: "PA Cycle History" },
-  { to: "/supervisor/documents", icon: BookOpen, label: "Documents" },
+  { to: "/supervisor/documents", icon: BookOpen, label: "User Guide" },
 ];
 
 const bodLinks = [
@@ -278,7 +278,7 @@ const bodLinks = [
   },
   { to: "/bod/management-interview/assessment", icon: MessageSquare, label: "Management Interview" },
   { to: "/bod/history", icon: History, label: "PA Cycle History" },
-  { to: "/bod/documents", icon: BookOpen, label: "Documents" },
+  { to: "/bod/documents", icon: BookOpen, label: "User Guide" },
 ];
 
 const employeeLinks = [
@@ -305,7 +305,7 @@ const employeeLinks = [
       { to: "/employee/measurement/inter-department-feedback", label: "Inter-Department Feedback", icon: Users },
     ],
   },
-  { to: "/employee/documents", icon: BookOpen, label: "Documents" },
+  { to: "/employee/documents", icon: BookOpen, label: "User Guide" },
 ];
 
 export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean }) {
@@ -516,7 +516,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
         list.push({ to: "/hr/history", icon: History, label: "PA Cycle History" });
       }
       if (canView("documents")) {
-        list.push({ to: "/hr/documents", icon: BookOpen, label: "Documents" });
+        list.push({ to: "/hr/documents", icon: BookOpen, label: "User Guide" });
       }
       {
         const fbSubs: NavSubLink[] = [
@@ -634,7 +634,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
         list.push({ to: "/bod/history", icon: History, label: "PA Cycle History" });
       }
       if (canView("documents")) {
-        list.push({ to: "/bod/documents", icon: BookOpen, label: "Documents" });
+        list.push({ to: "/bod/documents", icon: BookOpen, label: "User Guide" });
       }
       {
         const fbSubs: NavSubLink[] = [
@@ -781,9 +781,9 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
       list.push({ to: `${prefix}/history`, icon: History, label: "PA Cycle History" });
     }
 
-    // 10. Documents
+    // 10. User Guide
     if (canView("documents")) {
-      list.push({ to: `${prefix}/documents`, icon: BookOpen, label: "Documents" });
+      list.push({ to: `${prefix}/documents`, icon: BookOpen, label: "User Guide" });
     }
     {
       const fbSubs: NavSubLink[] = [

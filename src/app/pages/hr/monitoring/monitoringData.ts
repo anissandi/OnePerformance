@@ -7,8 +7,9 @@ import {
   getGroupCompaniesForUnit,
   getRoleAllowedCompanyUnits,
   isAdminOrHrIcfRole,
-  isDirectorRoleOrGrouping,
+  isExcludedFromAppraisalCalibration,
   isSameCompanyUnit,
+  isUserAppraisalActive,
   loadManagedUsers,
   resolveUserAllowedModules,
   type AppraisalModuleName,
@@ -46,6 +47,7 @@ export interface MonitoringEmployee {
   name: string;
   position: string;
   department?: string;
+  bagian?: string;
   division: string;
   unit: string;
   grade: string;
@@ -67,7 +69,14 @@ export function getMonitoringEmployees(): MonitoringEmployee[] {
   }
   const isGlobalViewer =
     isAdminOrHrIcfRole(activeUser.role) || activeUser.role === "BOD";
-  const scopedUsers = isGlobalViewer ? users : getAuthorizedSubordinates(activeUser, users);
+  const rawScopedUsers = isGlobalViewer ? users : getAuthorizedSubordinates(activeUser, users);
+  // Hanya user dengan Status Akun Active & Status Appraisal Active yang ikut penilaian kinerja di halaman Monitoring
+  const scopedUsers = rawScopedUsers.filter(
+    (u) =>
+      u.status === "Active" &&
+      isUserAppraisalActive(u) &&
+      !isExcludedFromAppraisalCalibration(u),
+  );
   const mapped = scopedUsers.map((u) => {
     const allowed = resolveUserAllowedModules(u);
     const isSelf =
@@ -82,6 +91,7 @@ export function getMonitoringEmployees(): MonitoringEmployee[] {
       name: u.name,
       position: u.position,
       department: u.department,
+      bagian: u.bagian,
       division: u.division,
       unit: u.company,
       grade: u.grade || "Grade 5",

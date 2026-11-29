@@ -271,6 +271,7 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
   const [unitFilter, setUnitFilter]       = useState("All");
   const [divisionFilter, setDivisionFilter]   = useState("All");
   const [deptFilter, setDeptFilter]       = useState("All");
+  const [bagianFilter, setBagianFilter]   = useState("All");
   const [positionFilter, setPositionFilter]   = useState("All");
   const [settingStatusFilter, setSettingStatusFilter] = useState("All");
   const [measureStatusFilter, setMeasureStatusFilter] = useState("All");
@@ -292,7 +293,45 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
 
   // derive unique filter options
   const units      = useMemo(() => [...new Set(baseEmployees.map(e => e.unit))].sort(), [baseEmployees]);
-  const divisions  = useMemo(() => [...new Set(baseEmployees.map(e => e.division))].sort(), [baseEmployees]);
+  const divisions  = useMemo(
+    () =>
+      [
+        ...new Set(
+          baseEmployees
+            .filter((e) => unitFilter === "All" || e.unit === unitFilter)
+            .map((e) => (e.division || "").trim())
+            .filter(Boolean),
+        ),
+      ].sort(),
+    [baseEmployees, unitFilter],
+  );
+  const departments = useMemo(
+    () =>
+      [
+        ...new Set(
+          baseEmployees
+            .filter((e) => unitFilter === "All" || e.unit === unitFilter)
+            .filter((e) => divisionFilter === "All" || (e.division || "").trim() === divisionFilter)
+            .map((e) => (e.department || "").trim())
+            .filter(Boolean),
+        ),
+      ].sort(),
+    [baseEmployees, unitFilter, divisionFilter],
+  );
+  const bagians = useMemo(
+    () =>
+      [
+        ...new Set(
+          baseEmployees
+            .filter((e) => unitFilter === "All" || e.unit === unitFilter)
+            .filter((e) => divisionFilter === "All" || (e.division || "").trim() === divisionFilter)
+            .filter((e) => deptFilter === "All" || (e.department || "").trim() === deptFilter)
+            .map((e) => (e.bagian || "").trim())
+            .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+        ),
+      ].sort(),
+    [baseEmployees, unitFilter, divisionFilter, deptFilter],
+  );
   const positions  = useMemo(() => [...new Set(baseEmployees.map(e => e.position))].sort(), [baseEmployees]);
   const settingStatuses   = ["Unsubmitted", "Draft", "Pending-Approver", "Revision", "Validated"];
   const measureStatuses   = ["Unsubmitted", "Pending-Check", "Pending-Approver 1", "Pending-Approver 2", "Pending-Validate", "Revision", "Validated"];
@@ -412,9 +451,11 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
   const rows = useMemo(() => {
     const filtered = allSGWithEmp.filter(({ emp, sg }) => {
       const q = search.toLowerCase();
-      if (q && !emp.name.toLowerCase().includes(q) && !emp.id.toLowerCase().includes(q) && !emp.unit.toLowerCase().includes(q)) return false;
+      if (q && !emp.name.toLowerCase().includes(q) && !emp.id.toLowerCase().includes(q) && !emp.unit.toLowerCase().includes(q) && !(emp.division || "").toLowerCase().includes(q) && !(emp.department || "").toLowerCase().includes(q) && !(emp.bagian || "").toLowerCase().includes(q)) return false;
       if (unitFilter !== "All" && emp.unit !== unitFilter) return false;
       if (divisionFilter !== "All" && emp.division !== divisionFilter) return false;
+      if (deptFilter !== "All" && (emp.department || "").trim() !== deptFilter) return false;
+      if (bagianFilter !== "All" && (emp.bagian || "").trim() !== bagianFilter) return false;
       if (positionFilter !== "All" && emp.position !== positionFilter) return false;
       if (settingStatusFilter !== "All" && sg.settingStatus !== settingStatusFilter) return false;
       if (measureStatusFilter !== "All" && sg.measurementStatus !== measureStatusFilter) return false;
@@ -445,11 +486,11 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
     });
 
     return filtered;
-  }, [allSGWithEmp, search, unitFilter, divisionFilter, deptFilter, positionFilter, settingStatusFilter, measureStatusFilter, sortKey, sortDir]);
+  }, [allSGWithEmp, search, unitFilter, divisionFilter, deptFilter, bagianFilter, positionFilter, settingStatusFilter, measureStatusFilter, sortKey, sortDir]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, unitFilter, divisionFilter, deptFilter, positionFilter, settingStatusFilter, measureStatusFilter]);
+  }, [search, unitFilter, divisionFilter, deptFilter, bagianFilter, positionFilter, settingStatusFilter, measureStatusFilter]);
 
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pagedRows = useMemo(
@@ -462,18 +503,18 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
     else { setSortKey(key); setSortDir("asc"); }
   }
 
-  // ─── Stats (over all baseEmployees, with rules applied) ─────────────────────
-  const totalEmployees          = baseEmployees.length;
-  const totalGoals              = allSGWithEmp.reduce((s, { sg }) => s + sg.totalGoals, 0);
-  const totalActionPlans        = allSGWithEmp.reduce((s, { sg }) => s + sg.totalAPs, 0);
-  const goalsSettingValidated   = allSGWithEmp.filter(({ sg }) => sg.settingStatus === "Validated").length;
+  // ─── Stats (mengikuti hasil filter aktif `rows`) ────────────────────────────
+  const totalEmployees          = rows.length;
+  const totalGoals              = rows.reduce((s, { sg }) => s + sg.totalGoals, 0);
+  const totalActionPlans        = rows.reduce((s, { sg }) => s + sg.totalAPs, 0);
+  const goalsSettingValidated   = rows.filter(({ sg }) => sg.settingStatus === "Validated").length;
   // Rule 1: measurement validated only counts when setting is also Validated
-  const goalsMeasurementValidated = allSGWithEmp.filter(({ sg }) => sg.settingStatus === "Validated" && sg.measurementStatus === "Validated").length;
+  const goalsMeasurementValidated = rows.filter(({ sg }) => sg.settingStatus === "Validated" && sg.measurementStatus === "Validated").length;
   const goalsAvgCompletion      = totalEmployees > 0
-    ? Math.round(allSGWithEmp.reduce((s, { sg }) => s + getEffectiveGoalsCompletion(sg), 0) / totalEmployees)
+    ? Math.round(rows.reduce((s, { sg }) => s + getEffectiveGoalsCompletion(sg), 0) / totalEmployees)
     : 0;
   const apsAvgCompletion        = totalEmployees > 0
-    ? Math.round(allSGWithEmp.reduce((s, { sg }) => s + getEffectiveProgressAPs(sg), 0) / totalEmployees)
+    ? Math.round(rows.reduce((s, { sg }) => s + getEffectiveProgressAPs(sg), 0) / totalEmployees)
     : 0;
 
   const STAT_CARDS = [
@@ -527,8 +568,10 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
         <div className="flex flex-wrap gap-2 items-center">
           <Filter className="w-3.5 h-3.5 text-gray-400 shrink-0" />
           {[
-            { label: "Company Unit", value: unitFilter,     set: setUnitFilter,     opts: units },
-            { label: "Division",     value: divisionFilter, set: setDivisionFilter, opts: divisions },
+            { label: "Company Unit", value: unitFilter,     set: (v: string) => { setUnitFilter(v); setDivisionFilter("All"); setDeptFilter("All"); setBagianFilter("All"); }, opts: units },
+            { label: "Divisi",       value: divisionFilter, set: (v: string) => { setDivisionFilter(v); setDeptFilter("All"); setBagianFilter("All"); }, opts: divisions },
+            { label: "Departemen",   value: deptFilter,     set: (v: string) => { setDeptFilter(v); setBagianFilter("All"); }, opts: departments },
+            { label: "Bagian",       value: bagianFilter,   set: setBagianFilter,   opts: bagians },
             { label: "Position",     value: positionFilter, set: setPositionFilter, opts: positions },
           ].map(({ label, value, set, opts }) => (
             <select key={label} value={value} onChange={e => set(e.target.value)}
@@ -547,8 +590,8 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
             <option value="All">All Measurement Status</option>
             {measureStatuses.map(s => <option key={s}>{s}</option>)}
           </select>
-          {(unitFilter !== "All" || divisionFilter !== "All" || positionFilter !== "All" || settingStatusFilter !== "All" || measureStatusFilter !== "All") && (
-            <button onClick={() => { setUnitFilter("All"); setDivisionFilter("All"); setPositionFilter("All"); setSettingStatusFilter("All"); setMeasureStatusFilter("All"); }}
+          {(unitFilter !== "All" || divisionFilter !== "All" || deptFilter !== "All" || bagianFilter !== "All" || positionFilter !== "All" || settingStatusFilter !== "All" || measureStatusFilter !== "All") && (
+            <button onClick={() => { setUnitFilter("All"); setDivisionFilter("All"); setDeptFilter("All"); setBagianFilter("All"); setPositionFilter("All"); setSettingStatusFilter("All"); setMeasureStatusFilter("All"); }}
               className="text-xs text-red-500 hover:text-red-700 underline">Reset filters</button>
           )}
         </div>

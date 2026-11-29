@@ -23,7 +23,7 @@ import {
 import { getLiveUserModuleApprovals, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../../utils/dateFormat";
 import { getLiveTransactionalEmployeeById } from "../../data/mockEmployees";
-import { buildLiveCycleStepsFromActivation } from "../hr/ModuleActivation";
+import { buildLiveCycleStepsFromActivation, getActiveAppraisalYear } from "../hr/ModuleActivation";
 import { projectApprovalRows } from "../../store/projectStore";
 import { feedbackApprovalRows } from "../shared/interDepartmentFeedbackStore";
 import { SCORE_WEIGHT_EVENT } from "../shared/scoringWeightStore";
@@ -907,7 +907,7 @@ function MilestoneProgress() {
       <div className={`flex items-center justify-between gap-3 ${isCollapsed ? "" : "mb-6"}`}>
         <div>
           <h3 className="font-semibold text-base text-gray-900">Approval Progress by Module</h3>
-          <p className="text-xs text-gray-400 mt-0.5">Current cycle — 2026 Performance Appraisal</p>
+          <p className="text-xs text-gray-400 mt-0.5">Current cycle — {getActiveAppraisalYear()} Performance Appraisal</p>
         </div>
         <button
           type="button"
@@ -1030,9 +1030,14 @@ const CYCLE_LABEL_STYLE: Record<string, string> = {
 };
 
 function CurrentCycleBanner() {
-  const [cycleSteps, setCycleSteps] = useState(() => buildLiveCycleStepsFromActivation("2026"));
+  const [activeCycleYear, setActiveCycleYear] = useState(() => getActiveAppraisalYear());
+  const [cycleSteps, setCycleSteps] = useState(() => buildLiveCycleStepsFromActivation(getActiveAppraisalYear()));
   useEffect(() => {
-    const refresh = () => setCycleSteps(buildLiveCycleStepsFromActivation("2026"));
+    const refresh = () => {
+      const yr = getActiveAppraisalYear();
+      setActiveCycleYear(yr);
+      setCycleSteps(buildLiveCycleStepsFromActivation(yr));
+    };
     window.addEventListener("pa-module-activation-updated", refresh);
     window.addEventListener("feedback-activation-changed", refresh);
     window.addEventListener("pa-db-hydrated", refresh);
@@ -1052,7 +1057,7 @@ function CurrentCycleBanner() {
         <div className="flex items-center gap-3">
           <div className="w-3 h-3 rounded-full bg-[#1A284F]" />
           <span className="text-sm font-bold text-[#1A284F] uppercase tracking-widest">
-            2026 Performance Appraisal
+            {activeCycleYear} Performance Appraisal
           </span>
         </div>
         <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-bold border border-blue-100 whitespace-nowrap">

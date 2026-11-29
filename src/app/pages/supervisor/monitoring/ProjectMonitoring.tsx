@@ -151,7 +151,9 @@ export function SupervisorMonitoringProject() {
   const [roleFilter, setRoleFilter]         = useState("All Roles");
   const [progressFilter, setProgressFilter] = useState("All Status");
   const [unitFilter, setUnitFilter]         = useState("All Units");
+  const [divisiFilter, setDivisiFilter]     = useState("All Divisions");
   const [deptFilter, setDeptFilter]         = useState("All Departments");
+  const [bagianFilter, setBagianFilter]     = useState("All Bagian");
   const [sortKey, setSortKey]               = useState<SortKey | null>(null);
   const [sortDir, setSortDir]               = useState<SortDir>("asc");
   const [uploadedByEmp, setUploadedByEmp]   = useState(() => loadAllIcfProjectsByEmployee());
@@ -168,15 +170,43 @@ export function SupervisorMonitoringProject() {
     };
   }, []);
 
-  const unitOptions = ["All Units",       ...unique(TEAM_EMPLOYEES.map(e => e.unit))];
-  const deptOptions = ["All Departments", ...unique(TEAM_EMPLOYEES.map(e => e.division))];
-
   const handleSort = (key: SortKey) => {
     if (sortKey === key) setSortDir(d => d === "asc" ? "desc" : "asc");
     else { setSortKey(key); setSortDir("asc"); }
   };
 
   const allowedTeamEmployees = filterMonitoringByModuleAccess(TEAM_EMPLOYEES, "Project Outside Job Scope");
+  const unitOptions = ["All Units", ...unique(allowedTeamEmployees.map(e => e.unit))];
+  const divisiOptions = [
+    "All Divisions",
+    ...unique(
+      allowedTeamEmployees
+        .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+        .map((e) => (e.division || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  const deptOptions = [
+    "All Departments",
+    ...unique(
+      allowedTeamEmployees
+        .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+        .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+        .map((e) => (e.department || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  const bagianOptions = [
+    "All Bagian",
+    ...unique(
+      allowedTeamEmployees
+        .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+        .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+        .filter((e) => deptFilter === "All Departments" || (e.department || "").trim() === deptFilter)
+        .map((e) => (e.bagian || "").trim())
+        .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+    ),
+  ];
   const effectiveRecords: ProjRecord[] = allowedTeamEmployees.map((emp) => {
     const uploaded = uploadedByEmp[normalizeEmployeeId(emp.id)] ?? uploadedByEmp[emp.id];
     if (!uploaded || !uploaded.rows.length) {
@@ -220,12 +250,6 @@ export function SupervisorMonitoringProject() {
       projectScore: bestRow.finalScore,
     };
   });
-  const ssCount       = effectiveRecords.filter(k => k.scope === "SS").length;
-  const qccCount      = effectiveRecords.filter(k => k.scope === "QCC").length;
-  const qcpCount      = effectiveRecords.filter(k => k.scope === "QCP").length;
-  const totalProjects = ssCount + qccCount + qcpCount;
-  const doneCount     = effectiveRecords.filter(k => k.progressStatus === "Done").length;
-
   const baseRows = allowedTeamEmployees.map((emp, idx) => ({
     no: idx + 1,
     emp,
@@ -244,14 +268,23 @@ export function SupervisorMonitoringProject() {
     const q = search.toLowerCase();
     const matchSearch   = !q || emp.name.toLowerCase().includes(q) || emp.id.toLowerCase().includes(q)
       || emp.unit.toLowerCase().includes(q) || emp.division.toLowerCase().includes(q)
+      || (emp.department ?? "").toLowerCase().includes(q) || (emp.bagian ?? "").toLowerCase().includes(q)
       || emp.position.toLowerCase().includes(q) || (rec.title ?? "").toLowerCase().includes(q);
     const matchType     = typeFilter     === "All Scopes"      || rec.scope    === typeFilter;
     const matchRole     = roleFilter     === "All Roles"       || rec.role     === roleFilter;
     const matchProgress = progressFilter === "All Status"      || rec.progressStatus === progressFilter;
     const matchUnit     = unitFilter     === "All Units"       || emp.unit     === unitFilter;
-    const matchDept     = deptFilter     === "All Departments" || emp.division === deptFilter;
-    return matchSearch && matchType && matchRole && matchProgress && matchUnit && matchDept;
+    const matchDiv      = divisiFilter   === "All Divisions"   || (emp.division || "").trim() === divisiFilter;
+    const matchDept     = deptFilter     === "All Departments" || (emp.department || "").trim() === deptFilter;
+    const matchBagian   = bagianFilter   === "All Bagian"      || (emp.bagian || "").trim() === bagianFilter;
+    return matchSearch && matchType && matchRole && matchProgress && matchUnit && matchDiv && matchDept && matchBagian;
   });
+
+  const ssCount       = baseRows.filter(({ rec }) => rec.scope === "SS").length;
+  const qccCount      = baseRows.filter(({ rec }) => rec.scope === "QCC").length;
+  const qcpCount      = baseRows.filter(({ rec }) => rec.scope === "QCP").length;
+  const totalProjects = ssCount + qccCount + qcpCount;
+  const doneCount     = baseRows.filter(({ rec }) => rec.progressStatus === "Done").length;
 
   const rows = sortKey ? [...baseRows].sort((a, b) => {
     const gv = (x: typeof a): string | number => {
@@ -282,14 +315,14 @@ export function SupervisorMonitoringProject() {
   const [pageSize, setPageSize] = useState(25);
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, typeFilter, roleFilter, progressFilter, unitFilter, deptFilter]);
+  }, [search, typeFilter, roleFilter, progressFilter, unitFilter, divisiFilter, deptFilter, bagianFilter]);
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pagedRows = useMemo(
     () => rows.slice((safePage - 1) * pageSize, safePage * pageSize),
     [rows, safePage, pageSize],
   );
 
-  const hasActiveFilters = typeFilter !== "All Scopes" || roleFilter !== "All Roles" || progressFilter !== "All Status" || unitFilter !== "All Units" || deptFilter !== "All Departments";
+  const hasActiveFilters = typeFilter !== "All Scopes" || roleFilter !== "All Roles" || progressFilter !== "All Status" || unitFilter !== "All Units" || divisiFilter !== "All Divisions" || deptFilter !== "All Departments" || bagianFilter !== "All Bagian";
 
   const handleExport = () => {
     const header = ["No","Emp. ID","Employee","Company Unit","Department","Position","Project Scope","Role Project","Project Title","Project Detail","Start Date","Finish Date","Progress Status","Approval Status","Final Score (%)"];
@@ -331,8 +364,9 @@ export function SupervisorMonitoringProject() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
         {([
+          { label: "Total Employees",    value: rows.length,   sub: "in Project module scope", tone: "navy" as AnalyticsCardTone,       icon: <FolderKanban className="w-5 h-5" /> },
           { label: "Total Projects",     value: totalProjects, sub: "across your team",        tone: "navy" as AnalyticsCardTone,       icon: <FolderKanban className="w-5 h-5" /> },
           { label: "SS Project",         value: ssCount,       sub: "Suggestion System",       tone: "terracotta" as AnalyticsCardTone, icon: <Lightbulb className="w-5 h-5" />    },
           { label: "QCC Project",        value: qccCount,      sub: "Quality Control Circle",  tone: "slate" as AnalyticsCardTone,      icon: <ShieldCheck className="w-5 h-5" />  },
@@ -354,8 +388,10 @@ export function SupervisorMonitoringProject() {
             { value: typeFilter,     onChange: setTypeFilter,     opts: ["All Scopes","SS","QCC","QCP"] },
             { value: roleFilter,     onChange: setRoleFilter,     opts: ["All Roles","Ideator","Team Leader","Member"] },
             { value: progressFilter, onChange: setProgressFilter, opts: ["All Status","Submitted","In Progress","Done"] },
-            { value: unitFilter,     onChange: setUnitFilter,     opts: unitOptions },
-            { value: deptFilter,     onChange: setDeptFilter,     opts: deptOptions },
+            { value: unitFilter,     onChange: (v: string) => { setUnitFilter(v); setDivisiFilter("All Divisions"); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }, opts: unitOptions },
+            { value: divisiFilter,   onChange: (v: string) => { setDivisiFilter(v); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }, opts: divisiOptions },
+            { value: deptFilter,     onChange: (v: string) => { setDeptFilter(v); setBagianFilter("All Bagian"); }, opts: deptOptions },
+            { value: bagianFilter,   onChange: setBagianFilter,   opts: bagianOptions },
           ] as const).map(({ value, onChange, opts }) => (
             <div key={opts[0]} className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg px-2.5 py-2 shadow-sm">
               <Filter className="w-3 h-3 text-gray-400 shrink-0" />
@@ -365,7 +401,7 @@ export function SupervisorMonitoringProject() {
             </div>
           ))}
           {hasActiveFilters && (
-            <button onClick={() => { setTypeFilter("All Scopes"); setRoleFilter("All Roles"); setProgressFilter("All Status"); setUnitFilter("All Units"); setDeptFilter("All Departments"); }} className="text-xs text-red-500 hover:text-red-700 underline">Reset filters</button>
+            <button onClick={() => { setTypeFilter("All Scopes"); setRoleFilter("All Roles"); setProgressFilter("All Status"); setUnitFilter("All Units"); setDivisiFilter("All Divisions"); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }} className="text-xs text-red-500 hover:text-red-700 underline">Reset filters</button>
           )}
           <span className="text-xs text-gray-400 whitespace-nowrap">{rows.length} members</span>
         </div>

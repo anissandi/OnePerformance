@@ -159,7 +159,7 @@ const INITIAL_MENUS: MenuItem[] = [
     isVisible: true, order: 10, roles: ["Administrator", "BOD", "Director", "GM", "HR Unit", "HR ICF", "Supervisor"] as Role[],
   },
   {
-    id: "documents", label: "Documents", path: "/documents", icon: "BookOpen",
+    id: "documents", label: "User Guide", path: "/documents", icon: "BookOpen",
     isVisible: true, order: 11, roles: ALL_ROLES,
   },
   {
@@ -444,6 +444,8 @@ function mergeWithInitialMenus(saved: MenuItem[]): MenuItem[] {
           ? "Notification Management"
           : def.id === "analytics" && s?.label === "Analytics Dashboard"
           ? "Appraisal Analytics"
+          : def.id === "documents" && s?.label === "Documents"
+          ? "User Guide"
           : s?.label;
       return {
         ...def,

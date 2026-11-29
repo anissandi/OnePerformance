@@ -168,7 +168,8 @@ function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
                 ? (user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits.join(", ") : "KPI Group & Semua Unit")
                 : "—",
             },
-            { label: "Status", value: <StatusBadge status={user.status} /> },
+            { label: "Status Akun", value: <StatusBadge status={user.status} /> },
+            { label: "Status Appraisal", value: <StatusBadge status={user.appraisalStatus === "Inactive" ? "Inactive" : "Active"} /> },
             { label: "Last Login", value: user.lastLogin || "—" },
           ].map(({ label, value }) => (
             <div key={label}>
@@ -626,12 +627,13 @@ function EditModal({
           {[
             { label: "Role (from Access Management)", key: "role" as keyof User, options: ["", ...availableRoles], labels: { "": "— No Role —" } },
             { label: "Groupings Scores (from Access Management)", key: "groupings" as keyof User, options: availableGroups },
-            { label: "Status",          key: "status"   as keyof User, options: ["Active", "Inactive"] },
+            { label: "Status Akun", key: "status" as keyof User, options: ["Active", "Inactive"] },
+            { label: "Status Appraisal", key: "appraisalStatus" as keyof User, options: ["Active", "Inactive"] },
           ].map(({ label, key, options, labels = {} }) => (
             <div key={key}>
               <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
               <select className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                value={form[key] as string} onChange={e => {
+                value={key === "appraisalStatus" ? ((form.appraisalStatus ?? "Active") as string) : (form[key] as string)} onChange={e => {
                   const v = e.target.value;
                   setForm(p => ({
                     ...p,
@@ -651,6 +653,13 @@ function EditModal({
                 }}>
                 {options.map(o => <option key={o} value={o}>{(labels as Record<string,string>)[o] ?? o}</option>)}
               </select>
+              {key === "appraisalStatus" && (
+                <p className="mt-1 text-[11px] text-gray-500 leading-snug">
+                  {(form.appraisalStatus ?? "Active") === "Active"
+                    ? "Active: ikut penilaian appraisal, dihitung pada Headcount Kalibrasi, Analytics, Summary & Monitoring sesuai Groupings."
+                    : "Inactive: akun tetap aktif login, namun dikecualikan dari appraisal, Headcount Kalibrasi, Analytics, Summary & Monitoring."}
+                </p>
+              )}
             </div>
           ))}
 
@@ -1125,6 +1134,7 @@ function EditModal({
                   form.role === "Division"
                     ? Array.from(new Set((form.divisionRoleScopes ?? []).map((d) => d.trim()).filter(Boolean)))
                     : [],
+                appraisalStatus: form.appraisalStatus === "Inactive" ? "Inactive" : "Active",
                 employeeStatus: cleanEmpStatus,
                 employeeStatusNote: cleanEmpStatus ? String(form.employeeStatusNote ?? "").trim() : "",
                 effectiveDate: cleanEmpStatus ? String(form.effectiveDate ?? "").trim() : "",
@@ -2943,7 +2953,7 @@ export function UserManagementPage() {
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Role</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Groupings</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">Status Karyawan</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Status</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">Status Akun / Appraisal</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">Last Login</th>
               </tr>
             </thead>
@@ -3161,7 +3171,14 @@ export function UserManagementPage() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-col items-start gap-1">
-                      <StatusBadge status={user.status} />
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-gray-400 w-14">Akun:</span>
+                        <StatusBadge status={user.status} />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-gray-400 w-14">Appraisal:</span>
+                        <StatusBadge status={user.appraisalStatus === "Inactive" ? "Inactive" : "Active"} />
+                      </div>
                       {isUserUnitPwdMode && userSec?.isBlocked && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">
                           Diblokir (5x Salah Password)
@@ -3200,7 +3217,7 @@ export function UserManagementPage() {
         <EditModal
           mode={addOpen ? "add" : "edit"}
           originalUser={addOpen ? null : editUser}
-          user={addOpen ? { id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: "", employeeId: "", position: "", company: selectedCompany, division: "", department: "", grade: "", role: "Employee", groupings: accessGroups[0] ?? GROUPINGS_SCORES[0], status: "Active", lastLogin: "", email: "" } : editUser}
+          user={addOpen ? { id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: "", employeeId: "", position: "", company: selectedCompany, division: "", department: "", grade: "", role: "Employee", groupings: accessGroups[0] ?? GROUPINGS_SCORES[0], status: "Active", appraisalStatus: "Active", lastLogin: "", email: "" } : editUser}
           availableRoles={accessRoles}
           availableGroups={accessGroups}
           onClose={() => { setEditUser(null); setAddOpen(false); }}

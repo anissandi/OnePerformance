@@ -7,7 +7,7 @@ import {
   ClipboardList, Briefcase, FolderKanban, MessageSquare, X, Check, ShieldCheck, Layers,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../../components/ui/dialog";
-import { loadPersistedState, safeSetLocalJson, savePersistedState } from "../../services/supabaseClient";
+import { loadPersistedState, safeGetLocalRaw, safeSetLocalJson, savePersistedState } from "../../services/supabaseClient";
 
 export interface KpiHierarchyValidationChecklist {
   kpiGroupValidated: boolean;
@@ -226,7 +226,30 @@ export function buildLiveTimelineRowsFromActivation(selectedYear = "2026"): {
   return { rows, todayMonthSlot: todaySlot, todayLabel };
 }
 
-export function buildLiveCycleStepsFromActivation(selectedYear = "2026"): Array<{
+export function getActiveAppraisalYear(): string {
+  try {
+    const raw = safeGetLocalRaw("pa_cycle_mgmt_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        activeCycleYear?: string | number;
+        isCycleClosed?: boolean;
+        initialized2027?: boolean;
+      };
+      if (parsed?.activeCycleYear && /^\d{4}$/.test(String(parsed.activeCycleYear).trim())) {
+        return String(parsed.activeCycleYear).trim();
+      }
+      if (parsed?.isCycleClosed && parsed?.initialized2027) {
+        return "2027";
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const curYear = new Date().getFullYear();
+  return String(Math.max(2026, curYear));
+}
+
+export function buildLiveCycleStepsFromActivation(selectedYear = getActiveAppraisalYear()): Array<{
   label: string;
   date: string;
   dateRange: string;
@@ -265,7 +288,7 @@ export function buildLiveCycleStepsFromActivation(selectedYear = "2026"): Array<
 
   return [
     { label: "Setting (KPI & SMART Goals)", ...s1 },
-    { label: "Measurement (Tracking & Project)", ...s2 },
+    { label: "Measurement (Tracking KPI & SMART Goals)", ...s2 },
     { label: "Performance Evaluation & Feedback", ...s3 },
     { label: "Management Interview & Calibration", ...s4 },
   ];

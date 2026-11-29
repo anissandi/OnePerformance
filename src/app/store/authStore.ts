@@ -88,6 +88,8 @@ export interface ManagedUser {
   role: AppUserRole;
   groupings: string;
   status: "Active" | "Inactive";
+  /** Status Keikutsertaan Appraisal ("Active" = ikut appraisal & headcount; "Inactive" = akun aktif tapi tidak ikut appraisal/headcount) */
+  appraisalStatus?: "Active" | "Inactive";
   lastLogin: string;
   email: string;
   regNoAp1?: string;
@@ -263,10 +265,13 @@ function normalizeManagedUserUnits(user: ManagedUser): ManagedUser {
   const cleanEmpStatus = rawEmpStatus === "-" || rawEmpStatus === "—" ? "" : rawEmpStatus;
   const rawEmpStatusNote =
     user.employeeStatusNote !== undefined ? String(user.employeeStatusNote ?? "").trim() : undefined;
+  const normalizedAppraisalStatus: "Active" | "Inactive" =
+    user.appraisalStatus === "Inactive" ? "Inactive" : "Active";
   return {
     ...user,
     role: normalizedRole,
     groupings: normalizedGroupings,
+    appraisalStatus: normalizedAppraisalStatus,
     company,
     regNoAp1,
     regNoAp2,
@@ -603,14 +608,28 @@ export function doesUserMatchApproverRef(
   return false;
 }
 
-export function isExcludedFromAppraisalCalibration(user?: { role?: string; groupings?: string; position?: string; company?: string } | null): boolean {
+export function isUserAppraisalActive(user?: { appraisalStatus?: string | null } | null): boolean {
   if (!user) return false;
+  return user.appraisalStatus !== "Inactive";
+}
+
+export function isExcludedFromAppraisalCalibration(
+  user?: {
+    role?: string;
+    groupings?: string;
+    position?: string;
+    company?: string;
+    appraisalStatus?: string | null;
+  } | null,
+): boolean {
+  if (!user) return false;
+  if (user.appraisalStatus === "Inactive") return true;
   getCachedGroupRulesMap();
   if (_excludedCalMemoEpoch !== _authComputedEpoch) {
     _excludedCalMemoEpoch = _authComputedEpoch;
     _excludedCalMemoByKey = new Map();
   }
-  const cacheKey = `${user.role ?? ""}|${user.groupings ?? ""}|${user.company ?? ""}|${user.position ?? ""}`;
+  const cacheKey = `${user.role ?? ""}|${user.groupings ?? ""}|${user.company ?? ""}|${user.position ?? ""}|${user.appraisalStatus ?? "Active"}`;
   const hit = _excludedCalMemoByKey.get(cacheKey);
   if (hit !== undefined) return hit;
 
@@ -642,8 +661,17 @@ export function isExcludedFromAppraisalCalibration(user?: { role?: string; group
   return result;
 }
 
-export function isExcludedFromVerification(user?: { role?: string; groupings?: string; position?: string; company?: string } | null): boolean {
+export function isExcludedFromVerification(
+  user?: {
+    role?: string;
+    groupings?: string;
+    position?: string;
+    company?: string;
+    appraisalStatus?: string | null;
+  } | null,
+): boolean {
   if (!user) return false;
+  if (user.appraisalStatus === "Inactive") return true;
   if (user.role && getRoleMetadata(user.role).excludeFromVerification) return true;
   return isExcludedFromAppraisalCalibration(user);
 }
@@ -1668,12 +1696,18 @@ export function logoutCurrentUser(reason: "manual" | "expired" = "manual"): void
       sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, "1");
     } else {
       sessionStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+      sessionStorage.removeItem("pa_welcome_login_pending_v1");
       sessionStorage.setItem("pa_manual_logout_v1", "1");
+      sessionStorage.setItem(
+        "pa_logout_thankyou_pending_v1",
+        JSON.stringify({ triggeredAt: Date.now() }),
+      );
     }
   } catch {
     // ignore storage errors
   }
   window.dispatchEvent(new Event("pa-auth-updated"));
+  window.dispatchEvent(new Event("pa-session-greeting-updated"));
 }
 
 /** Pengecekan murni tanpa side-effect (aman dipanggil saat render komponen guard). */
@@ -2662,6 +2696,20 @@ export function loginWithCompanyAndEmployeeId(
     updatedUser.company,
     updatedUser.regNo,
   );
+  try {
+    sessionStorage.removeItem("pa_logout_thankyou_pending_v1");
+    sessionStorage.setItem(
+      "pa_welcome_login_pending_v1",
+      JSON.stringify({
+        employeeId: updatedUser.employeeId,
+        name: updatedUser.name,
+        loginAt: newSess.loginAt,
+        triggeredAt: Date.now(),
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
   if (isAdminOrHrIcfRole(updatedUser.role)) {
     try {
       sessionStorage.setItem(
@@ -2679,6 +2727,7 @@ export function loginWithCompanyAndEmployeeId(
     }
   }
   window.dispatchEvent(new Event("pa-auth-updated"));
+  window.dispatchEvent(new Event("pa-session-greeting-updated"));
   void notifyLoginToSupabase({
     employeeId: updatedUser.employeeId,
     name: updatedUser.name,

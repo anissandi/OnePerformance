@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { CheckCircle2, Clock, Users, BarChart2, TrendingUp, RefreshCw, Lock, Play, ArrowRight } from "lucide-react";
 import { loadPersistedState, savePersistedState } from "../../services/supabaseClient";
 import { toast } from "sonner";
-import { buildLiveCycleStepsFromActivation } from "./ModuleActivation";
+import { buildLiveCycleStepsFromActivation, getActiveAppraisalYear } from "./ModuleActivation";
 import { DatePickerID } from "../../components/DatePickerID";
 
 type PhaseStatus = "completed" | "in-progress" | "upcoming";
@@ -14,7 +14,7 @@ interface Phase {
 }
 
 function getLivePhases(): Phase[] {
-  return buildLiveCycleStepsFromActivation("2026").map((s) => ({
+  return buildLiveCycleStepsFromActivation(getActiveAppraisalYear()).map((s) => ({
     label: s.label,
     period: s.dateRange,
     status: s.status === "Completed" ? "completed" : s.status === "On Progress" ? "in-progress" : "upcoming",
@@ -154,7 +154,7 @@ export function CycleManagement() {
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-lg font-bold text-[#1A284F]">Active Cycle: 2026 Performance Appraisal</h2>
+              <h2 className="text-lg font-bold text-[#1A284F]">Active Cycle: {getActiveAppraisalYear()} Performance Appraisal</h2>
             </div>
             <span className="rounded-full px-3 py-0.5 text-xs font-semibold border bg-blue-50 text-blue-700 border-blue-200">
               In Progress

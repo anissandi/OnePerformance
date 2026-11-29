@@ -661,13 +661,13 @@ export function DocumentsPage() {
     <div className="w-full flex flex-col gap-6">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">Documents</h1>
-          <p className="text-gray-500 text-sm">Performance appraisal filling guides, templates, and references</p>
+          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">User Guide</h1>
+          <p className="text-gray-500 text-sm">Panduan penggunaan modul, template, dan referensi resmi Performance Appraisal</p>
         </div>
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-xl px-4 py-2.5 shadow-sm w-72">
             <Search className="w-4 h-4 text-gray-400 shrink-0" />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search documents…" className="flex-1 text-sm outline-none bg-transparent text-gray-700 placeholder-gray-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari panduan…" className="flex-1 text-sm outline-none bg-transparent text-gray-700 placeholder-gray-400" />
           </div>
           {canManage && (
             <button onClick={() => setEditing({ doc: null })} className="flex items-center gap-1.5 rounded-xl bg-[#1A284F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#131d3b]">

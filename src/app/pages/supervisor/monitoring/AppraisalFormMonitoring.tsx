@@ -88,6 +88,9 @@ export function SupervisorMonitoringAppraisalForm() {
   }, []);
   const [search, setSearch] = useState("");
   const [unitFilter, setUnitFilter] = useState("All Units");
+  const [divisiFilter, setDivisiFilter] = useState("All Divisions");
+  const [deptFilter, setDeptFilter] = useState("All Departments");
+  const [bagianFilter, setBagianFilter] = useState("All Bagian");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const activeUser = getActiveUser();
@@ -100,6 +103,45 @@ export function SupervisorMonitoringAppraisalForm() {
   const unitOptions = useMemo(
     () => Array.from(new Set(allowedTeamEmployees.map((e) => e.unit).filter(Boolean))).sort(),
     [allowedTeamEmployees],
+  );
+  const divisiOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .map((e) => (e.division || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter],
+  );
+  const deptOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+            .map((e) => (e.department || "").trim())
+            .filter(Boolean),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter, divisiFilter],
+  );
+  const bagianOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allowedTeamEmployees
+            .filter((e) => unitFilter === "All Units" || e.unit === unitFilter)
+            .filter((e) => divisiFilter === "All Divisions" || (e.division || "").trim() === divisiFilter)
+            .filter((e) => deptFilter === "All Departments" || (e.department || "").trim() === deptFilter)
+            .map((e) => (e.bagian || "").trim())
+            .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+        ),
+      ).sort(),
+    [allowedTeamEmployees, unitFilter, divisiFilter, deptFilter],
   );
   const allRows = useMemo(() => {
     const wfByEmp = loadWorkflowRecordsByEmployeeMap();
@@ -170,17 +212,25 @@ export function SupervisorMonitoringAppraisalForm() {
     () =>
       allRows.filter(({ emp }) => {
         if (unitFilter !== "All Units" && emp.unit !== unitFilter) return false;
+        if (divisiFilter !== "All Divisions" && (emp.division || "").trim() !== divisiFilter) return false;
+        if (deptFilter !== "All Departments" && (emp.department || "").trim() !== deptFilter) return false;
+        if (bagianFilter !== "All Bagian" && (emp.bagian || "").trim() !== bagianFilter) return false;
         if (!search) return true;
         const q = search.toLowerCase();
-        return emp.name.toLowerCase().includes(q) || emp.id.toLowerCase().includes(q) || emp.unit.toLowerCase().includes(q);
+        return emp.name.toLowerCase().includes(q) || emp.id.toLowerCase().includes(q) || emp.unit.toLowerCase().includes(q) || (emp.division || "").toLowerCase().includes(q) || (emp.department || "").toLowerCase().includes(q) || (emp.bagian || "").toLowerCase().includes(q);
       }),
-    [allRows, search, unitFilter],
+    [allRows, search, unitFilter, divisiFilter, deptFilter, bagianFilter],
   );
-  const filteredAF = useMemo(() => allRows.map((r) => r.af), [allRows]);
+  const filteredAF = useMemo(() => rows.map((r) => r.af), [rows]);
   const data = filteredAF;
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, unitFilter]);
+  }, [search, unitFilter, divisiFilter, deptFilter, bagianFilter]);
+  const hasActiveFilters =
+    unitFilter !== "All Units" ||
+    divisiFilter !== "All Divisions" ||
+    deptFilter !== "All Departments" ||
+    bagianFilter !== "All Bagian";
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pagedRows = useMemo(
     () => rows.slice((safePage - 1) * pageSize, safePage * pageSize),
@@ -211,9 +261,9 @@ export function SupervisorMonitoringAppraisalForm() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {([
-          { label: "Team Members", value: TEAM_EMPLOYEES.length, sub: "in your department", tone: "navy" as AnalyticsCardTone, icon: <Users className="w-5 h-5" /> },
-          { label: "Self-Assessment Done", value: selfDone, sub: `${TEAM_EMPLOYEES.length - selfDone} not yet complete`, tone: "teal" as AnalyticsCardTone, icon: <ClipboardList className="w-5 h-5" /> },
-          { label: "Supervisor Assessment Done", value: supDone, sub: `${TEAM_EMPLOYEES.length - supDone} not yet complete`, tone: "plum" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
+          { label: "Total Employees", value: rows.length, sub: "in Appraisal Form scope", tone: "navy" as AnalyticsCardTone, icon: <Users className="w-5 h-5" /> },
+          { label: "Self-Assessment Done", value: selfDone, sub: `${Math.max(0, rows.length - selfDone)} not yet complete`, tone: "teal" as AnalyticsCardTone, icon: <ClipboardList className="w-5 h-5" /> },
+          { label: "Supervisor Assessment Done", value: supDone, sub: `${Math.max(0, rows.length - supDone)} not yet complete`, tone: "plum" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
           { label: "Avg. Final Score", value: avgFinal, sub: `${bothDone} fully completed`, tone: "emerald" as AnalyticsCardTone, icon: <TrendingUp className="w-5 h-5" /> },
         ]).map((s, idx) => (
           <AnalyticsStatCard key={s.label} title={s.label} value={s.value} subtitle={s.sub} icon={s.icon} tone={s.tone} index={idx} />
@@ -228,7 +278,7 @@ export function SupervisorMonitoringAppraisalForm() {
         {unitOptions.length > 1 && (
           <select
             value={unitFilter}
-            onChange={(e) => setUnitFilter(e.target.value)}
+            onChange={(e) => { setUnitFilter(e.target.value); setDivisiFilter("All Divisions"); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }}
             className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-semibold text-[#1A284F] bg-gray-50 focus:outline-none focus:border-[#1A284F]"
           >
             <option value="All Units">Semua Unit Usaha ({unitOptions.length})</option>
@@ -238,6 +288,21 @@ export function SupervisorMonitoringAppraisalForm() {
               </option>
             ))}
           </select>
+        )}
+        <select value={divisiFilter} onChange={(e) => { setDivisiFilter(e.target.value); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }} className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]">
+          <option value="All Divisions">Semua Divisi</option>
+          {divisiOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); setBagianFilter("All Bagian"); }} className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]">
+          <option value="All Departments">Semua Departemen</option>
+          {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        <select value={bagianFilter} onChange={(e) => setBagianFilter(e.target.value)} className="border border-gray-200 rounded-xl px-3 py-1.5 text-xs font-medium text-gray-700 bg-white focus:outline-none focus:border-[#1A284F]">
+          <option value="All Bagian">Semua Bagian</option>
+          {bagianOptions.map((b) => <option key={b} value={b}>{b}</option>)}
+        </select>
+        {hasActiveFilters && (
+          <button type="button" onClick={() => { setUnitFilter("All Units"); setDivisiFilter("All Divisions"); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }} className="text-xs text-red-500 hover:text-red-700 underline">Reset filters</button>
         )}
         <span className="ml-auto text-xs text-gray-400">{rows.length} members shown</span>
       </div>

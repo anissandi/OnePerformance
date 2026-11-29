@@ -5,6 +5,7 @@ import { ArrowRight, BellRing, CheckSquare, Sparkles, Users } from "lucide-react
 import { AUTH_SESSION_KEY, peekSessionValidity, useAuthStore, type AuthSessionState } from "../store/authStore";
 import { safeGetLocalRaw } from "../services/supabaseClient";
 import { countUniqueSubordinatesWithOutstandingApproval } from "../store/approverReminderStore";
+import { isWelcomeGreetingActive, SESSION_GREETING_EVENT } from "./SessionGreetingModals";
 
 function readCurrentLoginTimestamp(): number {
   try {
@@ -60,11 +61,13 @@ export function ApproverLoginReminderModal() {
     window.addEventListener("pa-db-hydrated", refresh);
     window.addEventListener("appraisal-updated", refresh);
     window.addEventListener("pa-auth-updated", refresh);
+    window.addEventListener(SESSION_GREETING_EVENT, refresh);
     window.addEventListener("storage", refresh);
     return () => {
       window.removeEventListener("pa-db-hydrated", refresh);
       window.removeEventListener("appraisal-updated", refresh);
       window.removeEventListener("pa-auth-updated", refresh);
+      window.removeEventListener(SESSION_GREETING_EVENT, refresh);
       window.removeEventListener("storage", refresh);
     };
   }, []);
@@ -94,12 +97,16 @@ export function ApproverLoginReminderModal() {
     dismissedSessionKey === currentSessionKey ||
     isAlreadyAcknowledgedForLogin(activeUser.employeeId, loginAt);
 
+  // Khusus Approver: popup reminder baru muncul setelah popup Welcome Login (5 detik) selesai ditutup
+  const welcomeStillShowing = isWelcomeGreetingActive();
+
   const shouldShow =
     sessionSnap.valid &&
     Boolean(activeUser.employeeId) &&
     loginAt > 0 &&
     uniqueEmployeeCount > 0 &&
-    !alreadyAcked;
+    !alreadyAcked &&
+    !welcomeStillShowing;
 
   const handleNavigateToApprovalDashboard = () => {
     markAcknowledgedForLogin(activeUser.employeeId, loginAt);
@@ -130,7 +137,7 @@ export function ApproverLoginReminderModal() {
           >
             {/* Ambient decorative gradients */}
             <div className="pointer-events-none absolute -top-20 -right-16 h-48 w-48 rounded-full bg-gradient-to-br from-amber-300/35 via-orange-300/20 to-transparent blur-2xl" />
-            <div className="pointer-events-none absolute -bottom-20 -left-16 h-48 w-48 rounded-full bg-gradient-to-tr from-blue-400/25 via-indigo-300/15 to-transparent blur-2xl" />
+            <div className="pointer-events-none absolute -bottom-20 -left-16 h-48 w-48 rounded-full bg-gradient-to-tr from-blue-400/25 via-sky-300/15 to-transparent blur-2xl" />
 
             {/* Top accent bar */}
             <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-orange-500 to-[#1A284F]" />

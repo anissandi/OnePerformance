@@ -459,6 +459,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
   const [division, setDivision]       = useState("All Divisions");
   const [department, setDepartment]   = useState("All Departments");
   const [position, setPosition]       = useState("All Positions");
+  const [selectedGrade, setSelectedGrade] = useState<string | null>(null);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [sortKey, setSortKey]   = useState<SortKey>("totalScore");
   const [sortDir, setSortDir]   = useState<SortDir>("desc");
@@ -674,7 +675,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
     return false;
   };
 
-  const filtered = useMemo(
+  const baseFiltered = useMemo(
     () =>
       visibleBaseEmployees.filter((emp) => {
         if (companyUnit !== "All Units" && emp.companyUnit !== companyUnit) return false;
@@ -684,6 +685,14 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         return true;
       }),
     [visibleBaseEmployees, companyUnit, division, department, position],
+  );
+
+  const filtered = useMemo(
+    () =>
+      selectedGrade
+        ? baseFiltered.filter((emp) => emp.grade === selectedGrade)
+        : baseFiltered,
+    [baseFiltered, selectedGrade],
   );
 
   const sorted = useMemo(() => {
@@ -703,11 +712,11 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
   const gradeCounts = useMemo(() => {
     const counts: Record<string, number> = { "A+": 0, A: 0, B: 0, C: 0, D: 0, E: 0 };
-    for (const e of filtered) {
+    for (const e of baseFiltered) {
       if (counts[e.grade] !== undefined) counts[e.grade]++;
     }
     return ["A+", "A", "B", "C", "D", "E"].map((g) => ({ grade: g, count: counts[g] ?? 0 }));
-  }, [filtered]);
+  }, [baseFiltered]);
 
   const avgScore = useMemo(
     () =>
@@ -719,7 +728,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [companyUnit, division, department, position, year]);
+  }, [companyUnit, division, department, position, year, selectedGrade]);
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -930,9 +939,84 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         </div>
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3.5">
+        <AnalyticsStatCard
+          className="lg:col-span-2"
+          title="Total Employees"
+          value={filtered.length}
+          subtitle={selectedGrade ? `Filtered Grade ${selectedGrade}` : "Participants in scope"}
+          icon={<Users className="w-5 h-5" />}
+          tone="navy"
+          index={0}
+        />
+        <AnalyticsStatCard
+          className="lg:col-span-2"
+          title="Average Score"
+          value={avgScore}
+          subtitle={selectedGrade ? `Grade ${selectedGrade} average` : "Across all modules"}
+          icon={<TrendingUp className="w-5 h-5" />}
+          tone="plum"
+          index={1}
+        />
+        <div
+          style={{ animationDelay: "100ms" }}
+          className={`sm:col-span-2 lg:col-span-4 group relative overflow-hidden bg-gradient-to-br ${ANALYTICS_CARD_TONES.emerald.gradient} border ${ANALYTICS_CARD_TONES.emerald.border} rounded-2xl p-4 flex flex-col justify-between min-h-[126px] shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg pa-card-motion`}
+        >
+          <div
+            className="pointer-events-none absolute -right-5 -bottom-6 w-28 h-28 rounded-full transition-transform duration-500 ease-out group-hover:scale-125"
+            style={{ backgroundColor: `${ANALYTICS_CARD_TONES.emerald.accentHex}0D` }}
+          />
+          <div className="flex items-start justify-between gap-2 relative z-10 mb-2.5">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-xs font-medium text-gray-500">Grade Distribution</p>
+                {selectedGrade && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGrade(null)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#1A284F] text-white text-[10px] font-bold hover:bg-[#131d3b] cursor-pointer"
+                  >
+                    Grade {selectedGrade} <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-gray-400 mt-0.5">Klik grade untuk memfilter data karyawan</p>
+            </div>
+            <div
+              className="w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-300 ease-out group-hover:scale-110 group-hover:-rotate-3"
+              style={{ backgroundColor: ANALYTICS_CARD_TONES.emerald.accentHex }}
+            >
+              <Award className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="grid grid-cols-6 gap-2 relative z-10">
+            {gradeCounts.map(({ grade, count }) => {
+              const isAct = selectedGrade === grade;
+              return (
+                <button
+                  key={grade}
+                  type="button"
+                  onClick={() => setSelectedGrade((prev) => (prev === grade ? null : grade))}
+                  title={isAct ? `Klik untuk melepas filter Grade ${grade}` : `Klik untuk memfilter Grade ${grade}`}
+                  className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 px-1 transition-all duration-200 hover:-translate-y-0.5 shadow-2xs cursor-pointer ${
+                    isAct
+                      ? "bg-[#1A284F] text-white border-2 border-[#1A284F] ring-2 ring-[#1A284F]/25"
+                      : "bg-white/85 border border-[#D3EBE1]/80 hover:border-emerald-400"
+                  }`}
+                >
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${gradeColor(grade)}`}>{grade}</span>
+                  <span className={`text-base font-extrabold tabular-nums leading-tight ${isAct ? "text-white" : "text-[#111827]"}`}>{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Filter dipindahkan ke bawah deretan summary card */}
       <div className="bg-gradient-to-r from-slate-50 via-white to-sky-50/40 border border-slate-200/80 rounded-2xl px-6 py-4 shadow-sm">
-        <div className="grid gap-4 grid-cols-5">
-          <FilterSelect label="Year"         options={filterOptions.year}        value={year}        onChange={setYear} />
+        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-5">
+          <FilterSelect label="Year" options={filterOptions.year} value={year} onChange={setYear} />
           <FilterSelect
             label="Company Unit"
             options={dynamicFilterOpts.companyUnit}
@@ -969,59 +1053,6 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
             value={position}
             onChange={setPosition}
           />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3.5">
-        <AnalyticsStatCard
-          className="lg:col-span-2"
-          title="Total Employees"
-          value={filtered.length}
-          subtitle="Appraisal approved"
-          icon={<Users className="w-5 h-5" />}
-          tone="navy"
-          index={0}
-        />
-        <AnalyticsStatCard
-          className="lg:col-span-2"
-          title="Average Score"
-          value={avgScore}
-          subtitle="Across all modules"
-          icon={<TrendingUp className="w-5 h-5" />}
-          tone="plum"
-          index={1}
-        />
-        <div
-          style={{ animationDelay: "100ms" }}
-          className={`sm:col-span-2 lg:col-span-4 group relative overflow-hidden bg-gradient-to-br ${ANALYTICS_CARD_TONES.emerald.gradient} border ${ANALYTICS_CARD_TONES.emerald.border} rounded-2xl p-4 flex flex-col justify-between min-h-[126px] shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg pa-card-motion`}
-        >
-          <div
-            className="pointer-events-none absolute -right-5 -bottom-6 w-28 h-28 rounded-full transition-transform duration-500 ease-out group-hover:scale-125"
-            style={{ backgroundColor: `${ANALYTICS_CARD_TONES.emerald.accentHex}0D` }}
-          />
-          <div className="flex items-start justify-between gap-2 relative z-10 mb-2.5">
-            <div>
-              <p className="text-xs font-medium text-gray-500">Grade Distribution</p>
-              <p className="text-[11px] text-gray-400 mt-0.5">Distribusi perolehan grade seluruh modul</p>
-            </div>
-            <div
-              className="w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-300 ease-out group-hover:scale-110 group-hover:-rotate-3"
-              style={{ backgroundColor: ANALYTICS_CARD_TONES.emerald.accentHex }}
-            >
-              <Award className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="grid grid-cols-6 gap-2 relative z-10">
-            {gradeCounts.map(({ grade, count }) => (
-              <div
-                key={grade}
-                className="flex flex-col items-center justify-center gap-1 rounded-xl bg-white/80 border border-[#D3EBE1]/80 py-1.5 px-1 transition-transform duration-200 hover:-translate-y-0.5 shadow-2xs"
-              >
-                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${gradeColor(grade)}`}>{grade}</span>
-                <span className="text-base font-extrabold text-[#111827] tabular-nums leading-tight">{count}</span>
-              </div>
-            ))}
-          </div>
         </div>
       </div>
 

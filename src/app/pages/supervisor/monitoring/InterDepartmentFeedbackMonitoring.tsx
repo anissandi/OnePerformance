@@ -6,7 +6,13 @@ import {
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/AnalyticsStatCard";
 import { TablePaginationBar } from "../../../components/TablePaginationBar";
 import { loadFeedbackSubmissions } from "../../shared/interDepartmentFeedbackStore";
-import { getActiveUser, getAuthorizedSubordinates, resolveUserAllowedModules } from "../../../store/authStore";
+import {
+  getActiveUser,
+  getAuthorizedSubordinates,
+  isExcludedFromAppraisalCalibration,
+  isUserAppraisalActive,
+  resolveUserAllowedModules,
+} from "../../../store/authStore";
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -32,7 +38,7 @@ interface ApproverRow { [k: string]: string | undefined; evidenceFile?: string }
 interface EvaluasiEntry { note: string; file?: string }
 
 interface EmployeeRecord {
-  id: string; name: string; unit: string; division: string; department: string; position: string;
+  id: string; name: string; unit: string; division: string; department: string; bagian?: string; position: string;
   feedbacks: FbEntry[];
   summaries: Record<string, string>;
   approver: Record<"a1" | "a2", ApproverRow[]>;
@@ -550,6 +556,9 @@ function DetailModal({ rec, onClose }: { rec: EmployeeRecord; onClose: () => voi
 
 export function SupervisorMonitoringInterDeptFeedback() {
   const [search, setSearch] = useState("");
+  const [divisiFilter, setDivisiFilter] = useState("All Divisions");
+  const [deptFilter, setDeptFilter] = useState("All Departments");
+  const [bagianFilter, setBagianFilter] = useState("All Bagian");
   const [statusFilter, setStatusFilter] = useState("All Status");
   const [evalFilter, setEvalFilter] = useState("All Evaluation");
   const [selected, setSelected] = useState<EmployeeRecord | null>(null);
@@ -567,6 +576,7 @@ export function SupervisorMonitoringInterDeptFeedback() {
   }));
   const activeUser = getActiveUser();
   const subordinateUsers = getAuthorizedSubordinates(activeUser)
+    .filter((u) => u.status === "Active" && isUserAppraisalActive(u) && !isExcludedFromAppraisalCalibration(u))
     .filter((u) => resolveUserAllowedModules(u).includes("Inter-Departement Feedback"))
     .sort((a, b) => {
       const aSelf = a.employeeId.toLowerCase() === activeUser.employeeId.toLowerCase();
@@ -576,12 +586,13 @@ export function SupervisorMonitoringInterDeptFeedback() {
   const subIds = new Set(subordinateUsers.map((u) => u.employeeId.toLowerCase()));
   const records = subordinateUsers.map((u) => {
     const found = workflowRecords.find((w) => w.id.toLowerCase() === u.employeeId.toLowerCase());
-    return found ?? {
+    return found ? { ...found, bagian: u.bagian } : {
       id: u.employeeId,
       name: u.name,
       unit: u.company,
       division: u.division,
       department: u.department,
+      bagian: u.bagian,
       position: u.position,
       feedbacks: [],
       summaries: {},
@@ -591,7 +602,29 @@ export function SupervisorMonitoringInterDeptFeedback() {
     };
   }).filter((r) => subIds.has(r.id.toLowerCase()));
 
+  const divisiOptions = Array.from(new Set(records.map((r) => (r.division || "").trim()).filter(Boolean))).sort();
+  const deptOptions = Array.from(
+    new Set(
+      records
+        .filter((r) => divisiFilter === "All Divisions" || (r.division || "").trim() === divisiFilter)
+        .map((r) => (r.department || "").trim())
+        .filter(Boolean),
+    ),
+  ).sort();
+  const bagianOptions = Array.from(
+    new Set(
+      records
+        .filter((r) => divisiFilter === "All Divisions" || (r.division || "").trim() === divisiFilter)
+        .filter((r) => deptFilter === "All Departments" || (r.department || "").trim() === deptFilter)
+        .map((r) => (r.bagian || "").trim())
+        .filter((v) => Boolean(v && v !== "-" && v !== "—")),
+    ),
+  ).sort();
+
   const filtered = records.filter((r) => {
+    if (divisiFilter !== "All Divisions" && (r.division || "").trim() !== divisiFilter) return false;
+    if (deptFilter !== "All Departments" && (r.department || "").trim() !== deptFilter) return false;
+    if (bagianFilter !== "All Bagian" && (r.bagian || "").trim() !== bagianFilter) return false;
     const q = search.toLowerCase();
     const matchSearch =
       !q ||
@@ -600,6 +633,7 @@ export function SupervisorMonitoringInterDeptFeedback() {
       r.unit.toLowerCase().includes(q) ||
       r.division.toLowerCase().includes(q) ||
       r.department.toLowerCase().includes(q) ||
+      (r.bagian ?? "").toLowerCase().includes(q) ||
       r.position.toLowerCase().includes(q);
 
     const apStatus = approvalStatus(r);
@@ -624,16 +658,16 @@ export function SupervisorMonitoringInterDeptFeedback() {
   const [pageSize, setPageSize] = useState(25);
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, statusFilter, evalFilter]);
+  }, [search, divisiFilter, deptFilter, bagianFilter, statusFilter, evalFilter]);
   const safePage = Math.min(currentPage, Math.max(1, Math.ceil(filtered.length / pageSize)));
   const pagedFiltered = useMemo(
     () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
     [filtered, safePage, pageSize],
   );
 
-  const submittedCount = records.filter(r => approvalStatus(r) === "submitted").length;
-  const totalPos = records.reduce((sum, r) => sum + r.feedbacks.length * 3, 0);
-  const totalNeg = records.reduce((sum, r) => sum + r.feedbacks.length * 2, 0);
+  const submittedCount = filtered.filter(r => approvalStatus(r) === "submitted").length;
+  const totalPos = filtered.reduce((sum, r) => sum + r.feedbacks.length * 3, 0);
+  const totalNeg = filtered.reduce((sum, r) => sum + r.feedbacks.length * 2, 0);
 
   return (
     <div className="w-full pb-24 flex flex-col gap-6">
@@ -653,8 +687,8 @@ export function SupervisorMonitoringInterDeptFeedback() {
       {/* Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {([
-          { label: "Total Employees",     value: records.length, sub: "in your team",                tone: "navy" as AnalyticsCardTone,    icon: <Users className="w-5 h-5" /> },
-          { label: "Feedback Submitted",  value: submittedCount, sub: `of ${records.length} employees`, tone: "emerald" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
+          { label: "Total Employees",     value: filtered.length, sub: "in Feedback module scope",   tone: "navy" as AnalyticsCardTone,    icon: <Users className="w-5 h-5" /> },
+          { label: "Feedback Submitted",  value: submittedCount, sub: `of ${filtered.length} employees`, tone: "emerald" as AnalyticsCardTone, icon: <CheckCircle2 className="w-5 h-5" /> },
           { label: "Total Positive Ind.", value: totalPos,       sub: "all feedbacks",               tone: "teal" as AnalyticsCardTone,    icon: <Check className="w-5 h-5" /> },
           { label: "Total Negative Ind.", value: totalNeg,       sub: "all feedbacks",               tone: "rose" as AnalyticsCardTone,    icon: <AlertCircle className="w-5 h-5" /> },
         ]).map((s, idx) => (
@@ -673,6 +707,27 @@ export function SupervisorMonitoringInterDeptFeedback() {
             className="text-sm outline-none bg-transparent flex-1 text-gray-700 placeholder-gray-400"
           />
         </div>
+        <div className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg px-2.5 py-2 shadow-sm">
+          <Filter className="w-3 h-3 text-gray-400 shrink-0" />
+          <select value={divisiFilter} onChange={(e) => { setDivisiFilter(e.target.value); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); }} className="text-xs outline-none bg-transparent text-gray-600 cursor-pointer">
+            <option value="All Divisions">Semua Divisi</option>
+            {divisiOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg px-2.5 py-2 shadow-sm">
+          <Filter className="w-3 h-3 text-gray-400 shrink-0" />
+          <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); setBagianFilter("All Bagian"); }} className="text-xs outline-none bg-transparent text-gray-600 cursor-pointer">
+            <option value="All Departments">Semua Departemen</option>
+            {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg px-2.5 py-2 shadow-sm">
+          <Filter className="w-3 h-3 text-gray-400 shrink-0" />
+          <select value={bagianFilter} onChange={(e) => setBagianFilter(e.target.value)} className="text-xs outline-none bg-transparent text-gray-600 cursor-pointer">
+            <option value="All Bagian">Semua Bagian</option>
+            {bagianOptions.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
+        </div>
         {([
           { value: statusFilter, onChange: setStatusFilter, opts: ["All Status", "Submitted", "Partial Submitted", "Unsubmitted"] },
           { value: evalFilter,   onChange: setEvalFilter,   opts: ["All Evaluation", "Complete", "Partial", "—"] },
@@ -684,8 +739,8 @@ export function SupervisorMonitoringInterDeptFeedback() {
             </select>
           </div>
         ))}
-        {(search || statusFilter !== "All Status" || evalFilter !== "All Evaluation") && (
-          <button onClick={() => { setSearch(""); setStatusFilter("All Status"); setEvalFilter("All Evaluation"); }} className="text-xs text-red-500 hover:text-red-700 underline">
+        {(search || divisiFilter !== "All Divisions" || deptFilter !== "All Departments" || bagianFilter !== "All Bagian" || statusFilter !== "All Status" || evalFilter !== "All Evaluation") && (
+          <button onClick={() => { setSearch(""); setDivisiFilter("All Divisions"); setDeptFilter("All Departments"); setBagianFilter("All Bagian"); setStatusFilter("All Status"); setEvalFilter("All Evaluation"); }} className="text-xs text-red-500 hover:text-red-700 underline">
             Reset filters
           </button>
         )}
