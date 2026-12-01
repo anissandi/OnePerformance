@@ -85,11 +85,14 @@ function FollowUpSummaryTable({
   );
 }
 
-export function InterDeptFeedbackAppraisalSummary() {
+export function InterDeptFeedbackAppraisalSummary({ employeeId }: { employeeId?: string } = {}) {
   const { activeUser, allUsers } = useAuthStore();
   const [tick, setTick] = useState(0);
   const [activeFbIdx, setActiveFbIdx] = useState(0);
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  const targetEmpId = employeeId ?? activeUser.employeeId;
+  const targetOwner =
+    allUsers.find((u) => u.employeeId.toLowerCase() === targetEmpId.toLowerCase()) ?? activeUser;
 
   useEffect(() => {
     const refresh = () => setTick((t) => t + 1);
@@ -106,16 +109,16 @@ export function InterDeptFeedbackAppraisalSummary() {
   }, []);
 
   void tick;
-  const submission = getFeedbackSubmission(activeUser.employeeId);
+  const submission = getFeedbackSubmission(targetEmpId);
   const ap1User = allUsers.find(
     (u) =>
-      (u.regNo && u.regNo.toLowerCase() === (activeUser.regNoAp1 ?? "").toLowerCase()) ||
-      u.employeeId.toLowerCase() === (activeUser.regNoAp1 ?? "").toLowerCase(),
+      (u.regNo && u.regNo.toLowerCase() === (targetOwner.regNoAp1 ?? "").toLowerCase()) ||
+      u.employeeId.toLowerCase() === (targetOwner.regNoAp1 ?? "").toLowerCase(),
   );
   const ap2User = allUsers.find(
     (u) =>
-      (u.regNo && u.regNo.toLowerCase() === (activeUser.regNoAp2 ?? "").toLowerCase()) ||
-      u.employeeId.toLowerCase() === (activeUser.regNoAp2 ?? "").toLowerCase(),
+      (u.regNo && u.regNo.toLowerCase() === (targetOwner.regNoAp2 ?? "").toLowerCase()) ||
+      u.employeeId.toLowerCase() === (targetOwner.regNoAp2 ?? "").toLowerCase(),
   );
 
   if (!submission || submission.feedbacks.length === 0) {
@@ -144,7 +147,7 @@ export function InterDeptFeedbackAppraisalSummary() {
   const hasSummarySubmitted = Boolean(submission.summarySubmittedAt);
   const a1Done = Boolean(submission.followUps.approver1?.length);
   const a2Done = Boolean(submission.followUps.approver2?.length);
-  const fullApproved = a1Done && (a2Done || !activeUser.regNoAp2);
+  const fullApproved = a1Done && (a2Done || !targetOwner.regNoAp2);
   const safeIdx = Math.min(activeFbIdx, feedbacks.length - 1);
 
   return (

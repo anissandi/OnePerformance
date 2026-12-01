@@ -13,6 +13,7 @@ import {
   getAllowedApprovalTypesForUser,
   getAuthorizedSubordinates,
   canCheckerHandleCompanyUnit,
+  canUserValidateHrIcf,
   isAdminOrHrIcfRole,
   isSameCompanyUnit,
   resolveReviewerRoleForTarget,
@@ -193,7 +194,7 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
     const out: PendingItem[] = [];
     const statusMap = loadPersistedState<Record<string, { submitted?: boolean; checked?: boolean; stage?: string; directorApproved?: boolean; approved?: boolean; companyUnit?: string; submittedDate?: string; submittedBy?: string }>>("pa_kpi_business_status_v1", {});
     const isDir = isDirectorRoleOrGrouping(activeUser);
-    const isVal = isAdminOrHrIcfRole(activeUser.role) || Boolean(activeUser.isHrIcfValidator);
+    const isVal = canUserValidateHrIcf(activeUser);
     const isBizChecker = Boolean(activeUser.isKpiBusinessChecker);
     const checkerScopes = (activeUser.kpiBusinessCheckerUnits ?? []).filter(Boolean);
     const dirUnits = isDir ? getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits) : [];
@@ -304,7 +305,7 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
 
   // Task Approval Open Lock (khusus HR ICF / Administrator)
   const openLockItems = useMemo<PendingItem[]>(() => {
-    if (!isAdminOrHrIcfRole(activeUser.role) && !activeUser.isHrIcfValidator) return [];
+    if (!canUserValidateHrIcf(activeUser)) return [];
     const list = loadPersistedState<Array<{ id?: string; employeeId?: string; employeeName?: string; posisi?: string; companyUnit?: string; divisi?: string; module?: string; submittedAt?: string; status?: string; reason?: string }>>("pa_open_lock_requests_v1", []);
     return (Array.isArray(list) ? list : [])
       .filter((r) => r.status === "pending")
@@ -369,7 +370,7 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
 
   const subordinates = useMemo(
     () => {
-      const isGlobalValidator = isAdminOrHrIcfRole(activeUser.role) || Boolean(activeUser.isHrIcfValidator);
+      const isGlobalValidator = canUserValidateHrIcf(activeUser);
       if (isGlobalValidator) return allUsers;
       const authSubs = getAuthorizedSubordinates(activeUser, allUsers).filter((u) => u.employeeId !== activeUser.employeeId);
       if (activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker)) {
@@ -1459,7 +1460,7 @@ export function SupervisorDashboard() {
   const hasPendingApprovalDot = useMemo(() => {
     if (!canViewApproval) return false;
     if (liveApprovalCount !== null) return liveApprovalCount > 0;
-    const isVal = isAdminOrHrIcfRole(activeUser.role) || Boolean(activeUser.isHrIcfValidator);
+    const isVal = canUserValidateHrIcf(activeUser);
     const isDir = isDirectorRoleOrGrouping(activeUser);
     if (getPendingTargetEditRequestsForViewer(activeUser, allUsers).length > 0) return true;
     if (getPendingKpiTrackingEditForDashboard(activeUser, allUsers).length > 0) return true;

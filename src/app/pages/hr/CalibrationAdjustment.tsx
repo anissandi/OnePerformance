@@ -251,7 +251,7 @@ function buildLiveCalibrationEmployees(): Employee[] {
       base: {
         kpi: live?.kpi.score ?? 0,
         smartGoals: live?.smartGoals.score ?? 0,
-        appraisalForm: live ? Math.round((live.formA.score + live.formB.score + live.formC.score) / 3) : 0,
+        appraisalForm: live ? Math.round(live.appraisalForm.score) : 0,
         managerialSkill: hasMgr ? (live?.managerialSkill?.score ?? 0) : null,
         managementInterview: hasIntv ? (live?.managementInterview?.score ?? null) : null,
         projectOutsideJobScope: live?.project.score ?? 0,

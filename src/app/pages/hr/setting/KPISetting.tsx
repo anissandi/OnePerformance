@@ -18,6 +18,7 @@ import { DualScrollTableContainer } from "../../../components/DualScrollTableCon
 import {
   canKpiBusinessCheckerHandleScope,
   canUserAccessKpiBusinessChecker,
+  canUserValidateHrIcf,
   getActiveUser,
   getGroupCompaniesForUnit,
   getGroupNameForUnit,
@@ -628,7 +629,7 @@ export function HRSettingKPIPage() {
   const { activeUser } = useAuthStore();
   const [masterTick, setMasterTick] = useState(0);
   const isDirector = isDirectorRoleOrGrouping(activeUser);
-  const isValidator = isAdminOrHrIcfRole(activeUser.role) || Boolean(activeUser.isHrIcfValidator);
+  const isValidator = canUserValidateHrIcf(activeUser);
   const isKpiBizChecker = canUserAccessKpiBusinessChecker(activeUser);
   const isPureChecker = isKpiBizChecker && !isDirector && !isValidator;
   const canCheckerSeeGroupTab = !isPureChecker || canKpiBusinessCheckerHandleScope(activeUser, "group");
@@ -899,7 +900,7 @@ export function HRSettingKPIPage() {
       .filter((u) => u.status === "Active" && isDirectorRoleOrGrouping(u) && targetGroupUnits.some((gu) => isSameCompanyUnit(u.company, gu)))
       .map((u) => u.employeeId);
     const hrIcfIds = users
-      .filter((u) => u.status === "Active" && (u.role === "HR ICF" || Boolean(u.isHrIcfValidator) || u.role === "Administrator"))
+      .filter((u) => u.status === "Active" && canUserValidateHrIcf(u))
       .map((u) => u.employeeId);
     const ownerIds = currentScopeStatus?.submittedById
       ? [currentScopeStatus.submittedById]

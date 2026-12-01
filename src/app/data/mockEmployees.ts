@@ -19,6 +19,7 @@ import { loadMSSelfRatings, loadAllMSApprovers } from "../pages/shared/msStore";
 import { loadAllIcfProjectsByEmployee } from "../store/projectStore";
 import { evaluateEmployeeKPITracking } from "../pages/employee/KPIPage";
 import { getPenilai1ScoreAsPercent } from "../pages/supervisor/managementInterviewScoreStore";
+import { loadPersistedState } from "../services/supabaseClient";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 export interface ScoreGrade { score: number; grade: string; weightedScore?: number; weightPct?: number; }
@@ -30,7 +31,12 @@ export interface Employee {
   division: string; companyUnit: string; joined: string; tenure: string;
   approvalCompleteDate: string; totalScore: number; grade: string;
   modules: ModuleScore[];
-  kpi: ScoreGrade; smartGoals: ScoreGrade; formA: ScoreGrade; formB: ScoreGrade; formC: ScoreGrade;
+  kpi: ScoreGrade;
+  smartGoals: ScoreGrade;
+  formA: ScoreGrade;
+  formB: ScoreGrade;
+  formC: ScoreGrade;
+  appraisalForm: ScoreGrade;
   project: ScoreGrade; managerialSkill: ScoreGrade | null; managementInterview: ScoreGrade | null;
   kpiIsYtd?: boolean;
   kpiTrackedMonths?: number;
@@ -123,6 +129,28 @@ function averageNumbers(nums: number[]): number {
   return Math.round((nums.reduce((s, n) => s + n, 0) / nums.length) * 10) / 10;
 }
 
+export function getAppraisalFormInternalWeights(): { A: number; B: number; C: number } {
+  try {
+    const stored = loadPersistedState<Array<{ id?: string; percentage?: number }> | null>(
+      "master_appraisal_forms_v1",
+      null,
+    );
+    if (Array.isArray(stored) && stored.length > 0) {
+      const pA = Number(stored.find((f) => f.id === "A")?.percentage);
+      const pB = Number(stored.find((f) => f.id === "B")?.percentage);
+      const pC = Number(stored.find((f) => f.id === "C")?.percentage);
+      return {
+        A: Number.isFinite(pA) && pA > 0 ? pA : 60,
+        B: Number.isFinite(pB) && pB > 0 ? pB : 25,
+        C: Number.isFinite(pC) && pC > 0 ? pC : 15,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { A: 60, B: 25, C: 15 };
+}
+
 function buildSingleEmployeeRecord(
   u: ManagedUser,
   ctx: {
@@ -134,6 +162,7 @@ function buildSingleEmployeeRecord(
 ): Employee {
   const normId = normalizeEmployeeId(u.employeeId);
   const empWorkflows = ctx.workflowsByNormId.get(normId) ?? [];
+  const afFormWeights = getAppraisalFormInternalWeights();
 
   const extractAssessmentScore = (modName: string): number => {
     const rec = empWorkflows.find((w) => w.module === modName && w.phase === "measurement");
@@ -153,16 +182,74 @@ function buildSingleEmployeeRecord(
           .map(([, v]) => Number(v));
         return entries.length > 0 ? entries.reduce((s, n) => s + n, 0) / entries.length : 0;
       };
-      const weighted5 = avgForm("A") * 0.6 + avgForm("B") * 0.25 + avgForm("C") * 0.15;
-      return weighted5 > 0 ? Math.round((weighted5 / 5) * 100) : 0;
+      const weighted5 =
+        avgForm("A") * (afFormWeights.A / 100) +
+        avgForm("B") * (afFormWeights.B / 100) +
+        avgForm("C") * (afFormWeights.C / 100);
+      return weighted5 > 0 ? parseFloat(((weighted5 / 5) * 100).toFixed(1)) : 0;
     }
     const avg = averageNumbers(vals);
     return avg <= 5 ? Math.round((avg / 5) * 100) : Math.round(avg);
   };
 
+  const extractIndividualAppraisalFormScores = (): { formAScore: number; formBScore: number; formCScore: number } => {
+    const rec = empWorkflows.find((w) => w.module === "Appraisal Form" && w.phase === "measurement");
+    if (rec) {
+      const ratingMap =
+        Object.keys(rec.assessments.approver2?.ratings ?? {}).length > 0
+          ? rec.assessments.approver2!.ratings
+          : (rec.assessments.approver1?.ratings ?? {});
+      if (Object.keys(ratingMap).length > 0) {
+        const pctForm = (prefix: "A" | "B" | "C") => {
+          const entries = Object.entries(ratingMap)
+            .filter(([k]) => k.startsWith(`${prefix}-`) || k.startsWith(`${prefix}__`))
+            .map(([, v]) => Number(v))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (entries.length === 0) return 0;
+          const avg5 = entries.reduce((s, n) => s + n, 0) / entries.length;
+          return parseFloat(((avg5 / 5) * 100).toFixed(1));
+        };
+        const a = pctForm("A");
+        const b = pctForm("B");
+        const c = pctForm("C");
+        if (a > 0 || b > 0 || c > 0) {
+          return { formAScore: a, formBScore: b, formCScore: c };
+        }
+      }
+    }
+    const afApprovers = loadAllAppraisalApprovers(u.employeeId);
+    if (afApprovers.length > 0) {
+      const latest = afApprovers[afApprovers.length - 1];
+      const toPct = (id: "A" | "B" | "C") => {
+        const avg5 = latest.forms.find((f) => f.formId === id)?.avgScore ?? 0;
+        return avg5 > 0 ? parseFloat(((avg5 / 5) * 100).toFixed(1)) : 0;
+      };
+      return { formAScore: toPct("A"), formBScore: toPct("B"), formCScore: toPct("C") };
+    }
+    const afSelf = loadAppraisalSelf(u.employeeId);
+    if (afSelf && afSelf.submitted && afSelf.forms.length > 0) {
+      const toPct = (id: "A" | "B" | "C") => {
+        const avg5 = afSelf.forms.find((f) => f.formId === id)?.avgScore ?? 0;
+        return avg5 > 0 ? parseFloat(((avg5 / 5) * 100).toFixed(1)) : 0;
+      };
+      return { formAScore: toPct("A"), formBScore: toPct("B"), formCScore: toPct("C") };
+    }
+    return { formAScore: 0, formBScore: 0, formCScore: 0 };
+  };
+
   let kpiScore = extractAssessmentScore("KPI");
   const sgScore = extractAssessmentScore("SMART Goals");
-  let afScore = extractAssessmentScore("Appraisal Form");
+  const { formAScore, formBScore, formCScore } = extractIndividualAppraisalFormScores();
+  const afScore =
+    formAScore > 0 || formBScore > 0 || formCScore > 0
+      ? parseFloat(
+          (
+            formAScore * (afFormWeights.A / 100) +
+            formBScore * (afFormWeights.B / 100) +
+            formCScore * (afFormWeights.C / 100)
+          ).toFixed(1),
+        )
+      : extractAssessmentScore("Appraisal Form");
   let msScore = 0;
   let miScore = extractAssessmentScore("Management Interview");
   if (miScore === 0) {
@@ -185,21 +272,6 @@ function buildSingleEmployeeRecord(
   }
   const kpiIsYtd = kpiScore > 0 && !kpiFullyValidated;
 
-  if (afScore === 0) {
-    const afApprovers = loadAllAppraisalApprovers(u.employeeId);
-    const afSelf = loadAppraisalSelf(u.employeeId);
-    const computeWeightedAfPct = (forms: Array<{ formId: string; avgScore: number }>) => {
-      const getAvg = (id: string) => forms.find((f) => f.formId === id)?.avgScore ?? 0;
-      const weighted5 = getAvg("A") * 0.6 + getAvg("B") * 0.25 + getAvg("C") * 0.15;
-      return weighted5 > 0 ? Math.round((weighted5 / 5) * 100) : 0;
-    };
-    if (afApprovers.length > 0) {
-      const latest = afApprovers[afApprovers.length - 1];
-      afScore = computeWeightedAfPct(latest.forms);
-    } else if (afSelf && afSelf.submitted && afSelf.forms.length > 0) {
-      afScore = computeWeightedAfPct(afSelf.forms);
-    }
-  }
   {
     const wfMs = empWorkflows.find((w) => w.module === "Managerial Skill" && w.phase === "measurement");
     const msApprovers = loadAllMSApprovers(u.employeeId);
@@ -276,6 +348,7 @@ function buildSingleEmployeeRecord(
   const wKpi = allowedMods.includes("KPI (Setting/Measurement)") ? parseWeightPct("KPI", 0.5) : 0;
   const wSg = allowedMods.includes("SMART Goals (Setting/Measurement)") ? parseWeightPct("SMART Goals", 0.2) : 0;
   const wAf = allowedMods.includes("Appraisals Form") ? parseWeightPct("Appraisal Form", 0.15) : 0;
+  const afWeightedScore = parseFloat((afScore * wAf).toFixed(2));
   const wPrj = allowedMods.includes("Project Outside Job Scope") ? parseWeightPct("Project Outside Job Scope", 0.15) : 0;
   const wMs = hasManagerial ? parseWeightPct("Managerial Skill", 0.15) : 0;
   const configuredMiWeight = parseWeightPct("Management Interview", 0.1);
@@ -302,9 +375,7 @@ function buildSingleEmployeeRecord(
   const modules: ModuleScore[] = [
     { name: "KPI", icon: React.createElement(TrendingUp, { className: "w-4 h-4" }), score: kpiScore, grade: kpiScore > 0 ? gradeFromScore(kpiScore, u.company).grade : "—", weight: Math.round(wKpi * 100) },
     { name: "SMART Goals", icon: React.createElement(Lightbulb, { className: "w-4 h-4" }), score: sgScore, grade: sgScore > 0 ? gradeFromScore(sgScore, u.company).grade : "—", weight: Math.round(wSg * 100) },
-    { name: "Appraisal Form (A)", icon: React.createElement(ClipboardList, { className: "w-4 h-4" }), score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—", weight: Math.round((wAf * 100) / 3) },
-    { name: "Appraisal Form (B)", icon: React.createElement(ClipboardList, { className: "w-4 h-4" }), score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—", weight: Math.round((wAf * 100) / 3) },
-    { name: "Appraisal Form (C)", icon: React.createElement(ClipboardList, { className: "w-4 h-4" }), score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—", weight: Math.round((wAf * 100) / 3) },
+    { name: "Appraisal Form", icon: React.createElement(ClipboardList, { className: "w-4 h-4" }), score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—", weight: Math.round(wAf * 100) },
     { name: "Project Outside Job Scope", icon: React.createElement(FolderKanban, { className: "w-4 h-4" }), score: prjScore, grade: prjScore > 0 ? gradeFromScore(prjScore, u.company).grade : "—", weight: Math.round(wPrj * 100) },
     ...(hasManagerial ? [{ name: "Managerial Skill", icon: React.createElement(Briefcase, { className: "w-4 h-4" }), score: msScore, grade: msScore > 0 ? gradeFromScore(msScore, u.company).grade : "—", weight: Math.round(wMs * 100) }] : []),
     ...(hasInterview ? [{ name: "Management Interview", icon: React.createElement(MessageSquare, { className: "w-4 h-4" }), score: miScore, grade: miScore > 0 ? gradeFromScore(miScore, u.company).grade : "—", weight: Math.round(wMi * 100) }] : []),
@@ -341,9 +412,27 @@ function buildSingleEmployeeRecord(
     modules,
     kpi: { score: kpiScore, grade: kpiScore > 0 ? gradeFromScore(kpiScore, u.company).grade : "—" },
     smartGoals: { score: sgScore, grade: sgScore > 0 ? gradeFromScore(sgScore, u.company).grade : "—" },
-    formA: { score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—" },
-    formB: { score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—" },
-    formC: { score: afScore, grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—" },
+    formA: {
+      score: formAScore,
+      grade: formAScore > 0 ? gradeFromScore(formAScore, u.company).grade : "—",
+      weightPct: afFormWeights.A,
+    },
+    formB: {
+      score: formBScore,
+      grade: formBScore > 0 ? gradeFromScore(formBScore, u.company).grade : "—",
+      weightPct: afFormWeights.B,
+    },
+    formC: {
+      score: formCScore,
+      grade: formCScore > 0 ? gradeFromScore(formCScore, u.company).grade : "—",
+      weightPct: afFormWeights.C,
+    },
+    appraisalForm: {
+      score: afScore,
+      grade: afScore > 0 ? gradeFromScore(afScore, u.company).grade : "—",
+      weightedScore: afScore > 0 ? afWeightedScore : undefined,
+      weightPct: Math.round(wAf * 100),
+    },
     project: { score: prjScore, grade: prjScore > 0 ? gradeFromScore(prjScore, u.company).grade : "—" },
     managerialSkill: hasManagerial ? { score: msScore, grade: msScore > 0 ? gradeFromScore(msScore, u.company).grade : "—" } : null,
     managementInterview: hasInterview
@@ -499,8 +588,7 @@ export function getModuleScoreGrade(emp: Employee, module: string): { score: num
     case "SMART Goals (Tracking)":
       return emp.smartGoals;
     case "Appraisal Form": {
-      const avg = Math.round((emp.formA.score + emp.formB.score + emp.formC.score) / 3);
-      return { score: avg, grade: avg > 0 ? gradeFromScore(avg).grade : "—" };
+      return emp.appraisalForm;
     }
     case "Managerial Skill":
       return emp.managerialSkill;

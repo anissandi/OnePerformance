@@ -8,6 +8,8 @@ import { Eye, Edit2, RefreshCw, ChevronDown, Search, X, Save, Plus, Trash2, User
 import {
   COMPANY_UNIT_LOCATIONS,
   KPI_BUSINESS_GROUP_SCOPE_TOKEN,
+  canUserResetPassword,
+  canUserValidateHrIcf,
   canonicalizeCompanyUnitName,
   defaultAllowedModulesForGrouping,
   formatLastLoginDDMMYYYY,
@@ -765,7 +767,7 @@ function EditModal({
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={Boolean(form.isHrIcfValidator || form.role === "HR ICF" || form.role === "Administrator")}
+                  checked={canUserValidateHrIcf(form)}
                   onChange={(e) =>
                     setForm((p) => ({
                       ...p,
@@ -776,7 +778,7 @@ function EditModal({
                   className="rounded border-gray-300"
                 />
                 <span>
-                  <strong>Approval Validate HR ICF</strong> (Role HR ICF memiliki hak akses setara Administrator)
+                  <strong>Approval Validate HR ICF</strong> (Dapat di-uncheck pada Administrator jika tidak bertindak sebagai Validator HR ICF)
                 </span>
               </label>
               <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -1919,6 +1921,8 @@ function LoginManagementTab({
 
   const unitUsers = users.filter((u) => u.company === activeCompany && u.status === "Active");
   const isPwdActive = currentCfg.enabledMethods.includes("password");
+  const activeActor = getActiveUser();
+  const canResetPwd = canUserResetPassword(activeActor);
 
   const blockedUsersInUnit = unitUsers.filter(
     (u) => securityMap[u.employeeId.trim().toUpperCase()]?.isBlocked,
@@ -2287,7 +2291,7 @@ function LoginManagementTab({
             <p>
               {isPwdActive ? (
                 <span className="text-emerald-700 font-medium">
-                  Aktif — Karena unit {activeCompany} menggunakan metode login Password, ikon Reset Password di kolom Action tabel User Management dapat digunakan.
+                  Aktif — Karena unit {activeCompany} menggunakan metode login Password, ikon Reset Password di kolom Action tabel User Management dapat digunakan oleh role Administrator dan HR ICF.
                 </span>
               ) : (
                 <span className="text-amber-700 font-medium">
@@ -2346,13 +2350,19 @@ function LoginManagementTab({
                     </div>
                     <button
                       type="button"
-                      disabled={!isPwdActive}
+                      disabled={!isPwdActive || !canResetPwd}
                       onClick={() => {
+                        if (!canResetPwd) return;
                         resetPasswordToDefault(u.employeeId);
                         setSavedNotice(`Password untuk ${u.name} (${u.employeeId}) berhasil di-reset ke default.`);
                         setTimeout(() => setSavedNotice(""), 3000);
                       }}
                       className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-[11px] font-semibold"
+                      title={
+                        !canResetPwd
+                          ? "Hanya role Administrator dan HR ICF yang berwenang me-reset password user"
+                          : undefined
+                      }
                     >
                       Reset Default
                     </button>
@@ -2440,6 +2450,7 @@ export function UserManagementPage() {
   const [resetPwdUser, setResetPwdUser] = useState<User | null>(null);
   const [resetPwdBanner, setResetPwdBanner] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+  const canResetUserPassword = canUserResetPassword(getActiveUser());
 
   useEffect(() => {
     const onSync = () => setUsers(loadManagedUsers());
@@ -2999,17 +3010,19 @@ export function UserManagementPage() {
                       <button onClick={() => setEditUser(user)} className="p-1.5 rounded-lg text-gray-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="Edit"><Edit2 size={14} /></button>
                       <button
                         type="button"
-                        disabled={!isUserUnitPwdMode}
+                        disabled={!isUserUnitPwdMode || !canResetUserPassword}
                         onClick={() => {
-                          if (isUserUnitPwdMode) setResetPwdUser(user);
+                          if (isUserUnitPwdMode && canResetUserPassword) setResetPwdUser(user);
                         }}
                         className={`p-1.5 rounded-lg transition-colors ${
-                          isUserUnitPwdMode
+                          isUserUnitPwdMode && canResetUserPassword
                             ? "text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50"
                             : "text-gray-300 opacity-40 cursor-not-allowed"
                         }`}
                         title={
-                          isUserUnitPwdMode
+                          !canResetUserPassword
+                            ? "Non-aktif: Secara default hanya role Administrator dan HR ICF yang dapat me-reset password user"
+                            : isUserUnitPwdMode
                             ? "Reset Password menjadi Password Default"
                             : `Non-aktif: Unit ${user.company} tidak menggunakan metode login Password`
                         }
@@ -3111,7 +3124,7 @@ export function UserManagementPage() {
                             : "Checker HR Unit"}
                         </span>
                       )}
-                      {(user.role === "HR ICF" || user.isHrIcfValidator) && (
+                      {canUserValidateHrIcf(user) && (
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-medium">
                           Validate HR ICF (= Admin)
                         </span>

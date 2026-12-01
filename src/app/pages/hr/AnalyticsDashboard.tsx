@@ -53,6 +53,7 @@ import {
 } from "../../data/mockEmployees";
 import {
   canCheckerHandleCompanyUnit,
+  canUserValidateHrIcf,
   canonicalizeCompanyUnitName,
   doesUserMatchApproverRef,
   getEffectiveCheckerUnits,
@@ -127,7 +128,67 @@ type ModuleUserStatus = "Completed" | "In Progress" | "Not Started";
 interface ModuleUserCompletionItem {
   user: ManagedUser;
   status: ModuleUserStatus;
+  moduleLabel: string;
+  approvalStatusLabel: string;
   detailNote: string;
+}
+
+function isFiveLayerAnalyticsModule(modLabel: string): boolean {
+  return (
+    modLabel === "KPI (Setting)" ||
+    modLabel === "KPI (Tracking)" ||
+    modLabel === "SMART Goals (Setting)" ||
+    modLabel === "SMART Goals (Tracking)"
+  );
+}
+
+function describeModuleApprovalStage(
+  modLabel: string,
+  owner: ManagedUser,
+  rec: WorkflowRecord | undefined,
+  opts?: { hasTrackingData?: boolean; hasProjectRows?: boolean; hasFeedbackRecord?: boolean },
+): string {
+  const isFive = isFiveLayerAnalyticsModule(modLabel);
+  if (!rec) {
+    if (modLabel === "KPI (Tracking)" && opts?.hasTrackingData) {
+      return "Draft Tracking (Belum Submit Approval)";
+    }
+    if (modLabel === "Project OJS" && opts?.hasProjectRows) {
+      return "Waiting AP1";
+    }
+    if (modLabel === "Inter-Department Feedback" && opts?.hasFeedbackRecord) {
+      return "Waiting Pengisian / Tindak Lanjut";
+    }
+    return "Belum Disubmit";
+  }
+
+  const chk = rec.decisions.checker?.status ?? "";
+  const a1 = rec.decisions.approver1?.status ?? "";
+  const a2 = rec.decisions.approver2?.status ?? "";
+  const val = rec.decisions.validator?.status ?? "";
+  const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
+  const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
+
+  if (isFive) {
+    const bypassCheck = shouldBypassCheckerForSubmission(owner.employeeId);
+    const valDone = val === "Validated" || a2 === "Validated";
+    const chkDone = Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"));
+    if (val === "Revision") return "Revision — Validate (HR ICF)";
+    if (a2 === "Revision") return "Revision — Approval 2";
+    if (a1 === "Revision") return "Revision — Approval 1";
+    if (chk === "Revision") return "Revision — Checking (HR Unit)";
+    if (valDone) return "Validated (Full Approved)";
+    if (!chkDone) return "Waiting Checking (HR Unit)";
+    if (!a1Done) return "Waiting Approval 1";
+    if (!a2Done) return "Waiting Approval 2";
+    return "Waiting Validate (HR ICF)";
+  }
+
+  if (a2 === "Revision") return "Revision — AP2";
+  if (a1 === "Revision") return "Revision — AP1";
+  if (a2Done || (!owner.regNoAp2 && a1Done)) return "Approved (AP2 Selesai)";
+  if (!a1Done) return "Waiting AP1";
+  return "Waiting AP2";
 }
 
 function computeModuleStatsForUsers(
@@ -214,17 +275,34 @@ function computeModuleStatsForUsers(
       );
       if (evalKpi.isFullYearMonthsComplete && isVal) {
         completed++;
-        items.push({ user: u, status: "Completed", detailNote: `12/12 bulan · Validated (${evalKpi.ytdScore.toFixed(1)}%)` });
+        items.push({
+          user: u,
+          status: "Completed",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Validated (Full Approved)",
+          detailNote: `12/12 bulan · Validated (${evalKpi.ytdScore.toFixed(1)}%)`,
+        });
       } else if (rec || evalKpi.hasAnyTrackingData) {
         inProgress++;
+        const appSt = describeModuleApprovalStage(modLabel, u, rec, {
+          hasTrackingData: evalKpi.hasAnyTrackingData,
+        });
         items.push({
           user: u,
           status: "In Progress",
-          detailNote: `${evalKpi.trackedMonthsCount}/12 bulan terisi${evalKpi.ytdScore > 0 ? ` · YTD ${evalKpi.ytdScore.toFixed(1)}%` : ""}`,
+          moduleLabel: modLabel,
+          approvalStatusLabel: appSt,
+          detailNote: `${evalKpi.trackedMonthsCount}/12 bulan terisi${evalKpi.ytdScore > 0 ? ` · YTD ${evalKpi.ytdScore.toFixed(1)}%` : ""} · ${appSt}`,
         });
       } else {
         pending++;
-        items.push({ user: u, status: "Not Started", detailNote: "Belum mulai mengisi KPI Tracking" });
+        items.push({
+          user: u,
+          status: "Not Started",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Belum Disubmit",
+          detailNote: "Belum mulai mengisi KPI Tracking",
+        });
       }
       continue;
     }
@@ -235,7 +313,13 @@ function computeModuleStatsForUsers(
     ) {
       if (!rec) {
         pending++;
-        items.push({ user: u, status: "Not Started", detailNote: "Belum disubmit" });
+        items.push({
+          user: u,
+          status: "Not Started",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Belum Disubmit",
+          detailNote: "Belum disubmit",
+        });
       } else if (
         rec.decisions.validator?.status === "Validated" ||
         rec.decisions.approver2?.status === "Validated"
@@ -244,14 +328,19 @@ function computeModuleStatsForUsers(
         items.push({
           user: u,
           status: "Completed",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Validated (Full Approved)",
           detailNote: `Validated${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
         });
       } else {
         inProgress++;
+        const appSt = describeModuleApprovalStage(modLabel, u, rec);
         items.push({
           user: u,
           status: "In Progress",
-          detailNote: rec.submittedDate ? `Dalam proses approval · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : "Dalam proses approval",
+          moduleLabel: modLabel,
+          approvalStatusLabel: appSt,
+          detailNote: `${appSt}${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
         });
       }
       continue;
@@ -266,13 +355,32 @@ function computeModuleStatsForUsers(
       );
       if (fbDone) {
         completed++;
-        items.push({ user: u, status: "Completed", detailNote: "Feedback & Tindak Lanjut Selesai" });
+        items.push({
+          user: u,
+          status: "Completed",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Approved / Selesai",
+          detailNote: "Feedback & Tindak Lanjut Selesai",
+        });
       } else if (fb || rec) {
         inProgress++;
-        items.push({ user: u, status: "In Progress", detailNote: "Sedang berlangsung" });
+        const appSt = describeModuleApprovalStage(modLabel, u, rec, { hasFeedbackRecord: Boolean(fb) });
+        items.push({
+          user: u,
+          status: "In Progress",
+          moduleLabel: modLabel,
+          approvalStatusLabel: appSt,
+          detailNote: `${appSt} · Sedang berlangsung`,
+        });
       } else {
         pending++;
-        items.push({ user: u, status: "Not Started", detailNote: "Belum dimulai" });
+        items.push({
+          user: u,
+          status: "Not Started",
+          moduleLabel: modLabel,
+          approvalStatusLabel: "Belum Disubmit",
+          detailNote: "Belum dimulai",
+        });
       }
       continue;
     }
@@ -281,12 +389,24 @@ function computeModuleStatsForUsers(
         const prj = projectByEmp[normId] ?? projectByEmp[u.employeeId];
         if (prj && Array.isArray(prj.rows) && prj.rows.length > 0) {
           inProgress++;
-          items.push({ user: u, status: "In Progress", detailNote: `${prj.rows.length} project terdaftar (menunggu approval)` });
+          items.push({
+            user: u,
+            status: "In Progress",
+            moduleLabel: modLabel,
+            approvalStatusLabel: "Waiting AP1",
+            detailNote: `${prj.rows.length} project terdaftar · Waiting AP1`,
+          });
           continue;
         }
       }
       pending++;
-      items.push({ user: u, status: "Not Started", detailNote: "Belum dimulai" });
+      items.push({
+        user: u,
+        status: "Not Started",
+        moduleLabel: modLabel,
+        approvalStatusLabel: "Belum Disubmit",
+        detailNote: "Belum dimulai",
+      });
       continue;
     }
     const a2 = rec.decisions.approver2?.status ?? "";
@@ -301,14 +421,19 @@ function computeModuleStatsForUsers(
       items.push({
         user: u,
         status: "Completed",
+        moduleLabel: modLabel,
+        approvalStatusLabel: "Approved (AP2 Selesai)",
         detailNote: `Approved${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
       });
     } else {
       inProgress++;
+      const appSt = describeModuleApprovalStage(modLabel, u, rec);
       items.push({
         user: u,
         status: "In Progress",
-        detailNote: rec.submittedDate ? `Dalam proses approval · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : "Dalam proses approval",
+        moduleLabel: modLabel,
+        approvalStatusLabel: appSt,
+        detailNote: `${appSt}${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
       });
     }
   }
@@ -806,6 +931,9 @@ function ModuleCompletionOverview({
                         <th className="px-3 py-2.5">Unit Usaha</th>
                         <th className="px-3 py-2.5">Divisi / Departemen</th>
                         <th className="px-3 py-2.5 text-center">Status</th>
+                        {(activeTab === "In Progress" || activeTab === "ALL") && (
+                          <th className="px-3 py-2.5">Modul In Progress &amp; Status Approval</th>
+                        )}
                         <th className="px-4 py-2.5">Keterangan</th>
                       </tr>
                     </thead>
@@ -833,6 +961,28 @@ function ModuleCompletionOverview({
                               {it.status}
                             </span>
                           </td>
+                          {(activeTab === "In Progress" || activeTab === "ALL") && (
+                            <td className="px-3 py-2.5">
+                              {it.status === "In Progress" ? (
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-[#1A284F] border border-sky-200 text-[10.5px] font-bold">
+                                    {MODULE_SHORT[it.moduleLabel] ?? it.moduleLabel}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                      it.approvalStatusLabel.startsWith("Revision")
+                                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                                        : "bg-amber-50 text-amber-800 border-amber-200"
+                                    }`}
+                                  >
+                                    {it.approvalStatusLabel}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-gray-400">{it.approvalStatusLabel}</span>
+                              )}
+                            </td>
+                          )}
                           <td className="px-4 py-2.5 text-gray-600">{it.detailNote}</td>
                         </tr>
                       ))}
@@ -874,8 +1024,7 @@ const DIVISION_MODULES: Array<{ key: string; label: string; shortLabel: string; 
 function employeeModuleScore(emp: Employee, scoreKey?: keyof Employee): number | null {
   if (!scoreKey) return null;
   if (scoreKey === "formA") {
-    const vals = [emp.formA?.score, emp.formB?.score, emp.formC?.score].filter((v): v is number => typeof v === "number" && v > 0);
-    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+    return emp.appraisalForm?.score ?? 0;
   }
   const v = emp[scoreKey] as { score?: number } | null | undefined;
   return typeof v?.score === "number" ? v.score : 0;
@@ -1218,10 +1367,93 @@ interface BottleneckDetailEntry {
   revisionNote?: string;
 }
 
+const BOTTLENECK_MODULE_TAGS: Array<{
+  key: string;
+  short: string;
+  dotCls: string;
+  activeCls: string;
+  idleCls: string;
+  layers: 3 | 5;
+}> = [
+  {
+    key: "KPI (Setting)",
+    short: "KPI Setting",
+    dotCls: "bg-sky-500",
+    activeCls: "bg-sky-600 text-white border-sky-600 shadow-2xs",
+    idleCls: "bg-sky-50/80 text-sky-800 border-sky-200 hover:bg-sky-100",
+    layers: 5,
+  },
+  {
+    key: "KPI (Tracking)",
+    short: "KPI Tracking",
+    dotCls: "bg-blue-600",
+    activeCls: "bg-blue-700 text-white border-blue-700 shadow-2xs",
+    idleCls: "bg-blue-50/80 text-blue-800 border-blue-200 hover:bg-blue-100",
+    layers: 5,
+  },
+  {
+    key: "SMART Goals (Setting)",
+    short: "SMART Setting",
+    dotCls: "bg-amber-500",
+    activeCls: "bg-amber-600 text-white border-amber-600 shadow-2xs",
+    idleCls: "bg-amber-50/80 text-amber-800 border-amber-200 hover:bg-amber-100",
+    layers: 5,
+  },
+  {
+    key: "SMART Goals (Tracking)",
+    short: "SMART Tracking",
+    dotCls: "bg-orange-500",
+    activeCls: "bg-orange-600 text-white border-orange-600 shadow-2xs",
+    idleCls: "bg-orange-50/80 text-orange-800 border-orange-200 hover:bg-orange-100",
+    layers: 5,
+  },
+  {
+    key: "Appraisal Form",
+    short: "Appraisal Form",
+    dotCls: "bg-emerald-500",
+    activeCls: "bg-emerald-600 text-white border-emerald-600 shadow-2xs",
+    idleCls: "bg-emerald-50/80 text-emerald-800 border-emerald-200 hover:bg-emerald-100",
+    layers: 3,
+  },
+  {
+    key: "Project OJS",
+    short: "Project OJS",
+    dotCls: "bg-teal-500",
+    activeCls: "bg-teal-600 text-white border-teal-600 shadow-2xs",
+    idleCls: "bg-teal-50/80 text-teal-800 border-teal-200 hover:bg-teal-100",
+    layers: 3,
+  },
+  {
+    key: "Managerial Skill",
+    short: "Managerial Skill",
+    dotCls: "bg-cyan-600",
+    activeCls: "bg-cyan-700 text-white border-cyan-700 shadow-2xs",
+    idleCls: "bg-cyan-50/80 text-cyan-800 border-cyan-200 hover:bg-cyan-100",
+    layers: 3,
+  },
+  {
+    key: "Management Interview",
+    short: "Mgmt Interview",
+    dotCls: "bg-[#1A284F]",
+    activeCls: "bg-[#1A284F] text-white border-[#1A284F] shadow-2xs",
+    idleCls: "bg-slate-100 text-[#1A284F] border-slate-300 hover:bg-slate-200/80",
+    layers: 3,
+  },
+  {
+    key: "Inter-Department Feedback",
+    short: "Feedback",
+    dotCls: "bg-slate-500",
+    activeCls: "bg-slate-700 text-white border-slate-700 shadow-2xs",
+    idleCls: "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100",
+    layers: 3,
+  },
+];
+
 function ApprovalTrackingBottleneckSection({
   scopedUsers,
   workflows,
   module,
+  onSelectModule,
   year,
   month,
   motionKey,
@@ -1231,17 +1463,30 @@ function ApprovalTrackingBottleneckSection({
   scopedUsers: ManagedUser[];
   workflows: WorkflowRecord[];
   module: string;
+  onSelectModule?: (mod: string) => void;
   year: string;
   month: string;
   motionKey: string;
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
+  const [cardModule, setCardModule] = useState<string>(module);
+  useEffect(() => {
+    setCardModule(module);
+  }, [module]);
+
   const [bottleneckPopup, setBottleneckPopup] = useState<{
     stage: string;
     status: "waiting" | "revision";
+    modFilter?: string;
   } | null>(null);
   const [bottleneckSearch, setBottleneckSearch] = useState("");
+
+  const handleClickModuleTag = (targetMod: string) => {
+    const nextMod = cardModule === targetMod ? "All Modules" : targetMod;
+    setCardModule(nextMod);
+    if (onSelectModule) onSelectModule(nextMod);
+  };
 
   const chainStats = useMemo(() => {
     const allManaged = loadManagedUsers();
@@ -1302,7 +1547,7 @@ function ApprovalTrackingBottleneckSection({
         };
       }
       const validators = allManaged.filter(
-        (u) => u.status === "Active" && (u.role === "HR ICF" || u.isHrIcfValidator),
+        (u) => u.status === "Active" && canUserValidateHrIcf(u),
       );
       return {
         roleLabel: "Validator (HR ICF)",
@@ -1310,236 +1555,263 @@ function ApprovalTrackingBottleneckSection({
       };
     };
 
-    const matchesSelectedModule = (w: WorkflowRecord): boolean => {
-      if (module === "All Modules") return true;
-      if (module === "KPI (Setting)") return w.module === "KPI" && w.phase === "setting";
-      if (module === "KPI (Tracking)") return w.module === "KPI" && w.phase === "measurement";
-      if (module === "SMART Goals (Setting)") return w.module === "SMART Goals" && w.phase === "setting";
-      if (module === "SMART Goals (Tracking)") return w.module === "SMART Goals" && w.phase === "measurement";
-      if (module === "Project OJS") return w.module === "Project";
-      return w.module === module;
+    const matchesModuleKey = (w: WorkflowRecord, modKey: string): boolean => {
+      if (modKey === "All Modules") return true;
+      if (modKey === "KPI (Setting)") return w.module === "KPI" && w.phase === "setting";
+      if (modKey === "KPI (Tracking)") return w.module === "KPI" && w.phase === "measurement";
+      if (modKey === "SMART Goals (Setting)") return w.module === "SMART Goals" && w.phase === "setting";
+      if (modKey === "SMART Goals (Tracking)") return w.module === "SMART Goals" && w.phase === "measurement";
+      if (modKey === "Project OJS") return w.module === "Project";
+      return w.module === modKey;
     };
 
-    const relevant = workflows.filter(
-      (w) =>
-        w.year === year &&
-        (scopedIds.has(w.employeeId) || scopedRawIds.has(w.employeeId.toLowerCase())) &&
-        matchesSelectedModule(w) &&
-        matchesMonthFilter(w.submittedDate, month),
-    );
+    const buildChainForModule = (modKey: string) => {
+      const isThreeLayer = modKey !== "All Modules" && !isFiveLayerAnalyticsModule(modKey);
+      const relevant = workflows.filter(
+        (w) =>
+          w.year === year &&
+          (scopedIds.has(w.employeeId) || scopedRawIds.has(w.employeeId.toLowerCase())) &&
+          matchesModuleKey(w, modKey) &&
+          matchesMonthFilter(w.submittedDate, month),
+      );
 
-    const stages = [
-      { stage: "Submitted", funnelLabel: "Submitted", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
-      { stage: "Checking", funnelLabel: "Checking", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
-      { stage: "Approval 1", funnelLabel: "Approval 1", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
-      { stage: "Approval 2", funnelLabel: "Approval 2", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
-      { stage: "Validate", funnelLabel: "Validate", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
-    ];
+      const stages = isThreeLayer
+        ? [
+            { stage: "Submitted", funnelLabel: "Submitted", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "AP1", funnelLabel: "AP1", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "AP2", funnelLabel: "AP2", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+          ]
+        : [
+            { stage: "Submitted", funnelLabel: "Submitted", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "Checking", funnelLabel: "Checking", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "Approval 1", funnelLabel: "Approval 1", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "Approval 2", funnelLabel: "Approval 2", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+            { stage: "Validate", funnelLabel: "Validate", completed: 0, waiting: 0, revision: 0, waitingItems: [] as BottleneckDetailEntry[], revisionItems: [] as BottleneckDetailEntry[] },
+          ];
 
-    for (const rec of relevant) {
-      stages[0].completed += 1;
-      const owner =
-        scopedByNormId.get(normalizeEmployeeId(rec.employeeId)) ??
-        scopedByRawLower.get(rec.employeeId.trim().toLowerCase());
-      const empName = owner?.name || rec.employeeId;
-      const empCompany = owner?.company || "-";
-      const empDiv = owner?.division || "-";
-      const modDisplay = formatWorkflowModuleName(rec);
+      const idxCheck = isThreeLayer ? -1 : 1;
+      const idxAp1 = isThreeLayer ? 1 : 2;
+      const idxAp2 = isThreeLayer ? 2 : 3;
+      const idxVal = isThreeLayer ? -1 : 4;
+      const lblAp1 = isThreeLayer ? "AP1" : "Approval 1";
+      const lblAp2 = isThreeLayer ? "AP2" : "Approval 2";
 
-      const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
-      const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(rec.employeeId);
-      const chk = rec.decisions.checker?.status ?? "";
-      const a1 = rec.decisions.approver1?.status ?? "";
-      const a2 = rec.decisions.approver2?.status ?? "";
-      const val = rec.decisions.validator?.status ?? "";
+      for (const rec of relevant) {
+        stages[0].completed += 1;
+        const owner =
+          scopedByNormId.get(normalizeEmployeeId(rec.employeeId)) ??
+          scopedByRawLower.get(rec.employeeId.trim().toLowerCase());
+        const empName = owner?.name || rec.employeeId;
+        const empCompany = owner?.company || "-";
+        const empDiv = owner?.division || "-";
+        const modDisplay = formatWorkflowModuleName(rec);
 
-      const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-      const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-      const valDone = isFourStep ? val === "Validated" || a2 === "Validated" : a2Done;
-      const chkDone = isFourStep
-        ? Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"))
-        : true;
+        const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
+        const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(rec.employeeId);
+        const chk = rec.decisions.checker?.status ?? "";
+        const a1 = rec.decisions.approver1?.status ?? "";
+        const a2 = rec.decisions.approver2?.status ?? "";
+        const val = rec.decisions.validator?.status ?? "";
 
-      // Checking stage
-      if (isFourStep) {
-        if (chk === "Revision") {
-          stages[1].revision += 1;
-          const ap = resolveApproverPerson(owner, "Checking");
-          stages[1].revisionItems.push({
-            id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-rev`,
+        const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
+        const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
+        const valDone = isFourStep ? val === "Validated" || a2 === "Validated" : a2Done;
+        const chkDone = isFourStep
+          ? Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"))
+          : true;
+
+        // Checking stage
+        if (idxCheck >= 0 && isFourStep) {
+          if (chk === "Revision") {
+            stages[idxCheck].revision += 1;
+            const ap = resolveApproverPerson(owner, "Checking");
+            stages[idxCheck].revisionItems.push({
+              id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-rev`,
+              employeeId: owner?.employeeId || rec.employeeId,
+              employeeName: empName,
+              companyUnit: empCompany,
+              division: empDiv,
+              moduleDisplay: modDisplay,
+              stageLabel: "Checking",
+              approverRoleLabel: ap.roleLabel,
+              approverName: rec.decisions.checker?.approverName || ap.name,
+              incomingDate: normalizeDateDDMMYYYY(rec.decisions.checker?.date || rec.submittedDate),
+              status: "revision",
+              revisionNote: rec.decisions.checker?.note,
+            });
+          } else if (chkDone) {
+            stages[idxCheck].completed += 1;
+          } else {
+            stages[idxCheck].waiting += 1;
+            const ap = resolveApproverPerson(owner, "Checking");
+            stages[idxCheck].waitingItems.push({
+              id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-wait`,
+              employeeId: owner?.employeeId || rec.employeeId,
+              employeeName: empName,
+              companyUnit: empCompany,
+              division: empDiv,
+              moduleDisplay: modDisplay,
+              stageLabel: "Checking",
+              approverRoleLabel: ap.roleLabel,
+              approverName: ap.name,
+              incomingDate: normalizeDateDDMMYYYY(rec.submittedDate),
+              status: "waiting",
+            });
+          }
+        }
+
+        // Approval 1 / AP1 stage
+        if (a1 === "Revision") {
+          stages[idxAp1].revision += 1;
+          const ap = resolveApproverPerson(owner, "Approval 1");
+          stages[idxAp1].revisionItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-rev`,
             employeeId: owner?.employeeId || rec.employeeId,
             employeeName: empName,
             companyUnit: empCompany,
             division: empDiv,
             moduleDisplay: modDisplay,
-            stageLabel: "Checking",
+            stageLabel: lblAp1,
             approverRoleLabel: ap.roleLabel,
-            approverName: rec.decisions.checker?.approverName || ap.name,
-            incomingDate: normalizeDateDDMMYYYY(rec.decisions.checker?.date || rec.submittedDate),
+            approverName: rec.decisions.approver1?.approverName || ap.name,
+            incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver1?.date || rec.decisions.checker?.date || rec.submittedDate),
             status: "revision",
-            revisionNote: rec.decisions.checker?.note,
+            revisionNote: rec.decisions.approver1?.note,
           });
-        } else if (chkDone) {
-          stages[1].completed += 1;
-        } else {
-          stages[1].waiting += 1;
-          const ap = resolveApproverPerson(owner, "Checking");
-          stages[1].waitingItems.push({
-            id: `${rec.employeeId}-${rec.module}-${rec.phase}-chk-wait`,
+        } else if (a1Done) {
+          stages[idxAp1].completed += 1;
+        } else if (chkDone && chk !== "Revision") {
+          stages[idxAp1].waiting += 1;
+          const ap = resolveApproverPerson(owner, "Approval 1");
+          const enteredA1Date =
+            isFourStep && !bypassCheck && rec.decisions.checker?.date
+              ? rec.decisions.checker.date
+              : rec.submittedDate;
+          stages[idxAp1].waitingItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-wait`,
             employeeId: owner?.employeeId || rec.employeeId,
             employeeName: empName,
             companyUnit: empCompany,
             division: empDiv,
             moduleDisplay: modDisplay,
-            stageLabel: "Checking",
+            stageLabel: lblAp1,
             approverRoleLabel: ap.roleLabel,
             approverName: ap.name,
-            incomingDate: normalizeDateDDMMYYYY(rec.submittedDate),
+            incomingDate: normalizeDateDDMMYYYY(enteredA1Date),
             status: "waiting",
           });
         }
-      } else {
-        stages[1].completed += 1;
-      }
 
-      // Approval 1 stage
-      if (a1 === "Revision") {
-        stages[2].revision += 1;
-        const ap = resolveApproverPerson(owner, "Approval 1");
-        stages[2].revisionItems.push({
-          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-rev`,
-          employeeId: owner?.employeeId || rec.employeeId,
-          employeeName: empName,
-          companyUnit: empCompany,
-          division: empDiv,
-          moduleDisplay: modDisplay,
-          stageLabel: "Approval 1",
-          approverRoleLabel: ap.roleLabel,
-          approverName: rec.decisions.approver1?.approverName || ap.name,
-          incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver1?.date || rec.decisions.checker?.date || rec.submittedDate),
-          status: "revision",
-          revisionNote: rec.decisions.approver1?.note,
-        });
-      } else if (a1Done) {
-        stages[2].completed += 1;
-      } else if (chkDone && chk !== "Revision") {
-        stages[2].waiting += 1;
-        const ap = resolveApproverPerson(owner, "Approval 1");
-        // Tanggal masuk ke Approver 1 mengambil tanggal selesai Checker (atau tanggal submit jika bypass/2-step)
-        const enteredA1Date =
-          isFourStep && !bypassCheck && rec.decisions.checker?.date
-            ? rec.decisions.checker.date
-            : rec.submittedDate;
-        stages[2].waitingItems.push({
-          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a1-wait`,
-          employeeId: owner?.employeeId || rec.employeeId,
-          employeeName: empName,
-          companyUnit: empCompany,
-          division: empDiv,
-          moduleDisplay: modDisplay,
-          stageLabel: "Approval 1",
-          approverRoleLabel: ap.roleLabel,
-          approverName: ap.name,
-          incomingDate: normalizeDateDDMMYYYY(enteredA1Date),
-          status: "waiting",
-        });
-      }
-
-      // Approval 2 stage
-      if (a2 === "Revision") {
-        stages[3].revision += 1;
-        const ap = resolveApproverPerson(owner, "Approval 2");
-        stages[3].revisionItems.push({
-          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-rev`,
-          employeeId: owner?.employeeId || rec.employeeId,
-          employeeName: empName,
-          companyUnit: empCompany,
-          division: empDiv,
-          moduleDisplay: modDisplay,
-          stageLabel: "Approval 2",
-          approverRoleLabel: ap.roleLabel,
-          approverName: rec.decisions.approver2?.approverName || ap.name,
-          incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate),
-          status: "revision",
-          revisionNote: rec.decisions.approver2?.note,
-        });
-      } else if (a2Done) {
-        stages[3].completed += 1;
-      } else if (a1Done && a1 !== "Revision") {
-        stages[3].waiting += 1;
-        const ap = resolveApproverPerson(owner, "Approval 2");
-        const enteredA2Date = rec.decisions.approver1?.date || rec.submittedDate;
-        stages[3].waitingItems.push({
-          id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-wait`,
-          employeeId: owner?.employeeId || rec.employeeId,
-          employeeName: empName,
-          companyUnit: empCompany,
-          division: empDiv,
-          moduleDisplay: modDisplay,
-          stageLabel: "Approval 2",
-          approverRoleLabel: ap.roleLabel,
-          approverName: ap.name,
-          incomingDate: normalizeDateDDMMYYYY(enteredA2Date),
-          status: "waiting",
-        });
-      }
-
-      // Validate stage
-      if (isFourStep) {
-        if (val === "Revision") {
-          stages[4].revision += 1;
-          const ap = resolveApproverPerson(owner, "Validate");
-          stages[4].revisionItems.push({
-            id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-rev`,
+        // Approval 2 / AP2 stage
+        if (a2 === "Revision") {
+          stages[idxAp2].revision += 1;
+          const ap = resolveApproverPerson(owner, "Approval 2");
+          stages[idxAp2].revisionItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-rev`,
             employeeId: owner?.employeeId || rec.employeeId,
             employeeName: empName,
             companyUnit: empCompany,
             division: empDiv,
             moduleDisplay: modDisplay,
-            stageLabel: "Validate",
+            stageLabel: lblAp2,
             approverRoleLabel: ap.roleLabel,
-            approverName: rec.decisions.validator?.approverName || ap.name,
-            incomingDate: normalizeDateDDMMYYYY(rec.decisions.validator?.date || rec.decisions.approver2?.date || rec.submittedDate),
+            approverName: rec.decisions.approver2?.approverName || ap.name,
+            incomingDate: normalizeDateDDMMYYYY(rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate),
             status: "revision",
-            revisionNote: rec.decisions.validator?.note,
+            revisionNote: rec.decisions.approver2?.note,
           });
-        } else if (valDone) {
-          stages[4].completed += 1;
-        } else if (a2Done && a2 !== "Revision") {
-          stages[4].waiting += 1;
-          const ap = resolveApproverPerson(owner, "Validate");
-          const enteredValDate = rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate;
-          stages[4].waitingItems.push({
-            id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-wait`,
+        } else if (a2Done || (!owner?.regNoAp2 && !isFourStep && a1Done)) {
+          stages[idxAp2].completed += 1;
+        } else if (a1Done && a1 !== "Revision") {
+          stages[idxAp2].waiting += 1;
+          const ap = resolveApproverPerson(owner, "Approval 2");
+          const enteredA2Date = rec.decisions.approver1?.date || rec.submittedDate;
+          stages[idxAp2].waitingItems.push({
+            id: `${rec.employeeId}-${rec.module}-${rec.phase}-a2-wait`,
             employeeId: owner?.employeeId || rec.employeeId,
             employeeName: empName,
             companyUnit: empCompany,
             division: empDiv,
             moduleDisplay: modDisplay,
-            stageLabel: "Validate",
+            stageLabel: lblAp2,
             approverRoleLabel: ap.roleLabel,
             approverName: ap.name,
-            incomingDate: normalizeDateDDMMYYYY(enteredValDate),
+            incomingDate: normalizeDateDDMMYYYY(enteredA2Date),
             status: "waiting",
           });
         }
-      } else if (a2Done) {
-        stages[4].completed += 1;
+
+        // Validate stage
+        if (idxVal >= 0 && isFourStep) {
+          if (val === "Revision") {
+            stages[idxVal].revision += 1;
+            const ap = resolveApproverPerson(owner, "Validate");
+            stages[idxVal].revisionItems.push({
+              id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-rev`,
+              employeeId: owner?.employeeId || rec.employeeId,
+              employeeName: empName,
+              companyUnit: empCompany,
+              division: empDiv,
+              moduleDisplay: modDisplay,
+              stageLabel: "Validate",
+              approverRoleLabel: ap.roleLabel,
+              approverName: rec.decisions.validator?.approverName || ap.name,
+              incomingDate: normalizeDateDDMMYYYY(rec.decisions.validator?.date || rec.decisions.approver2?.date || rec.submittedDate),
+              status: "revision",
+              revisionNote: rec.decisions.validator?.note,
+            });
+          } else if (valDone) {
+            stages[idxVal].completed += 1;
+          } else if (a2Done && a2 !== "Revision") {
+            stages[idxVal].waiting += 1;
+            const ap = resolveApproverPerson(owner, "Validate");
+            const enteredValDate = rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate;
+            stages[idxVal].waitingItems.push({
+              id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-wait`,
+              employeeId: owner?.employeeId || rec.employeeId,
+              employeeName: empName,
+              companyUnit: empCompany,
+              division: empDiv,
+              moduleDisplay: modDisplay,
+              stageLabel: "Validate",
+              approverRoleLabel: ap.roleLabel,
+              approverName: ap.name,
+              incomingDate: normalizeDateDDMMYYYY(enteredValDate),
+              status: "waiting",
+            });
+          }
+        }
       }
-    }
 
-    const maxTotal = Math.max(4, ...stages.map((s) => s.completed + s.waiting + s.revision));
-    return { totalSubmissions: relevant.length, stages, maxTotal };
-  }, [scopedUsers, workflows, module, year, month]);
+      const maxTotal = Math.max(4, ...stages.map((s) => s.completed + s.waiting + s.revision));
+      return { totalSubmissions: relevant.length, stages, maxTotal, isThreeLayer };
+    };
 
-  const funnelClipPaths = [
+    const activeChain = buildChainForModule(cardModule);
+    const breakdownByModule = BOTTLENECK_MODULE_TAGS.map((tag) => ({
+      tag,
+      ...buildChainForModule(tag.key),
+    }));
+
+    return { ...activeChain, breakdownByModule };
+  }, [scopedUsers, workflows, cardModule, year, month]);
+
+  const funnelClipPaths5 = [
     "polygon(0% 0%, 100% 0%, 91% 100%, 9% 100%)",
     "polygon(9% 0%, 91% 0%, 83% 100%, 17% 100%)",
     "polygon(17% 0%, 83% 0%, 76% 100%, 24% 100%)",
     "polygon(24% 0%, 76% 0%, 69% 100%, 31% 100%)",
     "polygon(31% 0%, 69% 0%, 63% 100%, 37% 100%)",
   ];
-  const funnelColors = ["#0284C7", "#0369A1", "#0EA5E9", "#0284C7", "#0EA5E9"];
+  const funnelClipPaths3 = [
+    "polygon(0% 0%, 100% 0%, 88% 100%, 12% 100%)",
+    "polygon(12% 0%, 88% 0%, 76% 100%, 24% 100%)",
+    "polygon(24% 0%, 76% 0%, 64% 100%, 36% 100%)",
+  ];
+  const funnelColors5 = ["#0284C7", "#0369A1", "#0EA5E9", "#0284C7", "#0EA5E9"];
+  const funnelColors3 = ["#0284C7", "#0369A1", "#0F766E"];
+  const activeFunnelClips = chainStats.isThreeLayer ? funnelClipPaths3 : funnelClipPaths5;
+  const activeFunnelColors = chainStats.isThreeLayer ? funnelColors3 : funnelColors5;
 
   return (
     <div className="bg-white border border-gray-100 rounded-2xl p-5 shadow-sm flex flex-col h-full pa-infographic-surface">
@@ -1558,7 +1830,9 @@ function ApprovalTrackingBottleneckSection({
               Approval Tracking &amp; Bottleneck
             </h3>
             <p className="text-[11px] text-gray-500 mt-0.5">
-              Live progress across the full approval chain
+              {cardModule === "All Modules"
+                ? "Live progress across the full approval chain"
+                : `${MODULE_SHORT[cardModule] ?? cardModule} · ${chainStats.isThreeLayer ? "3 Layer (Submitted · AP1 · AP2)" : "5 Layer (Submitted · Checking · AP1 · AP2 · Validate)"}`}
             </p>
           </div>
         </div>
@@ -1568,23 +1842,59 @@ function ApprovalTrackingBottleneckSection({
         <ExpandHint expanded={expanded} />
       </button>
 
-      <div key={`ab-${motionKey}`} className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 items-stretch pa-card-motion">
-        {/* Left: 5-tier tapering Approval Funnel */}
+      {/* Deretan Tag Modul Kecil Berwarna (Klik untuk filter sesuai modul & sesuaikan layer otomatis) */}
+      <div className="flex items-center gap-1.5 flex-wrap mb-3.5 pb-3 border-b border-gray-100">
+        <button
+          type="button"
+          onClick={() => handleClickModuleTag("All Modules")}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all cursor-pointer ${
+            cardModule === "All Modules"
+              ? "bg-[#1A284F] text-white border-[#1A284F] shadow-2xs"
+              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+          }`}
+        >
+          Semua Modul
+        </button>
+        {BOTTLENECK_MODULE_TAGS.map((tItem) => {
+          const isSel = cardModule === tItem.key;
+          return (
+            <button
+              key={tItem.key}
+              type="button"
+              onClick={() => handleClickModuleTag(tItem.key)}
+              title={`${tItem.short} (${tItem.layers} Layer Approval)`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-all cursor-pointer ${
+                isSel ? tItem.activeCls : tItem.idleCls
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isSel ? "bg-white" : tItem.dotCls
+                }`}
+              />
+              <span>{tItem.short}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div key={`ab-${motionKey}-${cardModule}`} className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 items-stretch pa-card-motion">
+        {/* Left: Tapering Approval Funnel (5-layer or 3-layer) */}
         <div className="flex flex-col">
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
-            APPROVAL FUNNEL
+            APPROVAL FUNNEL ({chainStats.stages.length} LAYER)
           </p>
           <div className="flex-1 flex flex-col justify-center gap-1.5 py-1">
             {chainStats.stages.map((st, idx) => (
               <div
                 key={st.stage}
                 style={{
-                  clipPath: funnelClipPaths[idx],
-                  background: funnelColors[idx],
+                  clipPath: activeFunnelClips[idx] ?? activeFunnelClips[activeFunnelClips.length - 1],
+                  background: activeFunnelColors[idx] ?? activeFunnelColors[activeFunnelColors.length - 1],
                   animationDelay: `${idx * 65}ms`,
                 }}
                 title={`${st.stage} — Completed: ${st.completed} · Waiting: ${st.waiting} · Revision: ${st.revision}`}
-                className="h-9 flex items-center justify-center px-3 text-white text-[10.5px] font-bold tracking-tight cursor-default select-none pa-funnel-tier"
+                className={`${chainStats.isThreeLayer ? "h-11" : "h-9"} flex items-center justify-center px-3 text-white text-[10.5px] font-bold tracking-tight cursor-default select-none pa-funnel-tier`}
               >
                 <span className="truncate">
                   {st.funnelLabel} · {st.completed}
@@ -1664,7 +1974,7 @@ function ApprovalTrackingBottleneckSection({
                   onClick={(barData: { stage?: string; waiting?: number }) => {
                     if (barData?.stage && (barData.waiting ?? 0) > 0) {
                       setBottleneckSearch("");
-                      setBottleneckPopup({ stage: barData.stage, status: "waiting" });
+                      setBottleneckPopup({ stage: barData.stage, status: "waiting", modFilter: cardModule });
                     }
                   }}
                 />
@@ -1680,7 +1990,7 @@ function ApprovalTrackingBottleneckSection({
                   onClick={(barData: { stage?: string; revision?: number }) => {
                     if (barData?.stage && (barData.revision ?? 0) > 0) {
                       setBottleneckSearch("");
-                      setBottleneckPopup({ stage: barData.stage, status: "revision" });
+                      setBottleneckPopup({ stage: barData.stage, status: "revision", modFilter: cardModule });
                     }
                   }}
                 />
@@ -1698,7 +2008,7 @@ function ApprovalTrackingBottleneckSection({
                 const firstWait = chainStats.stages.find((s) => s.waiting > 0);
                 if (firstWait) {
                   setBottleneckSearch("");
-                  setBottleneckPopup({ stage: "ALL", status: "waiting" });
+                  setBottleneckPopup({ stage: "ALL", status: "waiting", modFilter: cardModule });
                 }
               }}
               className="flex items-center gap-1 hover:text-amber-700 cursor-pointer"
@@ -1713,7 +2023,7 @@ function ApprovalTrackingBottleneckSection({
                 const firstRev = chainStats.stages.find((s) => s.revision > 0);
                 if (firstRev) {
                   setBottleneckSearch("");
-                  setBottleneckPopup({ stage: "ALL", status: "revision" });
+                  setBottleneckPopup({ stage: "ALL", status: "revision", modFilter: cardModule });
                 }
               }}
               className="flex items-center gap-1 hover:text-rose-700 cursor-pointer"
@@ -1726,12 +2036,125 @@ function ApprovalTrackingBottleneckSection({
         </div>
       </div>
 
+      {/* Saat di-expand: otomatis mem-breakdown semua status berdasarkan Modul & Layernya */}
+      {expanded && (
+        <div className="mt-5 pt-4 border-t border-gray-200 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h4 className="text-xs font-bold text-[#1A284F] uppercase tracking-wider">
+                Breakdown Status Berdasarkan Modul &amp; Layer Approval
+              </h4>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                5 Layer untuk KPI &amp; SMART Goals (Submitted · Checking · Approval 1 · Approval 2 · Validate) dan 3 Layer untuk modul lainnya (Submitted · AP1 · AP2). Klik angka Wait / Rev untuk melihat detail.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {chainStats.breakdownByModule
+              .filter((bm) => cardModule === "All Modules" || bm.tag.key === cardModule)
+              .map((bm) => (
+                <div
+                  key={bm.tag.key}
+                  className="rounded-xl border border-slate-200/90 bg-slate-50/55 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${bm.tag.dotCls}`} />
+                      <span className="text-xs font-bold text-gray-900 truncate">
+                        {bm.tag.short}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 shrink-0">
+                        {bm.tag.layers} Layer
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-[#1A284F] shrink-0">
+                      {bm.totalSubmissions} submit
+                    </span>
+                  </div>
+
+                  <div
+                    className={`grid gap-2 ${
+                      bm.isThreeLayer ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-5"
+                    }`}
+                  >
+                    {bm.stages.map((st) => (
+                      <div
+                        key={`${bm.tag.key}-${st.stage}`}
+                        className="rounded-lg bg-white border border-gray-200/80 px-2.5 py-2 flex flex-col gap-1"
+                      >
+                        <span className="text-[10px] font-bold text-[#1A284F] truncate" title={st.stage}>
+                          {st.stage}
+                        </span>
+                        <div className="flex flex-col gap-0.5 text-[10px]">
+                          <div className="flex items-center justify-between text-teal-700 font-semibold">
+                            <span>Done</span>
+                            <span className="tabular-nums font-bold">{st.completed}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={st.waiting === 0}
+                            onClick={() => {
+                              if (st.waiting > 0) {
+                                setBottleneckSearch("");
+                                setBottleneckPopup({
+                                  stage: st.stage,
+                                  status: "waiting",
+                                  modFilter: bm.tag.key,
+                                });
+                              }
+                            }}
+                            className={`flex items-center justify-between text-left font-semibold rounded px-0.5 -mx-0.5 ${
+                              st.waiting > 0
+                                ? "text-amber-700 hover:bg-amber-50 cursor-pointer underline decoration-dotted"
+                                : "text-gray-400 cursor-default"
+                            }`}
+                          >
+                            <span>Wait</span>
+                            <span className="tabular-nums font-bold">{st.waiting}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={st.revision === 0}
+                            onClick={() => {
+                              if (st.revision > 0) {
+                                setBottleneckSearch("");
+                                setBottleneckPopup({
+                                  stage: st.stage,
+                                  status: "revision",
+                                  modFilter: bm.tag.key,
+                                });
+                              }
+                            }}
+                            className={`flex items-center justify-between text-left font-semibold rounded px-0.5 -mx-0.5 ${
+                              st.revision > 0
+                                ? "text-rose-700 hover:bg-rose-50 cursor-pointer underline decoration-dotted"
+                                : "text-gray-400 cursor-default"
+                            }`}
+                          >
+                            <span>Rev</span>
+                            <span className="tabular-nums font-bold">{st.revision}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
       {/* Popup Detail Approval Tracking & Bottleneck (Waiting / Revision) */}
       {bottleneckPopup && (() => {
+        const targetChainStages =
+          bottleneckPopup.modFilter && bottleneckPopup.modFilter !== "All Modules"
+            ? chainStats.breakdownByModule.find((b) => b.tag.key === bottleneckPopup.modFilter)?.stages ?? chainStats.stages
+            : chainStats.stages;
         const sourceStages =
           bottleneckPopup.stage === "ALL"
-            ? chainStats.stages
-            : chainStats.stages.filter((s) => s.stage === bottleneckPopup.stage);
+            ? targetChainStages
+            : targetChainStages.filter((s) => s.stage === bottleneckPopup.stage);
         const rawEntries = sourceStages.flatMap((s) =>
           bottleneckPopup.status === "waiting" ? s.waitingItems : s.revisionItems,
         );
@@ -1762,6 +2185,9 @@ function ApprovalTrackingBottleneckSection({
                   <h3 className="text-base font-bold">
                     Detail Approval Tracking — Status {isWaitingMode ? "Waiting" : "Revision"}
                     {bottleneckPopup.stage !== "ALL" ? ` (${bottleneckPopup.stage})` : " (Semua Tahap)"}
+                    {bottleneckPopup.modFilter && bottleneckPopup.modFilter !== "All Modules"
+                      ? ` · ${MODULE_SHORT[bottleneckPopup.modFilter] ?? bottleneckPopup.modFilter}`
+                      : ""}
                   </h3>
                   <p className="text-xs text-blue-100 mt-0.5">
                     Menampilkan <strong>{filteredEntries.length}</strong> pengajuan sesuai cakupan akses akun Anda
@@ -1780,8 +2206,8 @@ function ApprovalTrackingBottleneckSection({
                 <div className="flex items-center gap-2 flex-wrap">
                   {(["waiting", "revision"] as const).map((stKey) => {
                     const cnt = (bottleneckPopup.stage === "ALL"
-                      ? chainStats.stages
-                      : chainStats.stages.filter((s) => s.stage === bottleneckPopup.stage)
+                      ? targetChainStages
+                      : targetChainStages.filter((s) => s.stage === bottleneckPopup.stage)
                     ).reduce((acc, s) => acc + (stKey === "waiting" ? s.waitingItems.length : s.revisionItems.length), 0);
                     return (
                       <button
@@ -2578,6 +3004,8 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
   const [module, setModule] = useState("All Modules");
   const [year, setYear] = useState("2026");
   const [month, setMonth] = useState("All Months");
+  const [analyticsCardPopup, setAnalyticsCardPopup] = useState<"ALL" | ModuleUserStatus | null>(null);
+  const [analyticsCardSearch, setAnalyticsCardSearch] = useState("");
 
   useEffect(() => {
     const onRefresh = () => setTick((v) => v + 1);
@@ -2733,15 +3161,54 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
 
   // Stats computed 100% from imported employees and live workflow transactions
   const stats = useMemo(() => {
+    type UserInProgressModEntry = {
+      modLabel: string;
+      approvalStatus: string;
+      detailNote: string;
+    };
+    type AnalyticsUserRow = {
+      user: ManagedUser;
+      status: ModuleUserStatus;
+      inProgressModules: UserInProgressModEntry[];
+      summaryNote: string;
+    };
+
     if (module !== "All Modules") {
-      const { total, completed, inProgress, pending } = computeModuleStatsForUsers(scopedUsers, workflows, module, year);
-      return { total, completed, inProgress, pending, rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0" };
+      const { total, completed, inProgress, pending, items } = computeModuleStatsForUsers(scopedUsers, workflows, module, year);
+      const rows: AnalyticsUserRow[] = items.map((it) => ({
+        user: it.user,
+        status: it.status,
+        inProgressModules:
+          it.status === "In Progress"
+            ? [{ modLabel: it.moduleLabel, approvalStatus: it.approvalStatusLabel, detailNote: it.detailNote }]
+            : [],
+        summaryNote: it.detailNote,
+      }));
+      return {
+        total,
+        completed,
+        inProgress,
+        pending,
+        rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0",
+        rows,
+      };
     }
 
     const total = scopedUsers.length;
     let completed = 0;
     let inProgress = 0;
     let pending = 0;
+    const rows: AnalyticsUserRow[] = [];
+
+    const perModMap = new Map<string, Map<string, ModuleUserCompletionItem>>();
+    for (const modKey of ALL_MODULES) {
+      const res = computeModuleStatsForUsers(scopedUsers, workflows, modKey, year);
+      const byUserId = new Map<string, ModuleUserCompletionItem>();
+      for (const it of res.items) {
+        byUserId.set(it.user.id, it);
+      }
+      perModMap.set(modKey, byUserId);
+    }
 
     let projectByEmpAll: Record<string, { rows?: unknown[] }> = {};
     try {
@@ -2792,16 +3259,60 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
         (!allowed.includes("Project Outside Job Scope") || isTwoStepDone("Project")) &&
         (!allowed.includes("Managerial Skill") || isTwoStepDone("Managerial Skill"));
 
+      const inProgMods: UserInProgressModEntry[] = [];
+      const completedModNames: string[] = [];
+      for (const modKey of ALL_MODULES) {
+        const entry = perModMap.get(modKey)?.get(u.id);
+        if (!entry) continue;
+        if (entry.status === "In Progress") {
+          inProgMods.push({
+            modLabel: modKey,
+            approvalStatus: entry.approvalStatusLabel,
+            detailNote: entry.detailNote,
+          });
+        } else if (entry.status === "Completed") {
+          completedModNames.push(MODULE_SHORT[modKey] ?? modKey);
+        }
+      }
+
       if (allRequiredDone) {
         completed++;
-      } else if (userRecs.length > 0 || evalKpi.hasAnyTrackingData || hasPrjRows) {
+        rows.push({
+          user: u,
+          status: "Completed",
+          inProgressModules: [],
+          summaryNote: `Seluruh modul wajib selesai (${completedModNames.length} modul)`,
+        });
+      } else if (userRecs.length > 0 || evalKpi.hasAnyTrackingData || hasPrjRows || inProgMods.length > 0) {
         inProgress++;
+        rows.push({
+          user: u,
+          status: "In Progress",
+          inProgressModules: inProgMods,
+          summaryNote:
+            inProgMods.length > 0
+              ? `${inProgMods.length} modul sedang berjalan${completedModNames.length > 0 ? ` · ${completedModNames.length} modul selesai` : ""}`
+              : `${completedModNames.length} modul selesai, menunggu modul wajib lainnya`,
+        });
       } else {
         pending++;
+        rows.push({
+          user: u,
+          status: "Not Started",
+          inProgressModules: [],
+          summaryNote: "Belum ada modul yang dimulai",
+        });
       }
     }
 
-    return { total, completed, inProgress, pending, rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0" };
+    return {
+      total,
+      completed,
+      inProgress,
+      pending,
+      rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0",
+      rows,
+    };
   }, [module, scopedUsers, workflows, year]);
 
   const hasActiveFilters =
@@ -2953,6 +3464,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           gradient="from-[#EAEFF9] via-[#F6F8FD] to-white"
           border="border-[#DCE3F2]"
           accentHex="#1E3A6E"
+          onClick={() => {
+            setAnalyticsCardSearch("");
+            setAnalyticsCardPopup("ALL");
+          }}
         />
         <StatCard
           title={t("Completed Appraisals")}
@@ -2962,6 +3477,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           gradient="from-[#E6F4EE] via-[#F4FAF7] to-white"
           border="border-[#D3EBE1]"
           accentHex="#2D6A5B"
+          onClick={() => {
+            setAnalyticsCardSearch("");
+            setAnalyticsCardPopup("Completed");
+          }}
         />
         <StatCard
           title={t("In Progress")}
@@ -2971,6 +3490,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           gradient="from-[#FBECE5] via-[#FDF7F4] to-white"
           border="border-[#F2DCD2]"
           accentHex="#A85D43"
+          onClick={() => {
+            setAnalyticsCardSearch("");
+            setAnalyticsCardPopup("In Progress");
+          }}
         />
         <StatCard
           title={t("Not Started")}
@@ -2980,17 +3503,199 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           gradient="from-[#ECEFF8] via-[#F7F8FC] to-white"
           border="border-[#DDE2F0]"
           accentHex="#142546"
+          onClick={() => {
+            setAnalyticsCardSearch("");
+            setAnalyticsCardPopup("Not Started");
+          }}
         />
         <StatCard
           title={t("Completion Rate")}
           value={`${stats.rate}%`}
           subtitle={`${stats.completed} of ${stats.total} completed`}
           icon={<TrendingUp className="w-5 h-5" />}
-          gradient="from-[#F2ECF9] via-[#F9F6FD] to-white"
-          border="border-[#E4D8F3]"
-          accentHex="#5B3E86"
+          gradient="from-[#E6F3F6] via-[#F4FAFB] to-white"
+          border="border-[#CDE5EC]"
+          accentHex="#0F627A"
+          onClick={() => {
+            setAnalyticsCardSearch("");
+            setAnalyticsCardPopup("Completed");
+          }}
         />
       </div>
+
+      {/* Popup Detail Stat Card Appraisal Analytics (dengan kolom Modul In Progress & Status Approval) */}
+      {analyticsCardPopup && (() => {
+        const q = analyticsCardSearch.trim().toLowerCase();
+        const filteredRows = stats.rows.filter((r) => {
+          if (analyticsCardPopup !== "ALL" && r.status !== analyticsCardPopup) return false;
+          if (!q) return true;
+          return (
+            r.user.name.toLowerCase().includes(q) ||
+            r.user.employeeId.toLowerCase().includes(q) ||
+            String(r.user.regNo ?? "").toLowerCase().includes(q) ||
+            r.user.company.toLowerCase().includes(q) ||
+            r.user.division.toLowerCase().includes(q) ||
+            r.user.department.toLowerCase().includes(q) ||
+            r.inProgressModules.some(
+              (m) =>
+                m.modLabel.toLowerCase().includes(q) ||
+                (MODULE_SHORT[m.modLabel] ?? "").toLowerCase().includes(q) ||
+                m.approvalStatus.toLowerCase().includes(q),
+            )
+          );
+        });
+        const statusTone: Record<ModuleUserStatus, string> = {
+          Completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+          "In Progress": "bg-amber-50 text-amber-700 border-amber-200",
+          "Not Started": "bg-slate-100 text-slate-600 border-slate-200",
+        };
+        const showInProgressCol = analyticsCardPopup === "In Progress" || analyticsCardPopup === "ALL";
+        return (
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+            onClick={() => setAnalyticsCardPopup(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-gray-100 w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden"
+              onClick={(ev) => ev.stopPropagation()}
+            >
+              <div className="px-6 py-4 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold">
+                    Detail Appraisal Analytics{module !== "All Modules" ? ` — ${MODULE_SHORT[module] ?? module}` : ""}
+                  </h3>
+                  <p className="text-xs text-blue-100 mt-0.5">
+                    Total peserta aktif dalam cakupan akses: <strong>{stats.total}</strong> karyawan
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAnalyticsCardPopup(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-6 py-3.5 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {([
+                    { key: "ALL" as const, label: "Semua", count: stats.total, activeCls: "bg-[#1A284F] text-white border-[#1A284F]" },
+                    { key: "Completed" as const, label: "Completed", count: stats.completed, activeCls: "bg-emerald-600 text-white border-emerald-600" },
+                    { key: "In Progress" as const, label: "In Progress", count: stats.inProgress, activeCls: "bg-amber-500 text-white border-amber-500" },
+                    { key: "Not Started" as const, label: "Not Started", count: stats.pending, activeCls: "bg-slate-600 text-white border-slate-600" },
+                  ]).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setAnalyticsCardPopup(tab.key)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                        analyticsCardPopup === tab.key
+                          ? tab.activeCls
+                          : "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+                <div className="relative w-64">
+                  <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={analyticsCardSearch}
+                    onChange={(ev) => setAnalyticsCardSearch(ev.target.value)}
+                    placeholder="Cari nama, ID, modul, approval..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-[#1A284F]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {filteredRows.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-gray-400">
+                    Tidak ada karyawan yang cocok dengan filter status / pencarian saat ini.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className="bg-gray-50 sticky top-0 z-10 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-4 py-2.5 text-center w-12">No</th>
+                        <th className="px-3 py-2.5">ID / Reg No</th>
+                        <th className="px-4 py-2.5">Nama Karyawan</th>
+                        <th className="px-3 py-2.5">Unit Usaha</th>
+                        <th className="px-3 py-2.5">Divisi / Departemen</th>
+                        <th className="px-3 py-2.5 text-center">Status</th>
+                        {showInProgressCol && (
+                          <th className="px-4 py-2.5">Modul Sedang In Progress &amp; Status Approval</th>
+                        )}
+                        <th className="px-4 py-2.5">Ringkasan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {filteredRows.map((row, idx) => (
+                        <tr key={`${row.user.id}-${idx}`} className="hover:bg-sky-50/40 align-top">
+                          <td className="px-4 py-2.5 text-center text-gray-500 font-semibold tabular-nums">{idx + 1}</td>
+                          <td className="px-3 py-2.5 font-mono font-semibold text-[#1A284F] whitespace-nowrap">
+                            {row.user.employeeId}
+                            {row.user.regNo && row.user.regNo !== row.user.employeeId ? (
+                              <span className="block text-[10px] text-gray-400 font-normal">Reg: {row.user.regNo}</span>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-gray-900">{row.user.name}</p>
+                            <p className="text-[11px] text-gray-400">{row.user.position}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap">{row.user.company}</td>
+                          <td className="px-3 py-2.5 text-gray-600">
+                            <p className="font-medium text-gray-700">{row.user.division}</p>
+                            <p className="text-[11px] text-gray-400">{row.user.department}</p>
+                          </td>
+                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                            <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${statusTone[row.status]}`}>
+                              {row.status}
+                            </span>
+                          </td>
+                          {showInProgressCol && (
+                            <td className="px-4 py-2.5 min-w-[260px]">
+                              {row.inProgressModules.length > 0 ? (
+                                <div className="flex flex-col gap-1.5">
+                                  {row.inProgressModules.map((m) => (
+                                    <div
+                                      key={`${row.user.id}-${m.modLabel}`}
+                                      className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1"
+                                    >
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 text-[#1A284F] text-[10px] font-bold">
+                                        {MODULE_SHORT[m.modLabel] ?? m.modLabel}
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                          m.approvalStatus.startsWith("Revision")
+                                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                                            : "bg-amber-50 text-amber-800 border-amber-200"
+                                        }`}
+                                      >
+                                        {m.approvalStatus}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-gray-400">—</span>
+                              )}
+                            </td>
+                          )}
+                          <td className="px-4 py-2.5 text-gray-600">{row.summaryNote}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── 2. One-Line Row: PA Cycle Timeline | Multi-Module & Division | Approval Tracking & Bottleneck ── */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-stretch">
@@ -3164,6 +3869,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
             scopedUsers={scopedUsers}
             workflows={workflows}
             module={module}
+            onSelectModule={setModule}
             year={year}
             month={month}
             motionKey={refreshMotionKey}
@@ -3207,6 +3913,7 @@ function StatCard({
   gradient,
   border,
   accentHex,
+  onClick,
 }: {
   title: string;
   value: string;
@@ -3215,10 +3922,26 @@ function StatCard({
   gradient: string;
   border: string;
   accentHex: string;
+  onClick?: () => void;
 }) {
   return (
     <div
-      className={`group relative overflow-hidden bg-gradient-to-br ${gradient} border ${border} rounded-2xl p-4 flex flex-col justify-between min-h-[126px] shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg pa-card-motion`}
+      onClick={onClick}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      className={`group relative overflow-hidden bg-gradient-to-br ${gradient} border ${border} rounded-2xl p-4 flex flex-col justify-between min-h-[126px] shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg pa-card-motion ${
+        onClick ? "cursor-pointer" : ""
+      }`}
     >
       <div
         className="pointer-events-none absolute -right-5 -bottom-6 w-24 h-24 rounded-full transition-transform duration-500 ease-out group-hover:scale-125"

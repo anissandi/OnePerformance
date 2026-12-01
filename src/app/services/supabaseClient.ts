@@ -2991,6 +2991,16 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
         email: kvU.email !== undefined ? String(kvU.email) : String(dbU?.email ?? ""),
         regNoAp1: apPair.regNoAp1,
         regNoAp2: apPair.regNoAp2,
+        isHrUnitChecker:
+          typeof kvU.isHrUnitChecker === "boolean"
+            ? kvU.isHrUnitChecker
+            : Boolean(dbU?.is_hr_unit_checker ?? (kvU.role ?? dbU?.role) === "HR Unit"),
+        isHrIcfValidator:
+          typeof kvU.isHrIcfValidator === "boolean"
+            ? kvU.isHrIcfValidator
+            : typeof dbU?.is_hr_icf_validator === "boolean"
+              ? dbU.is_hr_icf_validator
+              : Boolean((kvU.role ?? dbU?.role) === "HR ICF" || (kvU.role ?? dbU?.role) === "Administrator"),
         checkerUnits: Array.isArray(kvU.checkerUnits)
           ? Array.from(new Set((kvU.checkerUnits as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
           : Array.isArray(dbU?.checker_units)

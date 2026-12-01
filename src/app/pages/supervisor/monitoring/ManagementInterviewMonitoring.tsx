@@ -149,12 +149,11 @@ function PAScoreTag({ name }: { name: string }) {
   const [open, setOpen] = useState(false);
   const emp = findPAEmployee(name);
   const tone = emp ? PA_GRADE_TONE[emp.grade] ?? "bg-gray-50 text-gray-600 border-gray-200" : "bg-gray-50 text-gray-500 border-gray-200";
-  const formAvg = emp ? Math.round((emp.formA.score + emp.formB.score + emp.formC.score) / 3) : 0;
   const rows: Array<[string, { score: number; grade: string } | null | undefined]> = emp
     ? [
         [`KPI${emp.kpiIsYtd ? " (YTD)" : ""}`, emp.kpi],
         ["SMART Goals", emp.smartGoals],
-        ["Appraisal Form", { score: formAvg, grade: emp.formA.grade }],
+        ["Appraisal Form", emp.appraisalForm],
         ["Managerial Skill", emp.managerialSkill],
         ["Project Outside Job Scope", emp.project],
         ["Management Interview", emp.managementInterview],

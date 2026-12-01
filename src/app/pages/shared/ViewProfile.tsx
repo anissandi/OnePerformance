@@ -595,7 +595,7 @@ export function ViewProfile() {
       let score = 0;
       if (m.module === "KPI") score = liveEmp?.kpi.score ?? 0;
       else if (m.module === "SMART Goals") score = liveEmp?.smartGoals.score ?? 0;
-      else if (m.module === "Appraisal Form") score = liveEmp?.formA.score ?? 0;
+      else if (m.module === "Appraisal Form") score = liveEmp?.appraisalForm.score ?? 0;
       else if (m.module === "Project Outside Job Scope") score = liveEmp?.project.score ?? 0;
       else if (m.module === "Managerial Skill") score = liveEmp?.managerialSkill?.score ?? 0;
       else if (m.module === "Management Interview") score = liveEmp?.managementInterview?.score ?? 0;

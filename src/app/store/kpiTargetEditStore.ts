@@ -8,8 +8,8 @@ import {
 } from "../services/supabaseClient";
 import { normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
 import {
+  canUserValidateHrIcf,
   getActiveUser,
-  isAdminOrHrIcfRole,
   isSameCompanyUnit,
   loadManagedUsers,
   resolveUniqueUserByApproverRef,
@@ -113,9 +113,9 @@ function findUserByRef(users: ManagedUser[], ref?: string): ManagedUser | undefi
 
 function findHrIcfIds(users: ManagedUser[]): string[] {
   // Utamakan user eksplisit dengan role === "HR ICF" agar nama yang tampil adalah user role HR ICF
-  const strictHrIcf = users.filter((u) => u.status !== "Inactive" && u.role === "HR ICF");
+  const strictHrIcf = users.filter((u) => u.status !== "Inactive" && u.role === "HR ICF" && canUserValidateHrIcf(u));
   if (strictHrIcf.length > 0) return strictHrIcf.map((u) => u.employeeId);
-  const icf = users.filter((u) => u.status !== "Inactive" && Boolean(u.isHrIcfValidator));
+  const icf = users.filter((u) => u.status !== "Inactive" && canUserValidateHrIcf(u));
   if (icf.length > 0) return icf.map((u) => u.employeeId);
   return users.filter((u) => u.status !== "Inactive" && u.role === "Administrator").map((u) => u.employeeId);
 }
@@ -545,7 +545,7 @@ export function canViewerActOnTargetEdit(
   viewer: ManagedUser,
   allUsers = loadManagedUsers(),
 ): { canAct: boolean; roleLabel: string } {
-  const isHrIcf = isAdminOrHrIcfRole(viewer.role) || Boolean(viewer.isHrIcfValidator);
+  const isHrIcf = canUserValidateHrIcf(viewer);
   const normViewer = normalizeEmployeeId(viewer.employeeId);
   const owner = allUsers.find((u) => normalizeEmployeeId(u.employeeId) === normalizeEmployeeId(req.employeeId));
 

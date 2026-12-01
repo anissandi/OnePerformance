@@ -1,5 +1,6 @@
 import {
   canCheckerHandleCompanyUnit,
+  canUserValidateHrIcf,
   findHrIcfValidatorUser,
   findHrUnitCheckerUserForCompany,
   getActiveUser,
@@ -144,7 +145,7 @@ export function resolveKpiTrackingEditChain(
   if (ap1User?.employeeId) allIdSet.add(ap1User.employeeId);
   if (ap2User?.employeeId) allIdSet.add(ap2User.employeeId);
   allUsers
-    .filter((u) => u.status === "Active" && (u.role === "HR ICF" || Boolean(u.isHrIcfValidator) || u.role === "Administrator"))
+    .filter((u) => u.status === "Active" && canUserValidateHrIcf(u))
     .forEach((u) => allIdSet.add(u.employeeId));
 
   return {
@@ -261,7 +262,7 @@ export function canViewerActOnTrackingEditStage(
     return null;
   }
   if (req.stage === "pending_validator") {
-    if (isAdminOrHrIcfRole(viewer.role) || Boolean(viewer.isHrIcfValidator)) return "validator";
+    if (canUserValidateHrIcf(viewer)) return "validator";
     return null;
   }
   return null;
@@ -280,7 +281,7 @@ export function isViewerInTrackingEditChain(
   const viewerIdLower = viewer.employeeId.trim().toLowerCase();
   if (viewerIdLower === req.employeeId.trim().toLowerCase()) return false;
   if (!req.bypassChecker && canCheckerHandleCompanyUnit(viewer, req.companyUnit)) return true;
-  if (isAdminOrHrIcfRole(viewer.role) || Boolean(viewer.isHrIcfValidator)) return true;
+  if (canUserValidateHrIcf(viewer) || isAdminOrHrIcfRole(viewer.role)) return true;
   if (owner) {
     const ap1 = resolveUserByRef(allUsers, owner.regNoAp1);
     const ap2 = resolveUserByRef(allUsers, owner.regNoAp2) ?? ap1;
@@ -492,7 +493,7 @@ export function approveKpiTrackingEditRequest(
       if (ap2) nextTargetIds = [ap2.employeeId];
     } else if (nextStage === "pending_validator") {
       nextTargetIds = allUsers
-        .filter((u) => u.status === "Active" && (isAdminOrHrIcfRole(u.role) || Boolean(u.isHrIcfValidator)))
+        .filter((u) => u.status === "Active" && canUserValidateHrIcf(u))
         .map((u) => u.employeeId);
     }
     if (nextTargetIds.length > 0) {

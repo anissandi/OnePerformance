@@ -298,6 +298,46 @@ export function canUserAccessKpiBusinessChecker(user?: ManagedUser | null): bool
   return Boolean(user && user.isKpiBusinessChecker);
 }
 
+/**
+ * Mengecek apakah user memiliki wewenang **Approval Validate HR ICF**.
+ * - Menghormati nilai boolean eksplisit `isHrIcfValidator` (termasuk `false` ketika Administrator meng-uncheck checkbox Validate HR ICF).
+ * - Jika `isHrIcfValidator` belum diset (`undefined`), default `true` untuk role `HR ICF` dan `Administrator` (backward-compatible).
+ */
+export function canUserValidateHrIcf(
+  user?: { role?: string | null; isHrIcfValidator?: boolean | null } | null,
+): boolean {
+  if (!user) return false;
+  if (typeof user.isHrIcfValidator === "boolean") {
+    return user.isHrIcfValidator;
+  }
+  return user.role === "HR ICF" || user.role === "Administrator" || user.role === "HR Admin";
+}
+
+/**
+ * Mengecek apakah user memiliki hak me-reset password user ke default.
+ * Secara default hanya role `Administrator` dan `HR ICF` (serta role lain bila diberi hak edit eksplisit pada `setting_user_mgmt_login` / `setting_login_mgmt`).
+ */
+export function canUserResetPassword(user?: { role?: string | null } | null): boolean {
+  const role = String(user?.role ?? "").trim();
+  if (!role) return false;
+  if (role === "Administrator" || role === "HR Admin" || role === "HR ICF") {
+    return true;
+  }
+  try {
+    const raw = safeGetLocalRaw("pa_access_role_perms");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, Record<string, { edit?: boolean }>>;
+      const rp = parsed?.[role];
+      if (rp?.setting_user_mgmt_login?.edit || rp?.setting_login_mgmt?.edit) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 /** Mengecek apakah Checker Khusus KPI Business berwenang memeriksa `KPI Group` atau `KPI Unit` tertentu. */
 export function canKpiBusinessCheckerHandleScope(
   viewer?: ManagedUser | null,
@@ -1286,7 +1326,7 @@ export function getDirectApprovalRoleForTarget(
   targetEmployeeIdOrName: string,
   allUsers = loadManagedUsers(),
 ): DirectApprovalRelation {
-  if (isAdminOrHrIcfRole(viewer.role) || viewer.isHrIcfValidator) {
+  if (canUserValidateHrIcf(viewer)) {
     return "validator";
   }
   const q = targetEmployeeIdOrName.trim().toLowerCase().replace(/^emp-?0*/i, "");
@@ -1372,12 +1412,7 @@ export function resolveWorkflowStageForTarget(
       target &&
       canCheckerHandleCompanyUnit(viewer, target.company),
   );
-  const isHrIcfValidator = Boolean(
-    viewer.role === "HR ICF" ||
-      viewer.isHrIcfValidator ||
-      viewer.role === "Administrator" ||
-      viewer.role === "HR Admin",
-  );
+  const isHrIcfValidator = canUserValidateHrIcf(viewer);
 
   if (isFourStepModule) {
     if (isHrUnitChecker && !checkerDone) {
@@ -1688,6 +1723,30 @@ export function startOrRefreshAuthSession(
 
 export function logoutCurrentUser(reason: "manual" | "expired" = "manual"): void {
   try {
+    let outgoingEmpId = "";
+    let outgoingName = "";
+    let outgoingPhoto = "";
+    try {
+      const rawPrev = safeGetLocalRaw(ACTIVE_USER_KEY);
+      if (rawPrev) {
+        const parsedPrev = JSON.parse(rawPrev) as { employeeId?: string; name?: string };
+        outgoingEmpId = String(parsedPrev?.employeeId ?? "").trim();
+        outgoingName = String(parsedPrev?.name ?? "").trim();
+      }
+      if (outgoingEmpId) {
+        const rawPhotos = safeGetLocalRaw("pa_user_profile_photos_v1");
+        if (rawPhotos) {
+          const photoMap = JSON.parse(rawPhotos) as Record<string, string>;
+          const upper = outgoingEmpId.toUpperCase();
+          outgoingPhoto =
+            photoMap?.[upper] ||
+            Object.entries(photoMap ?? {}).find(([k, v]) => k.trim().toUpperCase() === upper && Boolean(v))?.[1] ||
+            "";
+        }
+      }
+    } catch {
+      // ignore
+    }
     localStorage.removeItem(AUTH_SESSION_KEY);
     localStorage.removeItem(ACTIVE_USER_KEY);
     localStorage.removeItem(LEGACY_LOGIN_ORIGIN_KEY);
@@ -1700,7 +1759,12 @@ export function logoutCurrentUser(reason: "manual" | "expired" = "manual"): void
       sessionStorage.setItem("pa_manual_logout_v1", "1");
       sessionStorage.setItem(
         "pa_logout_thankyou_pending_v1",
-        JSON.stringify({ triggeredAt: Date.now() }),
+        JSON.stringify({
+          triggeredAt: Date.now(),
+          employeeId: outgoingEmpId || undefined,
+          name: outgoingName || undefined,
+          photoUrl: outgoingPhoto || undefined,
+        }),
       );
     }
   } catch {
@@ -2416,11 +2480,11 @@ export function getAllowedApprovalTypesForUser(
  */
 export function findHrIcfValidatorUser(allUsers = loadManagedUsers()): ManagedUser | undefined {
   return (
-    allUsers.find((u) => u.status === "Active" && u.role === "HR ICF") ??
+    allUsers.find((u) => u.status === "Active" && u.role === "HR ICF" && canUserValidateHrIcf(u)) ??
     allUsers.find(
-      (u) => u.status === "Active" && Boolean(u.isHrIcfValidator) && u.role !== "Administrator",
+      (u) => u.status === "Active" && canUserValidateHrIcf(u) && u.role !== "Administrator",
     ) ??
-    allUsers.find((u) => u.status === "Active" && Boolean(u.isHrIcfValidator))
+    allUsers.find((u) => u.status === "Active" && canUserValidateHrIcf(u))
   );
 }
 

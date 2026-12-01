@@ -1175,6 +1175,8 @@ function applyNewMenuDefaults(role: BuiltinRole, perms: RolePermissions): RolePe
     analytics_appraisal: perms.analytics_appraisal ?? baseAnalytics,
     analytics_executive_summary:
       perms.analytics_executive_summary ?? (isDefaultExecSummaryRole ? (isHrAdmin ? T : V) : N),
+    setting_user_mgmt_login: perms.setting_user_mgmt_login ?? (isHrAdmin ? T : N),
+    setting_login_mgmt: perms.setting_login_mgmt ?? (isHrAdmin ? T : N),
     feedback: perms.feedback ?? V,
     feedback_form: perms.feedback_form ?? VCE,
     feedback_followup: perms.feedback_followup ?? (isHrAdmin ? T : N),

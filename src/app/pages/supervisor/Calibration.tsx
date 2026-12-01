@@ -122,7 +122,7 @@ function buildLiveSupervisorTeamMembers(): TeamMember[] {
       kpi: e.kpi.score,
       kpiIsYtd: e.kpiIsYtd,
       smartGoals: e.smartGoals.score,
-      appraisalForm: Math.round((e.formA.score + e.formB.score + e.formC.score) / 3),
+      appraisalForm: Math.round(e.appraisalForm.score),
       managerialSkill: e.managerialSkill ? e.managerialSkill.score : null,
       projectOutside: e.project.score,
     };

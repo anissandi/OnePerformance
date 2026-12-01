@@ -10,10 +10,10 @@ import {
   syncToSupabase,
 } from "../../services/supabaseClient";
 import {
+  canUserValidateHrIcf,
   findHrIcfValidatorUser,
   findHrUnitCheckerUserForCompany,
   getActiveUser,
-  isAdminOrHrIcfRole,
   loadManagedUsers,
   resolveUserAllowedModules,
   shouldBypassCheckerForSubmission,
@@ -586,7 +586,7 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
     ) {
       effectiveStage = "checker";
     } else if (
-      (isAdminOrHrIcfRole(activeUser.role) || activeUser.isHrIcfValidator) &&
+      canUserValidateHrIcf(activeUser) &&
       alias.stage === "validator"
     ) {
       effectiveStage = "validator";

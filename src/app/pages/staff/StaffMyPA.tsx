@@ -1397,7 +1397,7 @@ function ScoreSummaryBanner({ year }: { year: string }) {
 
   const liveKpiScore = liveMe && liveMe.kpi.score > 0 ? liveMe.kpi.score : null;
   const liveSgScore  = liveMe && liveMe.smartGoals.score > 0 ? liveMe.smartGoals.score : null;
-  const liveAfScore  = liveMe && liveMe.formA.score > 0 ? liveMe.formA.score : null;
+  const liveAfScore  = liveMe && liveMe.appraisalForm.score > 0 ? liveMe.appraisalForm.score : null;
   const livePrjScore = liveMe && liveMe.project.score > 0 ? liveMe.project.score : null;
 
   const allCards: Array<{

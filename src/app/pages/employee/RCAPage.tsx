@@ -1962,21 +1962,22 @@ export function RCAPage() {
  * Tampilan tab RCA pada halaman Appraisal (`/employee/appraisal/rca` & `/supervisor/appraisal/rca`)
  * dengan format tabel yang sama seperti di `/measurement/rca` (beserta status approval 4 tahap).
  */
-export function AppraisalRCASection() {
+export function AppraisalRCASection({ employeeId }: { employeeId?: string } = {}) {
   const [rows, setRows] = useState<RCARow[]>([]);
   const [detailRow, setDetailRow] = useState<RCARow | null>(null);
+  const resolvedEmpId = employeeId ?? getActiveUser().employeeId;
 
   useEffect(() => {
     const sync = () => {
-      const activeUser = getActiveUser();
-      const stored = loadRCASubmissions(activeUser.employeeId);
-      const normId = normalizeEmployeeId(activeUser.employeeId);
+      const targetId = employeeId ?? getActiveUser().employeeId;
+      const stored = loadRCASubmissions(targetId);
+      const normId = normalizeEmployeeId(targetId);
       const wfRec = loadWorkflowRecords().find(
         (r) =>
           r.year === "2026" &&
           r.module === "KPI" &&
           r.phase === "measurement" &&
-          (r.employeeId === normId || r.employeeId.toLowerCase() === activeUser.employeeId.toLowerCase()),
+          (r.employeeId === normId || r.employeeId.toLowerCase() === targetId.toLowerCase()),
       );
       const val = wfRec?.decisions.validator?.status ?? "";
       const a2 = wfRec?.decisions.approver2?.status ?? "";
@@ -2067,7 +2068,7 @@ export function AppraisalRCASection() {
       window.removeEventListener("appraisal-updated", sync);
       window.removeEventListener("storage", sync);
     };
-  }, []);
+  }, [employeeId]);
 
   const allItems = rows.flatMap((r, idx) =>
     r.rcaData.map((it) => ({ ...it, no: idx + 1, closed: r.approvalStatus === "Closed" })),
@@ -2075,11 +2076,13 @@ export function AppraisalRCASection() {
 
   return (
     <div className="flex flex-col gap-5">
-      <ModuleApprovalStatusBar
-        module="RCA"
-        phase="measurement"
-        submittedOverride={rows.length > 0}
-      />
+      {!employeeId && (
+        <ModuleApprovalStatusBar
+          module="RCA"
+          phase="measurement"
+          submittedOverride={rows.length > 0}
+        />
+      )}
       <SummaryCards allRows={rows} />
       <RCAListTable
         rows={rows}
@@ -2095,7 +2098,7 @@ export function AppraisalRCASection() {
         </div>
       )}
       <ApproverNotesHistory
-        employeeId={getActiveUser().employeeId}
+        employeeId={resolvedEmpId}
         module="KPI"
         phase="measurement"
         title="History Catatan Approver"

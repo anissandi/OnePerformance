@@ -11,6 +11,7 @@ import {
   SUPABASE_ANON_KEY,
 } from "../services/supabaseClient";
 import {
+  canUserValidateHrIcf,
   findAllHrUnitCheckerUsersForCompany,
   getActiveUser,
   loadManagedUsers,
@@ -1336,13 +1337,13 @@ export function triggerApprovalTransactionNotification(params: {
 
     const findHrIcfValidators = (): ManagedUser[] => {
       const hrIcfRoleUsers = allUsers.filter(
-        (u) => u.status === "Active" && u.role === "HR ICF",
+        (u) => u.status === "Active" && u.role === "HR ICF" && canUserValidateHrIcf(u),
       );
       if (hrIcfRoleUsers.length > 0) return hrIcfRoleUsers;
       return allUsers.filter(
         (u) =>
           u.status === "Active" &&
-          (Boolean(u.isHrIcfValidator) || u.role === "Administrator"),
+          canUserValidateHrIcf(u),
       );
     };
 
