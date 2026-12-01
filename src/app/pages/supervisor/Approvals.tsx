@@ -152,7 +152,13 @@ export function SupervisorApprovals() {
 
   const dynamicFilterOpts: ApprovalFilterOptions = {
     companyUnit: uniqSorted([
-      ...(isGlobalAdmin ? COMPANY_UNIT_LOCATIONS.map((c) => c.company) : scopedFilterMeta.units.length > 0 ? scopedFilterMeta.units : [activeUser.company]),
+      ...(isGlobalAdmin
+        ? COMPANY_UNIT_LOCATIONS.map((c) => c.company)
+        : scopedFilterMeta.units.length > 0
+        ? scopedFilterMeta.units
+        : activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker)
+        ? []
+        : [activeUser.company]),
       ...activeRows.map((r) => r.companyUnit),
     ]),
     year: ["2026"],

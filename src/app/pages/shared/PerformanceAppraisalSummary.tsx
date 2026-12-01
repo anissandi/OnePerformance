@@ -1724,14 +1724,6 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
     const modFmt = (m?: { score: number; grade: string } | null) =>
       m && m.score > 0 ? `${m.score.toFixed(1)}% (${m.grade})` : "—";
-    const afCombinedFmt = (m?: ScoreGrade | null) => {
-      if (!m || m.score <= 0) return "—";
-      const wPart =
-        typeof m.weightedScore === "number" && typeof m.weightPct === "number"
-          ? ` [×${m.weightPct}%=${m.weightedScore.toFixed(2)}]`
-          : "";
-      return `${m.score.toFixed(1)}% (${m.grade})${wPart}`;
-    };
     const settingModFmt = (empId: string, modName: "KPI" | "SMART Goals", m?: { score: number; grade: string } | null) => {
       if (m && m.score > 0) return `${m.score.toFixed(1)}% (${m.grade})`;
       if (isSettingFullyApproved(empId, modName)) return "Setting";
@@ -1762,7 +1754,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         modFmt(emp.formA),
         modFmt(emp.formB),
         modFmt(emp.formC),
-        afCombinedFmt(emp.appraisalForm),
+        modFmt(emp.appraisalForm),
         modFmt(emp.project),
         modFmt(emp.managerialSkill),
         modFmt(miData),
@@ -2053,7 +2045,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formB} hideWeighted /></td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formC} hideWeighted /></td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-sky-50/60">
-                      <ModuleCell data={emp.appraisalForm} />
+                      <ModuleCell data={emp.appraisalForm} hideWeighted />
                     </td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.project} /></td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-amber-50/20"><ModuleCell data={emp.managerialSkill} /></td>

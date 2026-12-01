@@ -379,8 +379,7 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
           (u) =>
             u.employeeId !== activeUser.employeeId &&
             (authIds.has(u.employeeId.toLowerCase()) ||
-              canCheckerHandleCompanyUnit(activeUser, u.company) ||
-              isSameCompanyUnit(u.company, activeUser.company)),
+              canCheckerHandleCompanyUnit(activeUser, u.company)),
         );
         return unitUsers;
       }

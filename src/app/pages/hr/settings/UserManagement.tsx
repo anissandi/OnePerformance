@@ -164,6 +164,14 @@ function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
                   { label: "Tgl Efektif", value: user.effectiveDate ? normalizeDateDDMMYYYY(user.effectiveDate) : "-" },
                 ]
               : []),
+            ...(user.role === "HR Unit" || user.isHrUnitChecker
+              ? [
+                  {
+                    label: "Unit Usaha HR Checker (Di-Allow)",
+                    value: getEffectiveCheckerUnits(user).length ? getEffectiveCheckerUnits(user).join(", ") : "—",
+                  },
+                ]
+              : []),
             {
               label: "Checker KPI Business",
               value: user.isKpiBusinessChecker
@@ -346,12 +354,26 @@ function EditModal({
   onSave: (u: User, originalUser?: User | null, mode?: "add" | "edit") => void;
 }) {
   const isNew = mode === "add";
-  const [form, setForm] = useState<User>(user ?? {
-    id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, regNo: "", name: "", employeeId: "", position: "", company: COMPANIES[0],
-    division: "", department: "", bagian: "", joinDate: "", telegramNo: "", grade: "Grade 5", role: "Employee",
-    groupings: availableGroups[0] ?? GROUPINGS_SCORES[0], status: "Active", lastLogin: "", email: "", regNoAp1: "", regNoAp2: "",
-    isHrUnitChecker: false, isHrIcfValidator: false,
-    employeeStatus: "", employeeStatusNote: "", effectiveDate: "",
+  const [form, setForm] = useState<User>(() => {
+    if (!user) {
+      return {
+        id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, regNo: "", name: "", employeeId: "", position: "", company: COMPANIES[0],
+        division: "", department: "", bagian: "", joinDate: "", telegramNo: "", grade: "Grade 5", role: "Employee",
+        groupings: availableGroups[0] ?? GROUPINGS_SCORES[0], status: "Active", lastLogin: "", email: "", regNoAp1: "", regNoAp2: "",
+        isHrUnitChecker: false, isHrIcfValidator: false, checkerUnits: [],
+        employeeStatus: "", employeeStatusNote: "", effectiveDate: "",
+      };
+    }
+    const isChecker = Boolean(user.isHrUnitChecker || user.role === "HR Unit");
+    const initialCheckerUnits = isChecker
+      ? user.checkerUnits && user.checkerUnits.length > 0
+        ? Array.from(new Set(user.checkerUnits.map((u) => canonicalizeCompanyUnitName(u)).filter(Boolean)))
+        : getEffectiveCheckerUnits(user)
+      : [];
+    return {
+      ...user,
+      checkerUnits: initialCheckerUnits,
+    };
   });
 
   function f(key: keyof User, val: string) { setForm(p => ({ ...p, [key]: val })); }
@@ -646,7 +668,7 @@ function EditModal({
                           checkerUnits:
                             p.checkerUnits && p.checkerUnits.length > 0
                               ? p.checkerUnits
-                              : Array.from(new Set([p.company, ...(p.managedUnits ?? [])].filter(Boolean))),
+                              : [canonicalizeCompanyUnitName(p.company)].filter(Boolean),
                         }
                       : {}),
                     ...(key === "role" && (v === "HR ICF" || v === "Administrator") ? { isHrIcfValidator: true } : {}),
@@ -754,7 +776,7 @@ function EditModal({
                       checkerUnits: e.target.checked
                         ? p.checkerUnits && p.checkerUnits.length > 0
                           ? p.checkerUnits
-                          : Array.from(new Set([p.company, ...(p.managedUnits ?? [])].filter(Boolean)))
+                          : [canonicalizeCompanyUnitName(p.company)].filter(Boolean)
                         : [],
                     }))
                   }
@@ -808,16 +830,12 @@ function EditModal({
                 <MultiCheckboxDropdown
                   label="Unit Usaha yang Di-Allow untuk HR Checker (Lintas Unit Usaha)"
                   options={COMPANIES}
-                  selected={
-                    form.checkerUnits && form.checkerUnits.length > 0
-                      ? form.checkerUnits
-                      : Array.from(new Set([form.company, ...(form.managedUnits ?? [])].filter(Boolean)))
-                  }
+                  selected={form.checkerUnits ?? []}
                   onChange={(next) => setForm((p) => ({ ...p, checkerUnits: next }))}
                   placeholder="— Pilih Unit Usaha Checker —"
                 />
                 <p className="text-[11px] text-gray-500">
-                  Pilih satu atau lebih Company Unit yang dapat diperiksa (Check) dan dipantau di Analytics Dashboard oleh HR Checker ini.
+                  Hak akses pemeriksaan (Check), Monitoring, dan Analytics Dashboard bagi HR Checker ini dikunci ketat <strong>hanya kepada Company Unit yang diceklist di atas</strong>.
                 </p>
               </div>
             )}
@@ -1116,6 +1134,22 @@ function EditModal({
                 );
                 return;
               }
+              const isCheckerActive = Boolean(form.isHrUnitChecker || form.role === "HR Unit");
+              const cleanCheckerUnits = isCheckerActive
+                ? Array.from(
+                    new Set(
+                      (form.checkerUnits ?? [])
+                        .map((u) => canonicalizeCompanyUnitName(u))
+                        .filter(Boolean),
+                    ),
+                  )
+                : [];
+              if (isCheckerActive && cleanCheckerUnits.length === 0) {
+                setFormError(
+                  "Pilih minimal 1 Unit Usaha pada 'Unit Usaha yang Di-Allow untuk HR Checker', atau lepaskan centang 'Approval Check HR Unit Usaha'.",
+                );
+                return;
+              }
               const ap = normalizeApproverPair(form.regNoAp1, form.regNoAp2);
               const cleanEmpStatus = String(form.employeeStatus ?? "").trim();
               onSave({
@@ -1132,6 +1166,8 @@ function EditModal({
                 joinDate: String(form.joinDate ?? "").trim(),
                 regNoAp1: ap.regNoAp1,
                 regNoAp2: ap.regNoAp2,
+                isHrUnitChecker: isCheckerActive,
+                checkerUnits: cleanCheckerUnits,
                 divisionRoleScopes:
                   form.role === "Division"
                     ? Array.from(new Set((form.divisionRoleScopes ?? []).map((d) => d.trim()).filter(Boolean)))

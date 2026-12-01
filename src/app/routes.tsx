@@ -78,9 +78,8 @@ import {
   getRoleAllowedCompanyUnits,
   isDirectorRoleOrGrouping,
   peekSessionValidity,
-  resolveEffectiveUserGrouping,
-  resolvePortalPathForRole,
 } from "./store/authStore"
+import { resolveDefaultLandingPathForUser } from "./utils/defaultLandingRoute"
 
 function HRAppraisalSummary() {
   return <PerformanceAppraisalSummary role="hr" />
@@ -200,11 +199,7 @@ function RootEntryPage() {
   const { valid } = peekSessionValidity()
   if (valid) {
     const user = getActiveUser()
-    const dest = resolvePortalPathForRole(
-      user.role,
-      user.position,
-      resolveEffectiveUserGrouping(user),
-    )
+    const dest = resolveDefaultLandingPathForUser(user)
     return <Navigate to={dest} replace />
   }
   return <LoginPage />

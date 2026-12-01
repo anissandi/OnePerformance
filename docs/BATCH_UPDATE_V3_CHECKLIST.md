@@ -33,4 +33,29 @@ Dokumen kontrol implementasi untuk 7 poin penyempurnaan lanjutan (Welcome/Goodby
 
 - [x] **7. `/summary` — Tabel `Employee Appraisal Results`: Kolom Nilai Gabungan Appraisal Form (`PerformanceAppraisalSummary.tsx` & `mockEmployees.ts`)**:
   - Pemisahan skor aktual masing-masing `Form A` (60%), `Form B` (25%), dan `Form C` (15%) sesuai konfigurasi Master Appraisal Form.
-  - Penambahan kolom hasil kalkulasi **Nilai Form (Gabungan)** di bawah grup kolom **Appraisal Form** pada tabel `Employee Appraisal Results` dan export Excel, lengkap dengan perhitungan kontribusi terhadap bobot modul di `/settings/scores-calibration`.
+  - Penambahan kolom hasil kalkulasi **Nilai Form (Gabungan)** di bawah grup kolom **Appraisal Form** pada tabel `Employee Appraisal Results` dan export Excel (menampilkan Score & Grade seperti kolom lainnya tanpa perkalian bobot pada tabel).
+
+## Lanjutan Penyempurnaan V3.1 (5 Poin)
+
+- [x] **8. Filter Multi-Select Checklist Berwarna Soft + Headcount di Appraisal Analytics (`AnalyticsDashboard.tsx`)**:
+  - Seluruh filter (`Company Unit`, `Division`, `Department`, `Module`, `Year`, `Month`) menggunakan mode checklist multi-select agar dapat memilih lebih dari 1 opsi.
+  - Setiap dropdown (selain `Year` & `Month`) menampilkan angka headcount per opsi, dan setiap item dropdown menggunakan warna soft berbeda tanpa warna ungu & pink.
+
+- [x] **9. Pemisahan Kolom `Modul Sedang In Progress` & `Status Approval` Singkat pada Popup Card Appraisal Analytics (`AnalyticsDashboard.tsx`)**:
+  - Memisahkan `Modul Sedang In Progress` dan `Status Approval` menjadi 2 kolom terpisah.
+  - Menyederhanakan `Status Approval` hanya menyebutkan status inti saja (contoh: `Validated`, `Approved`, `Checked`, `Pending`, `Revision`, `Draft`), serta menghapus kolom `Ringkasan` / `Keterangan`.
+
+- [x] **10. Penyeragaman Ukuran Legend & Breakdown Status di Card `Approval Tracking & Bottleneck` (`AnalyticsDashboard.tsx`)**:
+  - Memperkecil legend `Completed`, `Waiting`, `Revision` agar selalu 1 baris (`flex-nowrap`) dengan ukuran teks & dot yang identik.
+  - Menyamakan ukuran seluruh baris pada Breakdown Status (`Done`, `Wait`, `Rev`) agar seragam seperti ukuran kalimat `Done`.
+
+- [x] **11. Default Halaman Pasca-Login ke `Appraisal Analytics` dengan Fallback ke `Dashboard` (`defaultLandingRoute.ts`, `LoginPage.tsx`, `routes.tsx`, `Topbar.tsx`, `AnalyticsDashboard.tsx`)**:
+  - Setelah login, user diarahkan secara default ke `Appraisal Analytics` apabila role memiliki akses, atau otomatis ke `Dashboard` apabila role tidak memiliki/tidak diberi akses `Appraisal Analytics`.
+
+- [x] **12. Penyederhanaan Tampilan Kolom `Nilai Form` pada `/summary` (`PerformanceAppraisalSummary.tsx`)**:
+  - Kolom `Nilai Form` pada tabel `Employee Appraisal Results` dan export Excel hanya menampilkan Score & Grade seperti kolom modul lainnya tanpa memunculkan perkalian bobot.
+
+- [x] **13. Penguncian Ketat Hak Akses `Unit Usaha yang Di-Allow untuk HR Checker (Lintas Unit Usaha)` (`authStore.ts`, `UserManagement.tsx`, `Dashboard.tsx`, `AnalyticsDashboard.tsx`, `Approvals.tsx`, `monitoringData.ts`)**:
+  - Memastikan `getEffectiveCheckerUnits` murni mengembalikan unit usaha yang diceklist pada field `checkerUnits` tanpa mencampur `managedUnits`, `roleAllowedUnits`, atau unit asal yang tidak diceklist.
+  - Memperbaiki dropdown ceklist `checkerUnits` di modal Add/Edit User agar dapat meng-uncheck unit asal dan mewajibkan minimal 1 unit usaha terpilih saat fitur Checker diaktifkan.
+  - Mengunci antrean Dashboard Approval, halaman Approvals, Monitoring, dan Appraisal Analytics bagi HR Checker hanya kepada unit usaha yang diceklist.

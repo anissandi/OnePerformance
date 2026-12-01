@@ -1,11 +1,14 @@
 // Shared mock data for all HR Monitoring pages
 
 import {
+  canCheckerHandleCompanyUnit,
   canonicalizeCompanyUnitName,
   getActiveUser,
   getAuthorizedSubordinates,
+  getEffectiveCheckerUnits,
   getGroupCompaniesForUnit,
   getRoleAllowedCompanyUnits,
+  getStrictSubordinateUsers,
   isAdminOrHrIcfRole,
   isExcludedFromAppraisalCalibration,
   isSameCompanyUnit,
@@ -62,14 +65,30 @@ export interface MonitoringEmployee {
 export function getMonitoringEmployees(): MonitoringEmployee[] {
   const users = loadManagedUsers();
   const activeUser = getActiveUser();
-  const extraSig = `${(activeUser.divisionRoleScopes ?? []).join(",")}|${(activeUser.managedUnits ?? []).join(",")}|${(activeUser.managedDivisions ?? []).join(",")}|${(activeUser.managedDepartments ?? []).join(",")}|${(activeUser.managedBagians ?? []).join(",")}`;
+  const extraSig = `${(activeUser.checkerUnits ?? []).join(",")}|${Boolean(activeUser.isHrUnitChecker)}|${(activeUser.divisionRoleScopes ?? []).join(",")}|${(activeUser.managedUnits ?? []).join(",")}|${(activeUser.managedDivisions ?? []).join(",")}|${(activeUser.managedDepartments ?? []).join(",")}|${(activeUser.managedBagians ?? []).join(",")}`;
   const sig = `${_monEpoch}|${users.length}|${activeUser.id ?? ""}|${activeUser.employeeId}|${activeUser.regNo ?? ""}|${activeUser.role}|${activeUser.company}|${activeUser.position}|${extraSig}`;
   if (_cachedMonList && _cachedMonSig === sig) {
     return _cachedMonList;
   }
   const isGlobalViewer =
     isAdminOrHrIcfRole(activeUser.role) || activeUser.role === "BOD";
-  const rawScopedUsers = isGlobalViewer ? users : getAuthorizedSubordinates(activeUser, users);
+  const isCheckerUser = !isGlobalViewer && (activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker));
+  let rawScopedUsers = isGlobalViewer ? users : getAuthorizedSubordinates(activeUser, users);
+  if (isCheckerUser) {
+    const strictSubs = getStrictSubordinateUsers(activeUser, users);
+    const strictIds = new Set(
+      strictSubs.map(
+        (s) => `${canonicalizeCompanyUnitName(s.company).toLowerCase()}::${String(s.regNo || s.employeeId || s.id).trim().toLowerCase()}`,
+      ),
+    );
+    rawScopedUsers = users.filter(
+      (u) =>
+        canCheckerHandleCompanyUnit(activeUser, u.company) ||
+        strictIds.has(
+          `${canonicalizeCompanyUnitName(u.company).toLowerCase()}::${String(u.regNo || u.employeeId || u.id).trim().toLowerCase()}`,
+        ),
+    );
+  }
   // Hanya user dengan Status Akun Active & Status Appraisal Active yang ikut penilaian kinerja di halaman Monitoring
   const scopedUsers = rawScopedUsers.filter(
     (u) =>
@@ -122,10 +141,16 @@ export function getMonitoringEmployees(): MonitoringEmployee[] {
 export function getSupervisorScopedMonitoringEmployees(): MonitoringEmployee[] {
   const activeUser = getActiveUser();
   const users = loadManagedUsers();
-  const extraSig = `${(activeUser.divisionRoleScopes ?? []).join(",")}|${(activeUser.managedUnits ?? []).join(",")}|${(activeUser.managedDivisions ?? []).join(",")}|${(activeUser.managedDepartments ?? []).join(",")}|${(activeUser.managedBagians ?? []).join(",")}`;
+  const extraSig = `${(activeUser.checkerUnits ?? []).join(",")}|${Boolean(activeUser.isHrUnitChecker)}|${(activeUser.divisionRoleScopes ?? []).join(",")}|${(activeUser.managedUnits ?? []).join(",")}|${(activeUser.managedDivisions ?? []).join(",")}|${(activeUser.managedDepartments ?? []).join(",")}|${(activeUser.managedBagians ?? []).join(",")}`;
   const sig = `${_monEpoch}|${users.length}|${activeUser.id ?? ""}|${activeUser.employeeId}|${activeUser.regNo ?? ""}|${activeUser.role}|${activeUser.company}|${activeUser.position}|${extraSig}`;
   if (_cachedSupMonList && _cachedSupMonSig === sig) {
     return _cachedSupMonList;
+  }
+  if (activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker)) {
+    const list = getMonitoringEmployees();
+    _cachedSupMonSig = sig;
+    _cachedSupMonList = list;
+    return list;
   }
   const authorized = getAuthorizedSubordinates(activeUser, users);
   const allowedUnitRefs = new Set(
@@ -192,7 +217,8 @@ function getScopedCompanyUnits(): string[] {
   const activeUser = getActiveUser();
   const allUnits = getAllMasterUnitsList();
   const extraUnits = (activeUser.managedUnits ?? []).map((u) => canonicalizeCompanyUnitName(u)).filter(Boolean);
-  const sig = `${_monEpoch}|${activeUser.id ?? ""}|${activeUser.employeeId}|${activeUser.role}|${activeUser.company}|${extraUnits.join(",")}|${allUnits.join(",")}`;
+  const checkerUnits = getEffectiveCheckerUnits(activeUser);
+  const sig = `${_monEpoch}|${activeUser.id ?? ""}|${activeUser.employeeId}|${activeUser.role}|${activeUser.company}|${checkerUnits.join(",")}|${extraUnits.join(",")}|${allUnits.join(",")}`;
   if (_cachedUnitsList && _cachedUnitsSig === sig) {
     return _cachedUnitsList;
   }
@@ -209,14 +235,18 @@ function getScopedCompanyUnits(): string[] {
     _cachedUnitsList = allUnits;
     return allUnits;
   }
+  const isCheckerUser = activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker);
   const visibleUnits = new Set(
-    [...getMonitoringEmployees().map((e) => canonicalizeCompanyUnitName(e.unit)), ...extraUnits].filter(Boolean),
+    (isCheckerUser
+      ? [...checkerUnits, ...getMonitoringEmployees().map((e) => canonicalizeCompanyUnitName(e.unit))]
+      : [...getMonitoringEmployees().map((e) => canonicalizeCompanyUnitName(e.unit)), ...extraUnits]
+    ).filter(Boolean),
   );
   const ordered = [
     ...allUnits.filter((u) => visibleUnits.has(u)),
     ...Array.from(visibleUnits).filter((u) => !allUnits.includes(u)),
   ];
-  const finalUnits = ordered.length > 0 ? ordered : [activeUser.company].filter(Boolean);
+  const finalUnits = ordered.length > 0 ? ordered : (isCheckerUser ? [] : [activeUser.company].filter(Boolean));
   _cachedUnitsSig = sig;
   _cachedUnitsList = finalUnits;
   return finalUnits;

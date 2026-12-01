@@ -370,24 +370,20 @@ export function findAllKpiBusinessCheckerUsers(
 
 /**
  * Mengembalikan seluruh Company Unit yang diizinkan untuk fungsi HR Checker (`HR Unit` / `isHrUnitChecker`),
- * mendukung operasional Lintas Unit Usaha sesuai konfigurasi di User Management & Access Management.
+ * terkunci ketat HANYA kepada Unit Usaha yang diceklist pada field `Unit Usaha yang Di-Allow untuk HR Checker (Lintas Unit Usaha)`
+ * di User Management (`checkerUnits`), tanpa mencampur `managedUnits`, `roleAllowedUnits`, ataupun unit asal yang tidak diceklist.
  */
 export function getEffectiveCheckerUnits(user: ManagedUser): string[] {
   if (!(user.role === "HR Unit" || Boolean(user.isHrUnitChecker))) return [];
   const explicitChecker = (user.checkerUnits ?? [])
     .map((u) => canonicalizeCompanyUnitName(u))
     .filter(Boolean);
-  const extraManaged = (user.managedUnits ?? [])
-    .map((u) => canonicalizeCompanyUnitName(u))
-    .filter(Boolean);
-  const roleUnits = getRoleAllowedCompanyUnits(user.role)
-    .map((u) => canonicalizeCompanyUnitName(u))
-    .filter(Boolean);
   if (explicitChecker.length > 0) {
-    return Array.from(new Set([...explicitChecker, ...extraManaged, ...roleUnits]));
+    return Array.from(new Set(explicitChecker));
   }
+  // Fallback ke unit sendiri hanya bagi akun HR Unit lama (legacy/import) yang belum pernah dikonfigurasi checkerUnits-nya
   const own = canonicalizeCompanyUnitName(user.company);
-  return Array.from(new Set([own, ...extraManaged, ...roleUnits].filter(Boolean)));
+  return own ? [own] : [];
 }
 
 /** Mengecek apakah `viewer` berwenang sebagai HR Checker untuk `targetCompany` (termasuk Lintas Unit Usaha). */
@@ -1522,9 +1518,13 @@ export function getScopedFilterOptionsForUser(
   const mergedSubs = Array.from(mergedMap.values());
   const hasExclusiveDivScope =
     user.role === "Division" && Array.isArray(user.divisionRoleScopes) && user.divisionRoleScopes.length > 0;
+  const isCheckerScopedView =
+    includeChecker && (user.role === "HR Unit" || Boolean(user.isHrUnitChecker));
   const pool =
     level === "admin" || level === "bod"
       ? allUsers
+      : isCheckerScopedView
+      ? mergedSubs
       : hasExclusiveDivScope && mergedSubs.length > 0
       ? mergedSubs
       : [user, ...mergedSubs];
@@ -1534,6 +1534,12 @@ export function getScopedFilterOptionsForUser(
   const extraManagedUnits = (user.managedUnits ?? [])
     .map((u) => canonicalizeCompanyUnitName(u))
     .filter(Boolean);
+  const resolvedUnits = isCheckerScopedView
+    ? uniq([
+        ...checkerUnits,
+        ...subs.map((u) => canonicalizeCompanyUnitName(u.company)),
+      ])
+    : uniq([...pool.map((u) => canonicalizeCompanyUnitName(u.company)), ...extraManagedUnits]);
 
   const checkerLabel =
     checkerUnits.length > 1
@@ -1560,7 +1566,7 @@ export function getScopedFilterOptionsForUser(
   return {
     authorityLevel: level,
     authorityLabel: LABEL_BY_LEVEL[level],
-    units: uniq([...pool.map((u) => canonicalizeCompanyUnitName(u.company)), ...extraManagedUnits]),
+    units: resolvedUnits,
     divisions: hasExclusiveDivScope
       ? uniq([...(user.divisionRoleScopes ?? []), ...mergedSubs.map((u) => u.division)])
       : uniq(pool.map((u) => u.division)),
@@ -2550,6 +2556,20 @@ export function getEffectiveLockedUnitsForUser(user: ManagedUser, allUsers = loa
     return Array.from(
       new Set(
         [user.company, ...extraManaged, ...checkerUnits]
+          .map((u) => canonicalizeCompanyUnitName(u))
+          .filter(Boolean),
+      ),
+    );
+  }
+
+  // Untuk HR Checker: kunci ketat hanya pada unit yang diceklist di `checkerUnits` (+ unit bawahan langsung AP1/AP2 bila ia juga seorang atasan)
+  if (user.role === "HR Unit" || Boolean(user.isHrUnitChecker)) {
+    const strictSubUnits = getStrictSubordinateUsers(user, allUsers)
+      .map((u) => canonicalizeCompanyUnitName(u.company))
+      .filter(Boolean);
+    return Array.from(
+      new Set(
+        [...checkerUnits, ...strictSubUnits, ...extraManaged]
           .map((u) => canonicalizeCompanyUnitName(u))
           .filter(Boolean),
       ),

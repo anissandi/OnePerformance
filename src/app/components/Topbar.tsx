@@ -7,10 +7,10 @@ import {
   canCancelTransaction,
   canSwitchAccount,
   logoutCurrentUser,
-  resolvePortalPathForRole,
   switchActiveUserByEmployeeId,
   useAuthStore,
 } from "../store/authStore";
+import { resolveDefaultLandingPathForUser } from "../utils/defaultLandingRoute";
 import {
   NOTIFICATION_CATEGORY_META,
   resolveNotificationRouteForUser,
@@ -700,7 +700,7 @@ export function Topbar({
                     const switched = switchActiveUserByEmployeeId(u.employeeId, u.company, u.regNo);
                     setDropOpen(false);
                     if (switched) {
-                      navigate(resolvePortalPathForRole(switched.role, switched.position));
+                      navigate(resolveDefaultLandingPathForUser(switched));
                     }
                   }}
                 />

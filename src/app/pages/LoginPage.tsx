@@ -49,6 +49,7 @@ import {
   getMasterCompanyLocations,
   refreshMasterCompanyCatalogFromBackend,
 } from "./hr/settings/masterCompanyStore";
+import { resolveDefaultLandingPathForUser } from "../utils/defaultLandingRoute";
 
 function buildLoginLocations(): Array<{ code: string; company: string; name: string; logo: string }> {
   const list = getMasterCompanyLocations();
@@ -167,15 +168,16 @@ export function LoginPage() {
     };
   }, []);
 
-  function resolvePostLoginDestination(defaultPortalPath: string): string {
+  function resolvePostLoginDestination(defaultPortalPath: string, defaultLandingPath: string): string {
     const from = (location.state as { from?: string } | null)?.from;
     if (
       typeof from === "string" &&
-      (from === defaultPortalPath || from.startsWith(`${defaultPortalPath}/`))
+      from.startsWith(`${defaultPortalPath}/`) &&
+      from !== `${defaultPortalPath}/`
     ) {
       return from;
     }
-    return defaultPortalPath;
+    return defaultLandingPath;
   }
 
   const allManaged = loadManagedUsers();
@@ -284,7 +286,8 @@ export function LoginPage() {
         setError(res.error);
         return;
       }
-      navigate(resolvePostLoginDestination(res.redirectPath), { replace: true });
+      const defaultLanding = resolveDefaultLandingPathForUser(res.user);
+      navigate(resolvePostLoginDestination(res.redirectPath, defaultLanding), { replace: true });
     } finally {
       setLoggingIn(false);
     }

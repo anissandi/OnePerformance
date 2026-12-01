@@ -1,10 +1,11 @@
 // @refresh reset
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { motion } from "motion/react";
 import {
   Users,
   CheckCircle,
+  Check,
   Clock,
   TrendingUp,
   ChevronDown,
@@ -49,7 +50,7 @@ import { getMasterCompanyLocations } from "./settings/masterCompanyStore";
 import type { Employee, CalibrationTarget } from "../../data/mockEmployees";
 import {
   getLiveTransactionalEmployees, GRADE_ORDER,
-  readCalibrationTargets, getModuleScoreGrade,
+  readCalibrationTargets, getModuleScoreGrade, gradeFromScore,
 } from "../../data/mockEmployees";
 import {
   canCheckerHandleCompanyUnit,
@@ -58,6 +59,7 @@ import {
   doesUserMatchApproverRef,
   getEffectiveCheckerUnits,
   getAuthorizedSubordinates,
+  getStrictSubordinateUsers,
   isAdminOrHrIcfRole,
   isExcludedFromAppraisalCalibration,
   isSameCompanyUnit,
@@ -102,6 +104,32 @@ function matchesMonthFilter(dateStr: string | undefined, monthFilter: string): b
   if (norm === "—") return false;
   const parts = norm.split("/");
   return parts.length === 3 && parts[1] === targetMm;
+}
+
+function matchesMultiMonthFilter(dateStr: string | undefined, selectedMonths: string[]): boolean {
+  if (!selectedMonths || selectedMonths.length === 0) return true;
+  return selectedMonths.some((m) => matchesMonthFilter(dateStr, m));
+}
+
+function matchesMultiYearFilter(recYear: string | undefined, selectedYears: string[]): boolean {
+  if (!selectedYears || selectedYears.length === 0) return true;
+  return selectedYears.includes(String(recYear ?? ""));
+}
+
+function badgeToneForShortApprovalStatus(st: string): string {
+  if (st === "Validated" || st === "Approved") {
+    return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  }
+  if (st === "Revision") {
+    return "bg-rose-50 text-rose-700 border-rose-200";
+  }
+  if (st === "Checked") {
+    return "bg-sky-50 text-sky-800 border-sky-200";
+  }
+  if (st === "Pending" || st === "Draft") {
+    return "bg-amber-50 text-amber-800 border-amber-200";
+  }
+  return "bg-slate-100 text-slate-500 border-slate-200";
 }
 
 import { safeGetLocalRaw } from "../../services/supabaseClient";
@@ -151,15 +179,15 @@ function describeModuleApprovalStage(
   const isFive = isFiveLayerAnalyticsModule(modLabel);
   if (!rec) {
     if (modLabel === "KPI (Tracking)" && opts?.hasTrackingData) {
-      return "Draft Tracking (Belum Submit Approval)";
+      return "Draft";
     }
     if (modLabel === "Project OJS" && opts?.hasProjectRows) {
-      return "Waiting AP1";
+      return "Pending";
     }
     if (modLabel === "Inter-Department Feedback" && opts?.hasFeedbackRecord) {
-      return "Waiting Pengisian / Tindak Lanjut";
+      return "Pending";
     }
-    return "Belum Disubmit";
+    return "—";
   }
 
   const chk = rec.decisions.checker?.status ?? "";
@@ -173,22 +201,19 @@ function describeModuleApprovalStage(
     const bypassCheck = shouldBypassCheckerForSubmission(owner.employeeId);
     const valDone = val === "Validated" || a2 === "Validated";
     const chkDone = Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"));
-    if (val === "Revision") return "Revision — Validate (HR ICF)";
-    if (a2 === "Revision") return "Revision — Approval 2";
-    if (a1 === "Revision") return "Revision — Approval 1";
-    if (chk === "Revision") return "Revision — Checking (HR Unit)";
-    if (valDone) return "Validated (Full Approved)";
-    if (!chkDone) return "Waiting Checking (HR Unit)";
-    if (!a1Done) return "Waiting Approval 1";
-    if (!a2Done) return "Waiting Approval 2";
-    return "Waiting Validate (HR ICF)";
+    if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
+      return "Revision";
+    }
+    if (valDone) return "Validated";
+    if (a2Done || a1Done) return "Approved";
+    if (chkDone && !bypassCheck) return "Checked";
+    return "Pending";
   }
 
-  if (a2 === "Revision") return "Revision — AP2";
-  if (a1 === "Revision") return "Revision — AP1";
-  if (a2Done || (!owner.regNoAp2 && a1Done)) return "Approved (AP2 Selesai)";
-  if (!a1Done) return "Waiting AP1";
-  return "Waiting AP2";
+  if (a2 === "Revision" || a1 === "Revision") return "Revision";
+  if (a2Done || (!owner.regNoAp2 && a1Done)) return "Approved";
+  if (a1Done) return "Approved";
+  return "Pending";
 }
 
 function computeModuleStatsForUsers(
@@ -279,7 +304,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Completed",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Validated (Full Approved)",
+          approvalStatusLabel: "Validated",
           detailNote: `12/12 bulan · Validated (${evalKpi.ytdScore.toFixed(1)}%)`,
         });
       } else if (rec || evalKpi.hasAnyTrackingData) {
@@ -300,7 +325,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Not Started",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Belum Disubmit",
+          approvalStatusLabel: "—",
           detailNote: "Belum mulai mengisi KPI Tracking",
         });
       }
@@ -317,7 +342,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Not Started",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Belum Disubmit",
+          approvalStatusLabel: "—",
           detailNote: "Belum disubmit",
         });
       } else if (
@@ -329,7 +354,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Completed",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Validated (Full Approved)",
+          approvalStatusLabel: "Validated",
           detailNote: `Validated${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
         });
       } else {
@@ -359,7 +384,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Completed",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Approved / Selesai",
+          approvalStatusLabel: "Approved",
           detailNote: "Feedback & Tindak Lanjut Selesai",
         });
       } else if (fb || rec) {
@@ -378,7 +403,7 @@ function computeModuleStatsForUsers(
           user: u,
           status: "Not Started",
           moduleLabel: modLabel,
-          approvalStatusLabel: "Belum Disubmit",
+          approvalStatusLabel: "—",
           detailNote: "Belum dimulai",
         });
       }
@@ -393,8 +418,8 @@ function computeModuleStatsForUsers(
             user: u,
             status: "In Progress",
             moduleLabel: modLabel,
-            approvalStatusLabel: "Waiting AP1",
-            detailNote: `${prj.rows.length} project terdaftar · Waiting AP1`,
+            approvalStatusLabel: "Pending",
+            detailNote: `${prj.rows.length} project terdaftar`,
           });
           continue;
         }
@@ -404,7 +429,7 @@ function computeModuleStatsForUsers(
         user: u,
         status: "Not Started",
         moduleLabel: modLabel,
-        approvalStatusLabel: "Belum Disubmit",
+        approvalStatusLabel: "—",
         detailNote: "Belum dimulai",
       });
       continue;
@@ -422,7 +447,7 @@ function computeModuleStatsForUsers(
         user: u,
         status: "Completed",
         moduleLabel: modLabel,
-        approvalStatusLabel: "Approved (AP2 Selesai)",
+        approvalStatusLabel: a2 === "Validated" ? "Validated" : "Approved",
         detailNote: `Approved${rec.submittedDate ? ` · Submit ${normalizeDateDDMMYYYY(rec.submittedDate)}` : ""}`,
       });
     } else {
@@ -564,23 +589,23 @@ const MODULE_SOFT_CARD_THEME: Record<
 };
 
 function ModuleCompletionOverview({
-  companyUnit,
-  module,
-  onSelectModule,
+  companyUnitLabel,
+  selectedModules,
+  onToggleModule,
   scopedUsers,
   workflows,
   year,
   motionKey,
 }: {
-  companyUnit: string;
-  module: string;
-  onSelectModule: (nextMod: string) => void;
+  companyUnitLabel: string;
+  selectedModules: string[];
+  onToggleModule: (nextMod: string) => void;
   scopedUsers: ManagedUser[];
   workflows: WorkflowRecord[];
   year: string;
   motionKey: string;
 }) {
-  const isAllUnits = companyUnit === "All Units";
+  const isAllUnits = companyUnitLabel === "All Units";
   const [collapsed, setCollapsed] = useState(false);
   const [detailPopup, setDetailPopup] = useState<{
     mod: string;
@@ -598,7 +623,11 @@ function ModuleCompletionOverview({
     [scopedUsers, workflows, year],
   );
 
-  const isFiltered = module !== "All Modules";
+  const isFiltered = selectedModules.length > 0;
+  const filteredBadgeText =
+    selectedModules.length === 1
+      ? MODULE_SHORT[selectedModules[0]] ?? selectedModules[0]
+      : `${selectedModules.length} Modul`;
 
   return (
     <div className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm pa-infographic-surface">
@@ -615,13 +644,13 @@ function ModuleCompletionOverview({
           <h3 className="font-bold text-gray-900 text-base">Module Completion Overview</h3>
           <p className="text-xs text-gray-500">
             {isFiltered
-              ? `Showing: ${module} — other modules dimmed`
-              : `Completion progress per module${isAllUnits ? " across all units" : ` — ${companyUnit}`}`}
+              ? `Showing: ${filteredBadgeText} — other modules dimmed`
+              : `Completion progress per module${isAllUnits ? " across all units" : ` — ${companyUnitLabel}`}`}
           </p>
         </div>
         {isFiltered && (
           <span className="text-[10px] font-semibold bg-[#1A284F]/8 text-[#1A284F] px-2.5 py-1 rounded-full whitespace-nowrap">
-            Filtered: {MODULE_SHORT[module] ?? module}
+            Filtered: {filteredBadgeText}
           </span>
         )}
         <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors shrink-0">
@@ -632,7 +661,7 @@ function ModuleCompletionOverview({
       {!collapsed && (
         <div key={`mod-grid-${motionKey}`} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {rows.map(({ mod, total, completed, inProgress, pending, rate }, cardIdx) => {
-            const isActive = module === mod;
+            const isActive = selectedModules.includes(mod);
             const isDimmed = isFiltered && !isActive;
             const cPct = total > 0 ? (completed / total) * 100 : 0;
             const iPct = total > 0 ? (inProgress / total) * 100 : 0;
@@ -688,7 +717,7 @@ function ModuleCompletionOverview({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectModule(isActive ? "All Modules" : mod);
+                      onToggleModule(mod);
                     }}
                     title={isActive ? "Reset filter modul" : `Filter dashboard ke ${MODULE_SHORT[mod]}`}
                     className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors shrink-0 ${
@@ -931,10 +960,8 @@ function ModuleCompletionOverview({
                         <th className="px-3 py-2.5">Unit Usaha</th>
                         <th className="px-3 py-2.5">Divisi / Departemen</th>
                         <th className="px-3 py-2.5 text-center">Status</th>
-                        {(activeTab === "In Progress" || activeTab === "ALL") && (
-                          <th className="px-3 py-2.5">Modul In Progress &amp; Status Approval</th>
-                        )}
-                        <th className="px-4 py-2.5">Keterangan</th>
+                        <th className="px-3 py-2.5">Modul Sedang In Progress</th>
+                        <th className="px-3 py-2.5 text-center">Status Approval</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -961,29 +988,26 @@ function ModuleCompletionOverview({
                               {it.status}
                             </span>
                           </td>
-                          {(activeTab === "In Progress" || activeTab === "ALL") && (
-                            <td className="px-3 py-2.5">
-                              {it.status === "In Progress" ? (
-                                <div className="flex flex-col items-start gap-1">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-[#1A284F] border border-sky-200 text-[10.5px] font-bold">
-                                    {MODULE_SHORT[it.moduleLabel] ?? it.moduleLabel}
-                                  </span>
-                                  <span
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                                      it.approvalStatusLabel.startsWith("Revision")
-                                        ? "bg-rose-50 text-rose-700 border-rose-200"
-                                        : "bg-amber-50 text-amber-800 border-amber-200"
-                                    }`}
-                                  >
-                                    {it.approvalStatusLabel}
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-[11px] text-gray-400">{it.approvalStatusLabel}</span>
-                              )}
-                            </td>
-                          )}
-                          <td className="px-4 py-2.5 text-gray-600">{it.detailNote}</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            {it.status === "In Progress" ? (
+                              <span className="inline-flex h-6 items-center px-2 rounded-md bg-sky-50 text-[#1A284F] border border-sky-200 text-[10.5px] font-bold">
+                                {MODULE_SHORT[it.moduleLabel] ?? it.moduleLabel}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-gray-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                            {it.approvalStatusLabel && it.approvalStatusLabel !== "—" ? (
+                              <span
+                                className={`inline-flex h-6 items-center px-2.5 rounded-full text-[10.5px] font-bold border ${badgeToneForShortApprovalStatus(it.approvalStatusLabel)}`}
+                              >
+                                {it.approvalStatusLabel}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-gray-400">—</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1452,29 +1476,24 @@ const BOTTLENECK_MODULE_TAGS: Array<{
 function ApprovalTrackingBottleneckSection({
   scopedUsers,
   workflows,
-  module,
-  onSelectModule,
-  year,
-  month,
+  selectedModules,
+  onChangeSelectedModules,
+  selectedYears,
+  selectedMonths,
   motionKey,
   expanded,
   onToggleExpand,
 }: {
   scopedUsers: ManagedUser[];
   workflows: WorkflowRecord[];
-  module: string;
-  onSelectModule?: (mod: string) => void;
-  year: string;
-  month: string;
+  selectedModules: string[];
+  onChangeSelectedModules?: (mods: string[]) => void;
+  selectedYears: string[];
+  selectedMonths: string[];
   motionKey: string;
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
-  const [cardModule, setCardModule] = useState<string>(module);
-  useEffect(() => {
-    setCardModule(module);
-  }, [module]);
-
   const [bottleneckPopup, setBottleneckPopup] = useState<{
     stage: string;
     status: "waiting" | "revision";
@@ -1483,9 +1502,16 @@ function ApprovalTrackingBottleneckSection({
   const [bottleneckSearch, setBottleneckSearch] = useState("");
 
   const handleClickModuleTag = (targetMod: string) => {
-    const nextMod = cardModule === targetMod ? "All Modules" : targetMod;
-    setCardModule(nextMod);
-    if (onSelectModule) onSelectModule(nextMod);
+    if (!onChangeSelectedModules) return;
+    if (targetMod === "All Modules") {
+      onChangeSelectedModules([]);
+      return;
+    }
+    if (selectedModules.length === 1 && selectedModules[0] === targetMod) {
+      onChangeSelectedModules([]);
+    } else {
+      onChangeSelectedModules([targetMod]);
+    }
   };
 
   const chainStats = useMemo(() => {
@@ -1565,14 +1591,15 @@ function ApprovalTrackingBottleneckSection({
       return w.module === modKey;
     };
 
-    const buildChainForModule = (modKey: string) => {
-      const isThreeLayer = modKey !== "All Modules" && !isFiveLayerAnalyticsModule(modKey);
+    const buildChainForModules = (modKeys: string[]) => {
+      const isAll = modKeys.length === 0;
+      const isThreeLayer = !isAll && modKeys.every((mk) => !isFiveLayerAnalyticsModule(mk));
       const relevant = workflows.filter(
         (w) =>
-          w.year === year &&
+          matchesMultiYearFilter(w.year, selectedYears) &&
           (scopedIds.has(w.employeeId) || scopedRawIds.has(w.employeeId.toLowerCase())) &&
-          matchesModuleKey(w, modKey) &&
-          matchesMonthFilter(w.submittedDate, month),
+          (isAll || modKeys.some((mk) => matchesModuleKey(w, mk))) &&
+          matchesMultiMonthFilter(w.submittedDate, selectedMonths),
       );
 
       const stages = isThreeLayer
@@ -1787,14 +1814,14 @@ function ApprovalTrackingBottleneckSection({
       return { totalSubmissions: relevant.length, stages, maxTotal, isThreeLayer };
     };
 
-    const activeChain = buildChainForModule(cardModule);
+    const activeChain = buildChainForModules(selectedModules);
     const breakdownByModule = BOTTLENECK_MODULE_TAGS.map((tag) => ({
       tag,
-      ...buildChainForModule(tag.key),
+      ...buildChainForModules([tag.key]),
     }));
 
     return { ...activeChain, breakdownByModule };
-  }, [scopedUsers, workflows, cardModule, year, month]);
+  }, [scopedUsers, workflows, selectedModules, selectedYears, selectedMonths]);
 
   const funnelClipPaths5 = [
     "polygon(0% 0%, 100% 0%, 91% 100%, 9% 100%)",
@@ -1830,9 +1857,9 @@ function ApprovalTrackingBottleneckSection({
               Approval Tracking &amp; Bottleneck
             </h3>
             <p className="text-[11px] text-gray-500 mt-0.5">
-              {cardModule === "All Modules"
+              {selectedModules.length === 0
                 ? "Live progress across the full approval chain"
-                : `${MODULE_SHORT[cardModule] ?? cardModule} · ${chainStats.isThreeLayer ? "3 Layer (Submitted · AP1 · AP2)" : "5 Layer (Submitted · Checking · AP1 · AP2 · Validate)"}`}
+                : `${selectedModules.map((m) => MODULE_SHORT[m] ?? m).join(", ")} · ${chainStats.isThreeLayer ? "3 Layer (Submitted · AP1 · AP2)" : "5 Layer (Submitted · Checking · AP1 · AP2 · Validate)"}`}
             </p>
           </div>
         </div>
@@ -1848,7 +1875,7 @@ function ApprovalTrackingBottleneckSection({
           type="button"
           onClick={() => handleClickModuleTag("All Modules")}
           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all cursor-pointer ${
-            cardModule === "All Modules"
+            selectedModules.length === 0
               ? "bg-[#1A284F] text-white border-[#1A284F] shadow-2xs"
               : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
           }`}
@@ -1856,7 +1883,7 @@ function ApprovalTrackingBottleneckSection({
           Semua Modul
         </button>
         {BOTTLENECK_MODULE_TAGS.map((tItem) => {
-          const isSel = cardModule === tItem.key;
+          const isSel = selectedModules.includes(tItem.key);
           return (
             <button
               key={tItem.key}
@@ -1878,7 +1905,7 @@ function ApprovalTrackingBottleneckSection({
         })}
       </div>
 
-      <div key={`ab-${motionKey}-${cardModule}`} className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 items-stretch pa-card-motion">
+      <div key={`ab-${motionKey}-${selectedModules.join(",")}`} className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 items-stretch pa-card-motion">
         {/* Left: Tapering Approval Funnel (5-layer or 3-layer) */}
         <div className="flex flex-col">
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
@@ -1974,7 +2001,7 @@ function ApprovalTrackingBottleneckSection({
                   onClick={(barData: { stage?: string; waiting?: number }) => {
                     if (barData?.stage && (barData.waiting ?? 0) > 0) {
                       setBottleneckSearch("");
-                      setBottleneckPopup({ stage: barData.stage, status: "waiting", modFilter: cardModule });
+                      setBottleneckPopup({ stage: barData.stage, status: "waiting" });
                     }
                   }}
                 />
@@ -1990,16 +2017,16 @@ function ApprovalTrackingBottleneckSection({
                   onClick={(barData: { stage?: string; revision?: number }) => {
                     if (barData?.stage && (barData.revision ?? 0) > 0) {
                       setBottleneckSearch("");
-                      setBottleneckPopup({ stage: barData.stage, status: "revision", modFilter: cardModule });
+                      setBottleneckPopup({ stage: barData.stage, status: "revision" });
                     }
                   }}
                 />
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="flex items-center justify-center gap-3.5 pt-2 text-[10px] text-gray-600 font-medium flex-wrap">
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-teal-700 inline-block" />
+          <div className="flex items-center justify-center gap-2 pt-2 flex-nowrap whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 text-[9.5px] leading-none font-semibold text-gray-600 whitespace-nowrap p-0 m-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-700 shrink-0" />
               Completed
             </span>
             <button
@@ -2008,13 +2035,13 @@ function ApprovalTrackingBottleneckSection({
                 const firstWait = chainStats.stages.find((s) => s.waiting > 0);
                 if (firstWait) {
                   setBottleneckSearch("");
-                  setBottleneckPopup({ stage: "ALL", status: "waiting", modFilter: cardModule });
+                  setBottleneckPopup({ stage: "ALL", status: "waiting" });
                 }
               }}
-              className="flex items-center gap-1 hover:text-amber-700 cursor-pointer"
+              className="inline-flex items-center gap-1 text-[9.5px] leading-none font-semibold text-gray-600 hover:text-amber-700 cursor-pointer whitespace-nowrap p-0 m-0"
               title="Klik untuk melihat seluruh daftar Waiting"
             >
-              <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
               Waiting
             </button>
             <button
@@ -2023,13 +2050,13 @@ function ApprovalTrackingBottleneckSection({
                 const firstRev = chainStats.stages.find((s) => s.revision > 0);
                 if (firstRev) {
                   setBottleneckSearch("");
-                  setBottleneckPopup({ stage: "ALL", status: "revision", modFilter: cardModule });
+                  setBottleneckPopup({ stage: "ALL", status: "revision" });
                 }
               }}
-              className="flex items-center gap-1 hover:text-rose-700 cursor-pointer"
+              className="inline-flex items-center gap-1 text-[9.5px] leading-none font-semibold text-gray-600 hover:text-rose-700 cursor-pointer whitespace-nowrap p-0 m-0"
               title="Klik untuk melihat seluruh daftar Revision"
             >
-              <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" />
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
               Revision
             </button>
           </div>
@@ -2052,7 +2079,7 @@ function ApprovalTrackingBottleneckSection({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {chainStats.breakdownByModule
-              .filter((bm) => cardModule === "All Modules" || bm.tag.key === cardModule)
+              .filter((bm) => selectedModules.length === 0 || selectedModules.includes(bm.tag.key))
               .map((bm) => (
                 <div
                   key={bm.tag.key}
@@ -2083,11 +2110,11 @@ function ApprovalTrackingBottleneckSection({
                         key={`${bm.tag.key}-${st.stage}`}
                         className="rounded-lg bg-white border border-gray-200/80 px-2.5 py-2 flex flex-col gap-1"
                       >
-                        <span className="text-[10px] font-bold text-[#1A284F] truncate" title={st.stage}>
+                        <span className="text-[10px] leading-4 font-bold text-[#1A284F] truncate" title={st.stage}>
                           {st.stage}
                         </span>
-                        <div className="flex flex-col gap-0.5 text-[10px]">
-                          <div className="flex items-center justify-between text-teal-700 font-semibold">
+                        <div className="flex flex-col gap-0.5">
+                          <div className="w-full flex items-center justify-between gap-1 text-[10px] leading-4 font-semibold text-teal-700 whitespace-nowrap p-0 m-0">
                             <span>Done</span>
                             <span className="tabular-nums font-bold">{st.completed}</span>
                           </div>
@@ -2104,9 +2131,9 @@ function ApprovalTrackingBottleneckSection({
                                 });
                               }
                             }}
-                            className={`flex items-center justify-between text-left font-semibold rounded px-0.5 -mx-0.5 ${
+                            className={`w-full flex items-center justify-between gap-1 text-[10px] leading-4 font-semibold whitespace-nowrap p-0 m-0 ${
                               st.waiting > 0
-                                ? "text-amber-700 hover:bg-amber-50 cursor-pointer underline decoration-dotted"
+                                ? "text-amber-700 hover:underline cursor-pointer"
                                 : "text-gray-400 cursor-default"
                             }`}
                           >
@@ -2126,9 +2153,9 @@ function ApprovalTrackingBottleneckSection({
                                 });
                               }
                             }}
-                            className={`flex items-center justify-between text-left font-semibold rounded px-0.5 -mx-0.5 ${
+                            className={`w-full flex items-center justify-between gap-1 text-[10px] leading-4 font-semibold whitespace-nowrap p-0 m-0 ${
                               st.revision > 0
-                                ? "text-rose-700 hover:bg-rose-50 cursor-pointer underline decoration-dotted"
+                                ? "text-rose-700 hover:underline cursor-pointer"
                                 : "text-gray-400 cursor-default"
                             }`}
                           >
@@ -2313,33 +2340,47 @@ function ApprovalTrackingBottleneckSection({
 function ScoreGradeDistributionDashboard({
   employees,
   calibrationTargets,
-  module,
+  selectedModules,
 }: {
   employees: Employee[];
   calibrationTargets: CalibrationTarget[];
-  module: string;
+  selectedModules: string[];
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [chartReady, setChartReady] = useState(false);
   const [selectedGradePopup, setSelectedGradePopup] = useState<string | null>(null);
   const [gradePopupSearch, setGradePopupSearch] = useState("");
+  const modKeySig = selectedModules.join(",");
   useEffect(() => {
     if (collapsed) return;
     setChartReady(false);
     const t = window.setTimeout(() => setChartReady(true), 120);
     return () => window.clearTimeout(t);
-  }, [module, collapsed]);
-  // Re-derive grade based on selected module's score field
+  }, [modKeySig, collapsed]);
+  // Re-derive grade based on selected module(s) score field
   const derivedEmployees = useMemo(() => {
-    if (module === "All Modules") return employees;
+    if (selectedModules.length === 0) return employees;
+    if (selectedModules.length === 1) {
+      const mod = selectedModules[0];
+      return employees
+        .map((emp) => {
+          const sg = getModuleScoreGrade(emp, mod);
+          if (!sg) return null;
+          return { ...emp, totalScore: sg.score, grade: sg.grade };
+        })
+        .filter(Boolean) as Employee[];
+    }
     return employees
-      .map(emp => {
-        const sg = getModuleScoreGrade(emp, module);
-        if (!sg) return null;
-        return { ...emp, totalScore: sg.score, grade: sg.grade };
+      .map((emp) => {
+        const validScores = selectedModules
+          .map((m) => getModuleScoreGrade(emp, m)?.score ?? 0)
+          .filter((sc) => sc > 0);
+        if (validScores.length === 0) return null;
+        const avg = parseFloat((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(1));
+        return { ...emp, totalScore: avg, grade: gradeFromScore(avg, emp.companyUnit).grade };
       })
       .filter(Boolean) as Employee[];
-  }, [employees, module]);
+  }, [employees, modKeySig, selectedModules]);
 
   const evaluatedEmployees = derivedEmployees.filter((e) => e.grade && e.grade !== "N/A" && e.grade !== "—");
   const total = evaluatedEmployees.length || 1;
@@ -2375,7 +2416,13 @@ function ScoreGradeDistributionDashboard({
     actualPct: evaluatedEmployees.length > 0 ? Math.round((evaluatedEmployees.filter(e => e.grade === cg.grade).length / total) * 100) : 0,
   }));
 
-  const moduleLabel = module !== "All Modules" ? ` — ${module}` : "";
+  const moduleDisplayLabel =
+    selectedModules.length === 0
+      ? ""
+      : selectedModules.length === 1
+      ? selectedModules[0]
+      : `${selectedModules.length} Modul`;
+  const moduleLabel = moduleDisplayLabel ? ` — ${moduleDisplayLabel}` : "";
 
   return (
     <div className="bg-white border border-gray-100 rounded-2xl shadow-sm p-6 pa-infographic-surface">
@@ -2393,9 +2440,9 @@ function ScoreGradeDistributionDashboard({
             Actual employee distribution vs Setting{moduleLabel}
           </p>
         </div>
-        {module !== "All Modules" && (
+        {selectedModules.length > 0 && (
           <span className="text-[10px] font-semibold bg-[#1A284F]/8 text-[#1A284F] px-2.5 py-1 rounded-full whitespace-nowrap">
-            {module}
+            {moduleDisplayLabel}
           </span>
         )}
         <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-gray-100 transition-colors shrink-0">
@@ -2417,7 +2464,7 @@ function ScoreGradeDistributionDashboard({
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart
-                key={`bell-${module}`}
+                key={`bell-${modKeySig}`}
                 data={animatedBellData}
                 margin={{ top: 8, right: 12, left: -20, bottom: 0 }}
                 barSize={16}
@@ -2538,7 +2585,7 @@ function ScoreGradeDistributionDashboard({
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                key={`bars-${module}`}
+                key={`bars-${modKeySig}`}
                 data={animatedBellData}
                 margin={{ top: 8, right: 12, left: -20, bottom: 0 }}
                 barSize={18}
@@ -2669,7 +2716,7 @@ function ScoreGradeDistributionDashboard({
                   </span>
                   <div>
                     <h3 className="text-base font-bold">
-                      Detail Karyawan Grade Aktual {selectedGradePopup}{module !== "All Modules" ? ` — ${module}` : ""}
+                      Detail Karyawan Grade Aktual {selectedGradePopup}{moduleDisplayLabel ? ` — ${moduleDisplayLabel}` : ""}
                     </h3>
                     <p className="text-xs text-blue-100 mt-0.5">
                       Menampilkan <strong>{matchingEmployees.length}</strong> karyawan dalam cakupan akses Anda (Target Setting: {cgMeta?.target ?? 0}%)
@@ -2794,21 +2841,226 @@ const filterOptions = {
   month: ["All Months", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
 };
 
-function FilterSelect({ label, options, value, onChange, highlight }: { label: string; options: string[]; value: string; onChange: (v: string) => void; highlight?: boolean }) {
+// Palet warna soft berbeda untuk setiap baris item dropdown (tanpa ungu & tanpa pink)
+const DROPDOWN_SOFT_ITEM_PALETTE: Array<{
+  rowIdle: string;
+  rowSelected: string;
+  hcBadge: string;
+  dot: string;
+}> = [
+  {
+    rowIdle: "bg-sky-50/85 hover:bg-sky-100/85 border-sky-200/75 text-sky-950",
+    rowSelected: "bg-sky-100/95 border-sky-400 text-sky-950 shadow-2xs",
+    hcBadge: "bg-sky-200/70 text-sky-900 border-sky-300/80",
+    dot: "bg-sky-500",
+  },
+  {
+    rowIdle: "bg-emerald-50/85 hover:bg-emerald-100/85 border-emerald-200/75 text-emerald-950",
+    rowSelected: "bg-emerald-100/95 border-emerald-400 text-emerald-950 shadow-2xs",
+    hcBadge: "bg-emerald-200/70 text-emerald-900 border-emerald-300/80",
+    dot: "bg-emerald-500",
+  },
+  {
+    rowIdle: "bg-amber-50/85 hover:bg-amber-100/85 border-amber-200/75 text-amber-950",
+    rowSelected: "bg-amber-100/95 border-amber-400 text-amber-950 shadow-2xs",
+    hcBadge: "bg-amber-200/70 text-amber-900 border-amber-300/80",
+    dot: "bg-amber-500",
+  },
+  {
+    rowIdle: "bg-teal-50/85 hover:bg-teal-100/85 border-teal-200/75 text-teal-950",
+    rowSelected: "bg-teal-100/95 border-teal-400 text-teal-950 shadow-2xs",
+    hcBadge: "bg-teal-200/70 text-teal-900 border-teal-300/80",
+    dot: "bg-teal-500",
+  },
+  {
+    rowIdle: "bg-blue-50/85 hover:bg-blue-100/85 border-blue-200/75 text-blue-950",
+    rowSelected: "bg-blue-100/95 border-blue-400 text-blue-950 shadow-2xs",
+    hcBadge: "bg-blue-200/70 text-blue-900 border-blue-300/80",
+    dot: "bg-blue-600",
+  },
+  {
+    rowIdle: "bg-orange-50/85 hover:bg-orange-100/85 border-orange-200/75 text-orange-950",
+    rowSelected: "bg-orange-100/95 border-orange-400 text-orange-950 shadow-2xs",
+    hcBadge: "bg-orange-200/70 text-orange-900 border-orange-300/80",
+    dot: "bg-orange-500",
+  },
+  {
+    rowIdle: "bg-cyan-50/85 hover:bg-cyan-100/85 border-cyan-200/75 text-cyan-950",
+    rowSelected: "bg-cyan-100/95 border-cyan-400 text-cyan-950 shadow-2xs",
+    hcBadge: "bg-cyan-200/70 text-cyan-900 border-cyan-300/80",
+    dot: "bg-cyan-600",
+  },
+  {
+    rowIdle: "bg-lime-50/85 hover:bg-lime-100/85 border-lime-200/75 text-emerald-950",
+    rowSelected: "bg-lime-100/95 border-lime-400 text-emerald-950 shadow-2xs",
+    hcBadge: "bg-lime-200/70 text-emerald-900 border-lime-300/80",
+    dot: "bg-lime-600",
+  },
+];
+
+function MultiCheckFilterDropdown({
+  label,
+  allLabel,
+  items,
+  selected,
+  onChange,
+  headcounts,
+  totalHeadcount,
+  showHeadcount = true,
+  highlight,
+}: {
+  label: string;
+  allLabel: string;
+  items: string[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+  headcounts?: Record<string, number>;
+  totalHeadcount?: number;
+  showHeadcount?: boolean;
+  highlight?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (ev: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [open]);
+
+  const isAllSelected = selected.length === 0 || (items.length > 0 && selected.length >= items.length);
+  const activeFilter = !isAllSelected;
+
+  const toggleItem = (opt: string) => {
+    if (selected.includes(opt)) {
+      const next = selected.filter((x) => x !== opt);
+      onChange(next);
+    } else {
+      const next = [...selected, opt];
+      if (items.length > 0 && next.length >= items.length) {
+        onChange([]);
+      } else {
+        onChange(next);
+      }
+    }
+  };
+
+  const triggerText = isAllSelected
+    ? items.length === 1
+      ? items[0]
+      : allLabel
+    : selected.length === 1
+    ? selected[0]
+    : `${selected.length} dipilih`;
+
+  const triggerHc = showHeadcount
+    ? isAllSelected
+      ? totalHeadcount ?? 0
+      : selected.reduce((sum, k) => sum + (headcounts?.[k] ?? 0), 0)
+    : null;
+
   return (
-    <div className="flex flex-col gap-0.5 min-w-0">
+    <div ref={wrapRef} className="flex flex-col gap-0.5 min-w-0 relative">
       <label className={`text-[10px] font-semibold uppercase tracking-wider truncate ${highlight ? "text-[#1A284F]" : "text-gray-400"}`}>{label}</label>
-      <div className="relative">
-        <select value={value} onChange={e => onChange(e.target.value)}
-          className={`w-full h-8 appearance-none bg-white border rounded-lg px-2.5 pr-7 text-xs font-medium focus:outline-none focus:ring-2 cursor-pointer transition-colors ${
-            highlight && value !== options[0]
-              ? "border-[#1A284F]/40 text-[#1A284F] ring-[#1A284F]/20 bg-[#1A284F]/5"
-              : "border-gray-200 text-gray-800 focus:ring-[#1A284F]/20 focus:border-[#1A284F]/40 hover:border-gray-300"
-          }`}>
-          {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-        </select>
-        <ChevronDown className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3 h-3 ${highlight && value !== options[0] ? "text-[#1A284F]" : "text-gray-400"}`} />
-      </div>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={`w-full h-8 flex items-center justify-between gap-1.5 bg-white border rounded-lg px-2.5 text-xs font-medium focus:outline-none focus:ring-2 cursor-pointer transition-colors ${
+          activeFilter
+            ? "border-[#1A284F]/45 text-[#1A284F] ring-1 ring-[#1A284F]/15 bg-[#1A284F]/5"
+            : "border-gray-200 text-gray-800 hover:border-gray-300"
+        }`}
+      >
+        <span className="truncate text-left flex-1">{triggerText}</span>
+        {showHeadcount && triggerHc !== null && (
+          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-slate-100 text-[#1A284F] text-[9.5px] font-bold tabular-nums">
+            {triggerHc} HC
+          </span>
+        )}
+        <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${open ? "rotate-180" : ""} ${activeFilter ? "text-[#1A284F]" : "text-gray-400"}`} />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-full mt-1.5 z-40 w-64 sm:w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-2 max-h-72 overflow-y-auto space-y-1">
+          {items.length > 1 && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                isAllSelected
+                  ? "bg-[#1A284F] text-white border-[#1A284F]"
+                  : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                    isAllSelected ? "bg-white text-[#1A284F] border-white" : "bg-white border-slate-300"
+                  }`}
+                >
+                  {isAllSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                </span>
+                <span className="truncate">{allLabel}</span>
+              </span>
+              {showHeadcount && typeof totalHeadcount === "number" && (
+                <span
+                  className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                    isAllSelected ? "bg-white/20 text-white" : "bg-slate-200/80 text-slate-700"
+                  }`}
+                >
+                  {totalHeadcount} HC
+                </span>
+              )}
+            </button>
+          )}
+
+          {items.map((opt, idx) => {
+            const checked = isAllSelected ? items.length === 1 : selected.includes(opt);
+            const pal = DROPDOWN_SOFT_ITEM_PALETTE[idx % DROPDOWN_SOFT_ITEM_PALETTE.length];
+            const hcVal = headcounts?.[opt] ?? 0;
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => {
+                  if (items.length === 1) {
+                    setOpen(false);
+                    return;
+                  }
+                  toggleItem(opt);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer ${
+                  checked ? pal.rowSelected : pal.rowIdle
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0 text-left">
+                  <span
+                    className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                      checked
+                        ? "bg-[#1A284F] border-[#1A284F] text-white"
+                        : "bg-white/90 border-slate-300"
+                    }`}
+                  >
+                    {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${pal.dot}`} />
+                  <span className="truncate">{opt}</span>
+                </span>
+                {showHeadcount && (
+                  <span className={`shrink-0 px-1.5 py-0.5 rounded-full border text-[10px] font-bold tabular-nums ${pal.hcBadge}`}>
+                    {hcVal} HC
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -2860,6 +3112,14 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       : "appraisal";
 
   useEffect(() => {
+    if (!canViewAppraisalTab && !canViewExecutiveTab) {
+      const dashFallback =
+        portalPrefix === "/hr" || portalPrefix === "/bod"
+          ? `${portalPrefix}/dashboard`
+          : portalPrefix;
+      navigate(dashFallback, { replace: true });
+      return;
+    }
     if (wantsExecByUrl && !canViewExecutiveTab) {
       const fallbackPath =
         portalPrefix === "/hr" || portalPrefix === "/bod"
@@ -2867,7 +3127,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           : `${portalPrefix}/analytics`;
       navigate(fallbackPath, { replace: true });
     }
-  }, [wantsExecByUrl, canViewExecutiveTab, portalPrefix, navigate]);
+  }, [canViewAppraisalTab, canViewExecutiveTab, wantsExecByUrl, portalPrefix, navigate]);
 
   const switchAnalyticsTab = (target: "appraisal" | "executive") => {
     if (target === "executive") {
@@ -2884,7 +3144,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
   const checkerAllowedUnits = useMemo(
     () => (isCheckerRole ? getEffectiveCheckerUnits(scopeUser) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isCheckerRole, scopeUser.employeeId, scopeUser.company, (scopeUser.checkerUnits ?? []).join(","), (scopeUser.managedUnits ?? []).join(","), tick],
+    [isCheckerRole, scopeUser.employeeId, scopeUser.company, `${Array.isArray(scopeUser.checkerUnits)}:${(scopeUser.checkerUnits ?? []).join(",")}`, tick],
   );
   const isModuleScopedRole = scopeUser.role === "Supervisor";
   const globalLockedUnits = isGlobalViewer ? (lockedUnits ?? authLockedUnits) : undefined;
@@ -2894,6 +3154,22 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     const all = rawUsers.filter((u) => u.status === "Active" && !isExcludedFromAppraisalCalibration(u));
     if (isGlobalViewer) {
       return globalLockedUnits ? all.filter((u) => globalLockedUnits.includes(u.company)) : all;
+    }
+    if (isCheckerRole) {
+      // HR Checker: akses Analytics dikunci ketat HANYA kepada Unit Usaha yang diceklist pada checkerUnits (+ bawahan langsung AP1/AP2 bila ada, tanpa membocorkan unit asal yang tidak diceklist)
+      const strictSubs = getStrictSubordinateUsers(scopeUser, rawUsers);
+      const strictSubRefs = new Set(
+        strictSubs.map(
+          (u) => `${canonicalizeCompanyUnitName(u.company).toLowerCase()}::${String(u.regNo || u.employeeId || u.id).trim().toLowerCase()}`,
+        ),
+      );
+      return all.filter(
+        (u) =>
+          canCheckerHandleCompanyUnit(scopeUser, u.company) ||
+          strictSubRefs.has(
+            `${canonicalizeCompanyUnitName(u.company).toLowerCase()}::${String(u.regNo || u.employeeId || u.id).trim().toLowerCase()}`,
+          ),
+      );
     }
     const authorizedList = getAuthorizedSubordinates(scopeUser, rawUsers);
     const authorizedUnitRefs = new Set(
@@ -2905,14 +3181,6 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       authorizedUnitRefs.has(
         `${canonicalizeCompanyUnitName(u.company).toLowerCase()}::${String(u.regNo || u.employeeId || u.id).trim().toLowerCase()}`,
       );
-    if (isCheckerRole) {
-      // Checker: melihat seluruh karyawan di Company Unit yang di-allow pada konfigurasi Checker (Lintas Unit Usaha) + bawahan approver bila ada
-      return all.filter(
-        (u) =>
-          canCheckerHandleCompanyUnit(scopeUser, u.company) ||
-          isAuthorizedUser(u),
-      );
-    }
     return all.filter(isAuthorizedUser);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -2958,13 +3226,18 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       }
       return ["All Units", ...globalLockedUnits];
     }
-    if (isCheckerRole && checkerAllowedUnits.length > 0) {
+    if (isCheckerRole) {
+      const subUnits = Array.from(
+        new Set(allManagedActiveUsers.map((u) => canonicalizeCompanyUnitName(u.company)).filter(Boolean)),
+      );
+      const allowedCheckerSet = Array.from(new Set([...checkerAllowedUnits, ...subUnits]));
       const orderedChecker = [
-        ...filterOptions.companyUnit.slice(1).filter((u) => checkerAllowedUnits.some((cu) => isSameCompanyUnit(u, cu))),
-        ...checkerAllowedUnits.filter((cu) => !filterOptions.companyUnit.some((u) => isSameCompanyUnit(u, cu))),
+        ...filterOptions.companyUnit.slice(1).filter((u) => allowedCheckerSet.some((cu) => isSameCompanyUnit(u, cu))),
+        ...allowedCheckerSet.filter((cu) => !filterOptions.companyUnit.some((u) => isSameCompanyUnit(u, cu))),
       ];
       if (orderedChecker.length === 1) return [orderedChecker[0]];
       if (orderedChecker.length > 1) return ["All Units", ...orderedChecker];
+      return [];
     }
     const unitSet = new Set(
       [
@@ -2993,17 +3266,28 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     (scopeUser.managedUnits ?? []).join(","),
   ]);
 
-  const defaultCompanyUnit = companyUnitOptions.length === 1 ? companyUnitOptions[0] : "All Units";
+  const unitSelectableItems = useMemo(
+    () => companyUnitOptions.filter((u) => u !== "All Units"),
+    [companyUnitOptions],
+  );
+  const moduleSelectableItems = useMemo(
+    () => moduleOptions.filter((m) => m !== "All Modules"),
+    [moduleOptions],
+  );
+  const monthSelectableItems = useMemo(
+    () => filterOptions.month.filter((m) => m !== "All Months"),
+    [],
+  );
 
   const [expandedCard, setExpandedCard] = useState<"timeline" | "multi" | "approval" | null>(null);
   const toggleCard = (id: "timeline" | "multi" | "approval") => setExpandedCard((cur) => (cur === id ? null : id));
   const cardSpan = (id: "timeline" | "multi" | "approval") => (expandedCard === id ? "xl:col-span-3 xl:order-first" : "");
-  const [companyUnit, setCompanyUnit] = useState(() => defaultCompanyUnit);
-  const [division, setDivision] = useState("All Divisions");
-  const [department, setDepartment] = useState("All Departments");
-  const [module, setModule] = useState("All Modules");
-  const [year, setYear] = useState("2026");
-  const [month, setMonth] = useState("All Months");
+  const [selectedUnits, setSelectedUnits] = useState<string[]>([]);
+  const [selectedDivisions, setSelectedDivisions] = useState<string[]>([]);
+  const [selectedDepartments, setSelectedDepartments] = useState<string[]>([]);
+  const [selectedModules, setSelectedModules] = useState<string[]>([]);
+  const [selectedYears, setSelectedYears] = useState<string[]>([]);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
   const [analyticsCardPopup, setAnalyticsCardPopup] = useState<"ALL" | ModuleUserStatus | null>(null);
   const [analyticsCardSearch, setAnalyticsCardSearch] = useState("");
 
@@ -3033,24 +3317,55 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     };
   }, []);
 
-  // Calibration targets (same source as /hr/summary)
-  const [calibrationTargets, setCalibrationTargets] = useState<CalibrationTarget[]>(
-    () => readCalibrationTargets("All Units")
-  );
-  useEffect(() => { setCalibrationTargets(readCalibrationTargets(companyUnit)); }, [companyUnit, tick]);
+  const primaryYear = selectedYears[0] ?? "2026";
+  const companyUnitDisplayLabel =
+    selectedUnits.length === 0
+      ? unitSelectableItems.length === 1
+        ? unitSelectableItems[0]
+        : "All Units"
+      : selectedUnits.length === 1
+      ? selectedUnits[0]
+      : `${selectedUnits.length} Units`;
+
+  // Calibration targets (mendukung 1 unit, semua unit, maupun multi-unit checklist)
+  const calibrationTargets = useMemo<CalibrationTarget[]>(() => {
+    void tick;
+    if (selectedUnits.length === 0) {
+      return unitSelectableItems.length === 1
+        ? readCalibrationTargets(unitSelectableItems[0])
+        : readCalibrationTargets("All Units");
+    }
+    if (selectedUnits.length === 1) {
+      return readCalibrationTargets(selectedUnits[0]);
+    }
+    const perUnit = selectedUnits.map((uName) => readCalibrationTargets(uName));
+    const base = perUnit[0] ?? readCalibrationTargets("All Units");
+    return base.map((g, gi) => {
+      const avgTarget = Math.round(
+        perUnit.reduce((s, arr) => s + (arr[gi]?.target ?? g.target), 0) / perUnit.length,
+      );
+      return { ...g, target: avgTarget };
+    });
+  }, [selectedUnits, unitSelectableItems, tick]);
 
   // Employees filtered by company unit (for the grade distribution charts)
   const liveEmployees = useMemo(() => getLiveTransactionalEmployees(), [tick]);
+
+  const matchesSelectedUnits = (uCompany: string) =>
+    selectedUnits.length === 0 || selectedUnits.some((su) => isSameCompanyUnit(uCompany, su));
+
+  const poolBySelectedUnits = useMemo(
+    () => allManagedActiveUsers.filter((u) => matchesSelectedUnits(u.company)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allManagedActiveUsers, selectedUnits.join(",")],
+  );
 
   const divisionOptions = useMemo(() => {
     const exclusiveDivSet =
       scopeUser.role === "Division" && (scopeUser.divisionRoleScopes ?? []).length > 0
         ? new Set((scopeUser.divisionRoleScopes ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean))
         : null;
-    const pool = companyUnit === "All Units"
-      ? allManagedActiveUsers
-      : allManagedActiveUsers.filter((u) => u.company === companyUnit);
-    const rawDivs = pool
+    const rawDivs = poolBySelectedUnits
       .filter((u) => {
         if (!exclusiveDivSet) return true;
         if (isSameCompanyUnit(u.company, scopeUser.company)) {
@@ -3062,51 +3377,45 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       .filter(Boolean);
     const divs = Array.from(
       new Set(
-        exclusiveDivSet && (companyUnit === "All Units" || isSameCompanyUnit(companyUnit, scopeUser.company))
+        exclusiveDivSet && (selectedUnits.length === 0 || selectedUnits.some((su) => isSameCompanyUnit(su, scopeUser.company)))
           ? [...(scopeUser.divisionRoleScopes ?? []).map((d) => d.trim()).filter(Boolean), ...rawDivs]
           : rawDivs,
       ),
     ).sort();
-    if (!isGlobalViewer && !isCheckerRole && !exclusiveDivSet && divs.length === 1) return [divs[0]];
-    return ["All Divisions", ...divs];
+    return divs;
   }, [
-    allManagedActiveUsers,
-    companyUnit,
-    isGlobalViewer,
-    isCheckerRole,
+    poolBySelectedUnits,
+    selectedUnits,
     scopeUser.role,
     scopeUser.company,
     (scopeUser.divisionRoleScopes ?? []).join(","),
   ]);
 
+  const poolBySelectedDivisions = useMemo(
+    () =>
+      poolBySelectedUnits.filter(
+        (u) => selectedDivisions.length === 0 || selectedDivisions.includes((u.division || "").trim()),
+      ),
+    [poolBySelectedUnits, selectedDivisions],
+  );
+
   const departmentOptions = useMemo(() => {
-    const pool = allManagedActiveUsers.filter(
-      (u) =>
-        (companyUnit === "All Units" || u.company === companyUnit) &&
-        (division === "All Divisions" || u.division === division),
-    );
-    const depts = Array.from(new Set(pool.map((u) => (u.department || "").trim()).filter(Boolean))).sort();
-    if (!isGlobalViewer && !isCheckerRole && depts.length === 1) return [depts[0]];
-    return ["All Departments", ...depts];
-  }, [allManagedActiveUsers, companyUnit, division, isGlobalViewer, isCheckerRole]);
+    return Array.from(
+      new Set(poolBySelectedDivisions.map((u) => (u.department || "").trim()).filter(Boolean)),
+    ).sort();
+  }, [poolBySelectedDivisions]);
 
   useEffect(() => {
-    if (!companyUnitOptions.includes(companyUnit)) {
-      setCompanyUnit(defaultCompanyUnit);
-    }
-  }, [companyUnitOptions, companyUnit, defaultCompanyUnit]);
+    setSelectedUnits((prev) => prev.filter((u) => unitSelectableItems.includes(u)));
+  }, [unitSelectableItems]);
 
   useEffect(() => {
-    if (!divisionOptions.includes(division)) {
-      setDivision(divisionOptions[0] ?? "All Divisions");
-    }
-  }, [divisionOptions, division]);
+    setSelectedDivisions((prev) => prev.filter((d) => divisionOptions.includes(d)));
+  }, [divisionOptions]);
 
   useEffect(() => {
-    if (!departmentOptions.includes(department)) {
-      setDepartment(departmentOptions[0] ?? "All Departments");
-    }
-  }, [departmentOptions, department]);
+    setSelectedDepartments((prev) => prev.filter((d) => departmentOptions.includes(d)));
+  }, [departmentOptions]);
 
   const filteredEmployees = useMemo(
     () => {
@@ -3124,66 +3433,181 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           });
       return unitEmployees.filter(
         (e) =>
-          (companyUnit === "All Units" || isSameCompanyUnit(e.companyUnit, companyUnit)) &&
-          (isCheckerRole || division === "All Divisions" || e.division === division) &&
-          (isCheckerRole || department === "All Departments" || e.department === department),
+          (selectedUnits.length === 0 || selectedUnits.some((su) => isSameCompanyUnit(e.companyUnit, su))) &&
+          (isCheckerRole || selectedDivisions.length === 0 || selectedDivisions.includes(e.division)) &&
+          (isCheckerRole || selectedDepartments.length === 0 || selectedDepartments.includes(e.department)),
       );
     },
-    [companyUnit, division, department, isCheckerRole, isGlobalViewer, globalLockedUnits, allManagedActiveUsers, liveEmployees],
+    [selectedUnits, selectedDivisions, selectedDepartments, isCheckerRole, isGlobalViewer, globalLockedUnits, allManagedActiveUsers, liveEmployees],
   );
 
   const scopedUsers = useMemo(() => {
     return allManagedActiveUsers.filter(
       (u) =>
-        (companyUnit === "All Units" || isSameCompanyUnit(u.company, companyUnit)) &&
-        (isCheckerRole || division === "All Divisions" || u.division === division) &&
-        (isCheckerRole || department === "All Departments" || u.department === department),
+        (selectedUnits.length === 0 || selectedUnits.some((su) => isSameCompanyUnit(u.company, su))) &&
+        (isCheckerRole || selectedDivisions.length === 0 || selectedDivisions.includes((u.division || "").trim())) &&
+        (isCheckerRole || selectedDepartments.length === 0 || selectedDepartments.includes((u.department || "").trim())),
     );
-  }, [allManagedActiveUsers, companyUnit, division, department, isCheckerRole]);
+  }, [allManagedActiveUsers, selectedUnits, selectedDivisions, selectedDepartments, isCheckerRole]);
 
   const workflows = useMemo(
-    () => loadWorkflowRecords().filter((w) => matchesMonthFilter(w.submittedDate, month)),
-    [month, tick],
+    () =>
+      loadWorkflowRecords().filter(
+        (w) =>
+          matchesMultiMonthFilter(w.submittedDate, selectedMonths) &&
+          matchesMultiYearFilter(w.year, selectedYears),
+      ),
+    [selectedMonths, selectedYears, tick],
   );
+
+  // Headcount per opsi untuk Company Unit, Division, Department, dan Module
+  const unitHeadcounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const opt of unitSelectableItems) {
+      map[opt] = allManagedActiveUsers.filter((u) => isSameCompanyUnit(u.company, opt)).length;
+    }
+    return map;
+  }, [unitSelectableItems, allManagedActiveUsers]);
+
+  const divisionHeadcounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const opt of divisionOptions) {
+      map[opt] = poolBySelectedUnits.filter((u) => (u.division || "").trim() === opt).length;
+    }
+    return map;
+  }, [divisionOptions, poolBySelectedUnits]);
+
+  const departmentHeadcounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const opt of departmentOptions) {
+      map[opt] = poolBySelectedDivisions.filter((u) => (u.department || "").trim() === opt).length;
+    }
+    return map;
+  }, [departmentOptions, poolBySelectedDivisions]);
+
+  const moduleHeadcounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const modOpt of moduleSelectableItems) {
+      map[modOpt] = computeModuleStatsForUsers(scopedUsers, workflows, modOpt, primaryYear).total;
+    }
+    return map;
+  }, [moduleSelectableItems, scopedUsers, workflows, primaryYear]);
 
   // Live timeline rows built directly from /hr/modules (Module Activation)
   const { rows: liveTimelineRows, todayMonthSlot, todayLabel } = useMemo(
-    () => buildLiveTimelineRowsFromActivation(year),
-    [year, tick],
+    () => buildLiveTimelineRowsFromActivation(primaryYear),
+    [primaryYear, tick],
   );
 
-  const activeTimelineInfo = useMemo(() => {
-    if (module === "All Modules") return null;
-    const idx = liveTimelineRows.findIndex((r) => r.filterModuleLabel === module);
+  const activeTimelineRowIndices = useMemo(() => {
+    if (selectedModules.length === 0) return null;
+    const indices = new Set<number>();
+    liveTimelineRows.forEach((r, idx) => {
+      if (selectedModules.includes(r.filterModuleLabel)) indices.add(idx);
+    });
+    return indices.size > 0 ? indices : null;
+  }, [selectedModules, liveTimelineRows]);
+
+  const singleActiveTimelineInfo = useMemo(() => {
+    if (selectedModules.length !== 1) return null;
+    const idx = liveTimelineRows.findIndex((r) => r.filterModuleLabel === selectedModules[0]);
     if (idx < 0) return null;
-    return { rowIndex: idx, phase: liveTimelineRows[idx].status };
-  }, [module, liveTimelineRows]);
+    return { rowIndex: idx, phase: liveTimelineRows[idx].status, mod: selectedModules[0] };
+  }, [selectedModules, liveTimelineRows]);
 
   // Stats computed 100% from imported employees and live workflow transactions
   const stats = useMemo(() => {
     type UserInProgressModEntry = {
       modLabel: string;
       approvalStatus: string;
-      detailNote: string;
     };
     type AnalyticsUserRow = {
       user: ManagedUser;
       status: ModuleUserStatus;
       inProgressModules: UserInProgressModEntry[];
-      summaryNote: string;
+      overallApprovalStatus: string;
     };
 
-    if (module !== "All Modules") {
-      const { total, completed, inProgress, pending, items } = computeModuleStatsForUsers(scopedUsers, workflows, module, year);
+    if (selectedModules.length === 1) {
+      const modSingle = selectedModules[0];
+      const { total, completed, inProgress, pending, items } = computeModuleStatsForUsers(scopedUsers, workflows, modSingle, primaryYear);
       const rows: AnalyticsUserRow[] = items.map((it) => ({
         user: it.user,
         status: it.status,
         inProgressModules:
           it.status === "In Progress"
-            ? [{ modLabel: it.moduleLabel, approvalStatus: it.approvalStatusLabel, detailNote: it.detailNote }]
+            ? [{ modLabel: it.moduleLabel, approvalStatus: it.approvalStatusLabel }]
             : [],
-        summaryNote: it.detailNote,
+        overallApprovalStatus: it.approvalStatusLabel,
       }));
+      return {
+        total,
+        completed,
+        inProgress,
+        pending,
+        rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0",
+        rows,
+      };
+    }
+
+    const targetModuleList = selectedModules.length > 0 ? selectedModules : [...ALL_MODULES];
+    const perModMap = new Map<string, Map<string, ModuleUserCompletionItem>>();
+    for (const modKey of targetModuleList) {
+      const res = computeModuleStatsForUsers(scopedUsers, workflows, modKey, primaryYear);
+      const byUserId = new Map<string, ModuleUserCompletionItem>();
+      for (const it of res.items) {
+        byUserId.set(it.user.id, it);
+      }
+      perModMap.set(modKey, byUserId);
+    }
+
+    if (selectedModules.length > 1) {
+      const eligiblePool = scopedUsers.filter((u) =>
+        targetModuleList.some((mk) => perModMap.get(mk)?.has(u.id)),
+      );
+      const total = eligiblePool.length;
+      let completed = 0;
+      let inProgress = 0;
+      let pending = 0;
+      const rows: AnalyticsUserRow[] = [];
+
+      for (const u of eligiblePool) {
+        const userModItems = targetModuleList
+          .map((mk) => perModMap.get(mk)?.get(u.id))
+          .filter((x): x is ModuleUserCompletionItem => Boolean(x));
+        const allDone = userModItems.length > 0 && userModItems.every((x) => x.status === "Completed");
+        const anyStarted = userModItems.some((x) => x.status === "Completed" || x.status === "In Progress");
+        const inProgMods = userModItems
+          .filter((x) => x.status === "In Progress")
+          .map((x) => ({ modLabel: x.moduleLabel, approvalStatus: x.approvalStatusLabel }));
+
+        if (allDone) {
+          completed++;
+          const hasVal = userModItems.some((x) => x.approvalStatusLabel === "Validated");
+          rows.push({
+            user: u,
+            status: "Completed",
+            inProgressModules: [],
+            overallApprovalStatus: hasVal ? "Validated" : "Approved",
+          });
+        } else if (anyStarted) {
+          inProgress++;
+          rows.push({
+            user: u,
+            status: "In Progress",
+            inProgressModules: inProgMods,
+            overallApprovalStatus: inProgMods[0]?.approvalStatus ?? "Pending",
+          });
+        } else {
+          pending++;
+          rows.push({
+            user: u,
+            status: "Not Started",
+            inProgressModules: [],
+            overallApprovalStatus: "—",
+          });
+        }
+      }
       return {
         total,
         completed,
@@ -3200,16 +3624,6 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     let pending = 0;
     const rows: AnalyticsUserRow[] = [];
 
-    const perModMap = new Map<string, Map<string, ModuleUserCompletionItem>>();
-    for (const modKey of ALL_MODULES) {
-      const res = computeModuleStatsForUsers(scopedUsers, workflows, modKey, year);
-      const byUserId = new Map<string, ModuleUserCompletionItem>();
-      for (const it of res.items) {
-        byUserId.set(it.user.id, it);
-      }
-      perModMap.set(modKey, byUserId);
-    }
-
     let projectByEmpAll: Record<string, { rows?: unknown[] }> = {};
     try {
       projectByEmpAll = JSON.parse(safeGetLocalRaw("pa_project_icf_by_emp_v1") ?? "{}");
@@ -3221,7 +3635,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     for (const u of scopedUsers) {
       const normId = normalizeEmployeeId(u.employeeId);
       const allowed = resolveUserAllowedModules(u);
-      const userRecs = (wfByEmp.get(normId) ?? []).filter((w) => w.year === year);
+      const userRecs = (wfByEmp.get(normId) ?? []).filter((w) => matchesMultiYearFilter(w.year, selectedYears));
       const evalKpi = evaluateEmployeeKPITracking(u.employeeId);
       const prj = projectByEmpAll[normId] ?? projectByEmpAll[u.employeeId];
       const hasPrjRows = Boolean(prj && Array.isArray(prj.rows) && prj.rows.length > 0);
@@ -3260,7 +3674,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
         (!allowed.includes("Managerial Skill") || isTwoStepDone("Managerial Skill"));
 
       const inProgMods: UserInProgressModEntry[] = [];
-      const completedModNames: string[] = [];
+      let hasValidatedCompleted = false;
       for (const modKey of ALL_MODULES) {
         const entry = perModMap.get(modKey)?.get(u.id);
         if (!entry) continue;
@@ -3268,10 +3682,9 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           inProgMods.push({
             modLabel: modKey,
             approvalStatus: entry.approvalStatusLabel,
-            detailNote: entry.detailNote,
           });
         } else if (entry.status === "Completed") {
-          completedModNames.push(MODULE_SHORT[modKey] ?? modKey);
+          if (entry.approvalStatusLabel === "Validated") hasValidatedCompleted = true;
         }
       }
 
@@ -3281,7 +3694,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           user: u,
           status: "Completed",
           inProgressModules: [],
-          summaryNote: `Seluruh modul wajib selesai (${completedModNames.length} modul)`,
+          overallApprovalStatus: hasValidatedCompleted ? "Validated" : "Approved",
         });
       } else if (userRecs.length > 0 || evalKpi.hasAnyTrackingData || hasPrjRows || inProgMods.length > 0) {
         inProgress++;
@@ -3289,10 +3702,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           user: u,
           status: "In Progress",
           inProgressModules: inProgMods,
-          summaryNote:
-            inProgMods.length > 0
-              ? `${inProgMods.length} modul sedang berjalan${completedModNames.length > 0 ? ` · ${completedModNames.length} modul selesai` : ""}`
-              : `${completedModNames.length} modul selesai, menunggu modul wajib lainnya`,
+          overallApprovalStatus: inProgMods[0]?.approvalStatus ?? "Pending",
         });
       } else {
         pending++;
@@ -3300,7 +3710,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           user: u,
           status: "Not Started",
           inProgressModules: [],
-          summaryNote: "Belum ada modul yang dimulai",
+          overallApprovalStatus: "—",
         });
       }
     }
@@ -3313,17 +3723,23 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0",
       rows,
     };
-  }, [module, scopedUsers, workflows, year]);
+  }, [selectedModules, scopedUsers, workflows, primaryYear, selectedYears]);
 
   const hasActiveFilters =
-    companyUnit !== defaultCompanyUnit ||
-    (!isCheckerRole && division !== (divisionOptions[0] ?? "All Divisions")) ||
-    (!isCheckerRole && department !== (departmentOptions[0] ?? "All Departments")) ||
-    module !== "All Modules" ||
-    year !== "2026" ||
-    month !== "All Months";
+    selectedUnits.length > 0 ||
+    (!isCheckerRole && selectedDivisions.length > 0) ||
+    (!isCheckerRole && selectedDepartments.length > 0) ||
+    selectedModules.length > 0 ||
+    selectedYears.length > 0 ||
+    selectedMonths.length > 0;
 
-  const refreshMotionKey = `${companyUnit}|${division}|${department}|${module}|${year}|${month}|${tick}`;
+  const refreshMotionKey = `${selectedUnits.join(",")}|${selectedDivisions.join(",")}|${selectedDepartments.join(",")}|${selectedModules.join(",")}|${selectedYears.join(",")}|${selectedMonths.join(",")}|${tick}`;
+
+  const handleToggleSingleModuleFromCard = (modKey: string) => {
+    setSelectedModules((prev) =>
+      prev.includes(modKey) ? prev.filter((x) => x !== modKey) : [...prev, modKey],
+    );
+  };
 
   return (
     <div className="w-full flex flex-col gap-5">
@@ -3387,50 +3803,86 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
               : "grid gap-2.5 grid-cols-2 md:grid-cols-3 xl:grid-cols-6 items-end"
           }
         >
-          <FilterSelect
+          <MultiCheckFilterDropdown
             label={t("Company Unit")}
-            options={companyUnitOptions}
-            value={companyUnit}
-            onChange={(val) => {
-              setCompanyUnit(val);
-              setDivision("All Divisions");
-              setDepartment("All Departments");
+            allLabel="All Units"
+            items={unitSelectableItems}
+            selected={selectedUnits}
+            headcounts={unitHeadcounts}
+            totalHeadcount={allManagedActiveUsers.length}
+            showHeadcount
+            onChange={(next) => {
+              setSelectedUnits(next);
+              setSelectedDivisions([]);
+              setSelectedDepartments([]);
             }}
           />
           {!isCheckerRole && (
-            <FilterSelect
+            <MultiCheckFilterDropdown
               label="Division"
-              options={divisionOptions}
-              value={division}
-              onChange={(val) => {
-                setDivision(val);
-                setDepartment("All Departments");
+              allLabel="All Divisions"
+              items={divisionOptions}
+              selected={selectedDivisions}
+              headcounts={divisionHeadcounts}
+              totalHeadcount={poolBySelectedUnits.length}
+              showHeadcount
+              onChange={(next) => {
+                setSelectedDivisions(next);
+                setSelectedDepartments([]);
               }}
             />
           )}
           {!isCheckerRole && (
-            <FilterSelect
+            <MultiCheckFilterDropdown
               label="Department"
-              options={departmentOptions}
-              value={department}
-              onChange={setDepartment}
+              allLabel="All Departments"
+              items={departmentOptions}
+              selected={selectedDepartments}
+              headcounts={departmentHeadcounts}
+              totalHeadcount={poolBySelectedDivisions.length}
+              showHeadcount
+              onChange={setSelectedDepartments}
             />
           )}
-          <FilterSelect label={t("Module")}       options={moduleOptions}       value={module}       onChange={setModule} highlight />
-          <FilterSelect label={t("Year")}         options={filterOptions.year}         value={year}         onChange={setYear} />
-          <FilterSelect label={t("Month")}        options={filterOptions.month}        value={month}        onChange={setMonth} />
+          <MultiCheckFilterDropdown
+            label={t("Module")}
+            allLabel="All Modules"
+            items={moduleSelectableItems}
+            selected={selectedModules}
+            headcounts={moduleHeadcounts}
+            totalHeadcount={scopedUsers.length}
+            showHeadcount
+            onChange={setSelectedModules}
+            highlight
+          />
+          <MultiCheckFilterDropdown
+            label={t("Year")}
+            allLabel="2026"
+            items={filterOptions.year}
+            selected={selectedYears}
+            showHeadcount={false}
+            onChange={setSelectedYears}
+          />
+          <MultiCheckFilterDropdown
+            label={t("Month")}
+            allLabel="All Months"
+            items={monthSelectableItems}
+            selected={selectedMonths}
+            showHeadcount={false}
+            onChange={setSelectedMonths}
+          />
         </div>
-        {(hasActiveFilters || (module !== "All Modules" && activeTimelineInfo)) && (
+        {(hasActiveFilters || singleActiveTimelineInfo) && (
           <div className="flex items-center justify-between gap-3 mt-2 pt-2 border-t border-gray-100 flex-wrap">
-            {module !== "All Modules" && activeTimelineInfo ? (
+            {singleActiveTimelineInfo ? (
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-gray-400">Module PA Status:</span>
                 <span
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold"
-                  style={{ background: PHASE_META[activeTimelineInfo.phase].bg, color: PHASE_META[activeTimelineInfo.phase].color }}
+                  style={{ background: PHASE_META[singleActiveTimelineInfo.phase].bg, color: PHASE_META[singleActiveTimelineInfo.phase].color }}
                 >
-                  <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: PHASE_META[activeTimelineInfo.phase].dot }} />
-                  {PHASE_META[activeTimelineInfo.phase].label}
+                  <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: PHASE_META[singleActiveTimelineInfo.phase].dot }} />
+                  {PHASE_META[singleActiveTimelineInfo.phase].label}
                 </span>
               </div>
             ) : <div />}
@@ -3438,14 +3890,14 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
               <button
                 type="button"
                 onClick={() => {
-                  setCompanyUnit(defaultCompanyUnit);
-                  setDivision("All Divisions");
-                  setDepartment("All Departments");
-                  setModule("All Modules");
-                  setYear("2026");
-                  setMonth("All Months");
+                  setSelectedUnits([]);
+                  setSelectedDivisions([]);
+                  setSelectedDepartments([]);
+                  setSelectedModules([]);
+                  setSelectedYears([]);
+                  setSelectedMonths([]);
                 }}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" /> Reset filters
               </button>
@@ -3523,7 +3975,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
         />
       </div>
 
-      {/* Popup Detail Stat Card Appraisal Analytics (dengan kolom Modul In Progress & Status Approval) */}
+      {/* Popup Detail Stat Card Appraisal Analytics (2 kolom terpisah: Modul Sedang In Progress | Status Approval; tanpa kolom Ringkasan) */}
       {analyticsCardPopup && (() => {
         const q = analyticsCardSearch.trim().toLowerCase();
         const filteredRows = stats.rows.filter((r) => {
@@ -3536,6 +3988,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
             r.user.company.toLowerCase().includes(q) ||
             r.user.division.toLowerCase().includes(q) ||
             r.user.department.toLowerCase().includes(q) ||
+            r.overallApprovalStatus.toLowerCase().includes(q) ||
             r.inProgressModules.some(
               (m) =>
                 m.modLabel.toLowerCase().includes(q) ||
@@ -3549,7 +4002,6 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           "In Progress": "bg-amber-50 text-amber-700 border-amber-200",
           "Not Started": "bg-slate-100 text-slate-600 border-slate-200",
         };
-        const showInProgressCol = analyticsCardPopup === "In Progress" || analyticsCardPopup === "ALL";
         return (
           <div
             className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
@@ -3562,7 +4014,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
               <div className="px-6 py-4 bg-gradient-to-r from-[#1A284F] to-[#263B70] text-white flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold">
-                    Detail Appraisal Analytics{module !== "All Modules" ? ` — ${MODULE_SHORT[module] ?? module}` : ""}
+                    Detail Appraisal Analytics
+                    {selectedModules.length > 0
+                      ? ` — ${selectedModules.map((m) => MODULE_SHORT[m] ?? m).join(", ")}`
+                      : ""}
                   </h3>
                   <p className="text-xs text-blue-100 mt-0.5">
                     Total peserta aktif dalam cakupan akses: <strong>{stats.total}</strong> karyawan
@@ -3626,10 +4081,8 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
                         <th className="px-3 py-2.5">Unit Usaha</th>
                         <th className="px-3 py-2.5">Divisi / Departemen</th>
                         <th className="px-3 py-2.5 text-center">Status</th>
-                        {showInProgressCol && (
-                          <th className="px-4 py-2.5">Modul Sedang In Progress &amp; Status Approval</th>
-                        )}
-                        <th className="px-4 py-2.5">Ringkasan</th>
+                        <th className="px-4 py-2.5">Modul Sedang In Progress</th>
+                        <th className="px-4 py-2.5 text-center">Status Approval</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -3656,36 +4109,44 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
                               {row.status}
                             </span>
                           </td>
-                          {showInProgressCol && (
-                            <td className="px-4 py-2.5 min-w-[260px]">
-                              {row.inProgressModules.length > 0 ? (
-                                <div className="flex flex-col gap-1.5">
-                                  {row.inProgressModules.map((m) => (
-                                    <div
-                                      key={`${row.user.id}-${m.modLabel}`}
-                                      className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1"
-                                    >
-                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 text-[#1A284F] text-[10px] font-bold">
-                                        {MODULE_SHORT[m.modLabel] ?? m.modLabel}
-                                      </span>
-                                      <span
-                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                                          m.approvalStatus.startsWith("Revision")
-                                            ? "bg-rose-50 text-rose-700 border-rose-200"
-                                            : "bg-amber-50 text-amber-800 border-amber-200"
-                                        }`}
-                                      >
-                                        {m.approvalStatus}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              ) : (
-                                <span className="text-[11px] text-gray-400">—</span>
-                              )}
-                            </td>
-                          )}
-                          <td className="px-4 py-2.5 text-gray-600">{row.summaryNote}</td>
+                          <td className="px-4 py-2.5 min-w-[180px]">
+                            {row.inProgressModules.length > 0 ? (
+                              <div className="flex flex-col items-start gap-1.5">
+                                {row.inProgressModules.map((m) => (
+                                  <span
+                                    key={`${row.user.id}-mod-${m.modLabel}`}
+                                    className="inline-flex h-6 items-center px-2 rounded-md bg-sky-50 text-[#1A284F] border border-sky-200 text-[10.5px] font-bold whitespace-nowrap"
+                                  >
+                                    {MODULE_SHORT[m.modLabel] ?? m.modLabel}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-gray-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                            {row.inProgressModules.length > 0 ? (
+                              <div className="flex flex-col items-center gap-1.5">
+                                {row.inProgressModules.map((m) => (
+                                  <span
+                                    key={`${row.user.id}-st-${m.modLabel}`}
+                                    className={`inline-flex h-6 items-center px-2.5 rounded-full text-[10.5px] font-bold border ${badgeToneForShortApprovalStatus(m.approvalStatus)}`}
+                                  >
+                                    {m.approvalStatus}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : row.overallApprovalStatus && row.overallApprovalStatus !== "—" ? (
+                              <span
+                                className={`inline-flex h-6 items-center px-2.5 rounded-full text-[10.5px] font-bold border ${badgeToneForShortApprovalStatus(row.overallApprovalStatus)}`}
+                              >
+                                {row.overallApprovalStatus}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-gray-400">—</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -3714,8 +4175,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
             <div className="flex-1 min-w-0">
               <h3 className="font-bold text-gray-900 text-sm leading-snug">PA Cycle Timeline</h3>
               <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-2">
-                {module !== "All Modules" && activeTimelineInfo
-                  ? `Showing: ${module} — ${PHASE_META[activeTimelineInfo.phase].label}`
+                {singleActiveTimelineInfo
+                  ? `Showing: ${singleActiveTimelineInfo.mod} — ${PHASE_META[singleActiveTimelineInfo.phase].label}`
+                  : selectedModules.length > 1
+                  ? `Showing: ${selectedModules.length} modul terpilih`
                   : "Jadwal appraisal mengikuti SK Penilaian Kinerja yang sudah di tetapkan di masing-masing Unit Usaha."}
               </p>
             </div>
@@ -3728,10 +4191,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
                 {/* Year band */}
                 <div className="flex ml-28 mb-0">
                   <div className="text-center text-[9px] font-semibold text-gray-400 pb-0.5 border-b border-gray-200" style={{ flex: 12 }}>
-                    {year}
+                    {primaryYear}
                   </div>
                   <div className="text-center text-[9px] font-semibold pb-0.5 border-b border-[#1A284F]/30" style={{ flex: 2, color: "#1A284F99" }}>
-                    {Number(year) + 1}
+                    {Number(primaryYear) + 1}
                   </div>
                 </div>
 
@@ -3773,8 +4236,8 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
 
                   {/* Timeline rows */}
                   {liveTimelineRows.map((row, ri) => {
-                    const isActiveRow = activeTimelineInfo?.rowIndex === ri;
-                    const isInactiveRow = activeTimelineInfo !== null && !isActiveRow;
+                    const isActiveRow = Boolean(activeTimelineRowIndices?.has(ri));
+                    const isInactiveRow = activeTimelineRowIndices !== null && !isActiveRow;
                     const dotColor = PHASE_META[row.status].dot;
 
                     return (
@@ -3784,8 +4247,8 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
                           isInactiveRow ? "opacity-25" : ""
                         } ${isActiveRow ? "-mx-1.5 px-1.5 py-0.5 border" : ""}`}
                         style={isActiveRow ? {
-                          background: `${PHASE_META[activeTimelineInfo!.phase].bg}60`,
-                          borderColor: `${PHASE_META[activeTimelineInfo!.phase].dot}99`,
+                          background: `${PHASE_META[row.status].bg}60`,
+                          borderColor: `${PHASE_META[row.status].dot}99`,
                         } : undefined}
                       >
                         <div className="w-28 shrink-0 pr-2 flex items-center gap-1.5">
@@ -3856,7 +4319,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
             scopedUsers={scopedUsers}
             employees={filteredEmployees}
             workflows={workflows}
-            year={year}
+            year={primaryYear}
             motionKey={refreshMotionKey}
             expanded={expandedCard === "multi"}
             onToggleExpand={() => toggleCard("multi")}
@@ -3868,10 +4331,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           <ApprovalTrackingBottleneckSection
             scopedUsers={scopedUsers}
             workflows={workflows}
-            module={module}
-            onSelectModule={setModule}
-            year={year}
-            month={month}
+            selectedModules={selectedModules}
+            onChangeSelectedModules={setSelectedModules}
+            selectedYears={selectedYears}
+            selectedMonths={selectedMonths}
             motionKey={refreshMotionKey}
             expanded={expandedCard === "approval"}
             onToggleExpand={() => toggleCard("approval")}
@@ -3884,17 +4347,17 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
         key={`sgd-${refreshMotionKey}`}
         employees={filteredEmployees}
         calibrationTargets={calibrationTargets}
-        module={module}
+        selectedModules={selectedModules}
       />
 
       {/* ── 3. Module Completion Overview (9 Pie/Donut Cards — 3 per Line) ── */}
       <ModuleCompletionOverview
-        companyUnit={companyUnit}
-        module={module}
-        onSelectModule={setModule}
+        companyUnitLabel={companyUnitDisplayLabel}
+        selectedModules={selectedModules}
+        onToggleModule={handleToggleSingleModuleFromCard}
         scopedUsers={scopedUsers}
         workflows={workflows}
-        year={year}
+        year={primaryYear}
         motionKey={refreshMotionKey}
       />
         </>
