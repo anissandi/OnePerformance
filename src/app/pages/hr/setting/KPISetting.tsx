@@ -668,8 +668,9 @@ export function HRSettingKPIPage() {
       : routeKpiTab === "gm" && !canCheckerSeeUnitTab && canCheckerSeeGroupTab
       ? "group"
       : routeKpiTab;
+  const activeChecklistScope = kpiTab === "group" ? selectedGroup : companyUnit;
   const [checklist, setChecklist] = useState<KpiHierarchyValidationChecklist>(() =>
-    loadKpiValidationChecklist(String(CURRENT_YEAR)),
+    loadKpiValidationChecklist(String(CURRENT_YEAR), selectedGroup),
   );
   const [unitKpiByCompany, setUnitKpiByCompany] = useState<Record<string, KPISetting[]>>(() =>
     loadPersistedState<Record<string, KPISetting[]>>("pa_kpi_unit_by_company_2026", {
@@ -728,8 +729,12 @@ export function HRSettingKPIPage() {
   }, [kpiTab, companyUnit]);
 
   useEffect(() => {
+    setChecklist(loadKpiValidationChecklist(String(selectedYear), activeChecklistScope));
+  }, [selectedYear, activeChecklistScope]);
+
+  useEffect(() => {
     const onSync = () => {
-      setChecklist(loadKpiValidationChecklist(String(selectedYear)));
+      setChecklist(loadKpiValidationChecklist(String(selectedYear), activeChecklistScope));
       setBizRefreshTick((t) => t + 1);
       setMasterTick((t) => t + 1);
     };
@@ -747,7 +752,7 @@ export function HRSettingKPIPage() {
       window.removeEventListener("appraisal-updated", onSync);
       window.removeEventListener("storage", onSync);
     };
-  }, [selectedYear]);
+  }, [selectedYear, activeChecklistScope]);
 
   // Pilih otomatis Group yang sudah memiliki pengajuan bila Group awal belum ada pengajuan
   const autoSelectedGroupRef = React.useRef(false);
@@ -1031,7 +1036,7 @@ export function HRSettingKPIPage() {
     if (kpiTab === "group") {
       const nextChecklist = { ...checklist, kpiGroupValidated: true };
       setChecklist(nextChecklist);
-      saveKpiValidationChecklist(String(selectedYear), nextChecklist);
+      saveKpiValidationChecklist(String(selectedYear), nextChecklist, selectedGroup);
     }
     const { ownerIds } = findOwnerAndValidators();
     if (ownerIds.length > 0) {

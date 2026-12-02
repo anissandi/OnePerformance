@@ -124,10 +124,12 @@ function CurrentCycleBanner() {
     window.addEventListener("pa-module-activation-updated", refresh);
     window.addEventListener("feedback-activation-changed", refresh);
     window.addEventListener("pa-db-hydrated", refresh);
+    window.addEventListener("pa-auth-updated", refresh);
     return () => {
       window.removeEventListener("pa-module-activation-updated", refresh);
       window.removeEventListener("feedback-activation-changed", refresh);
       window.removeEventListener("pa-db-hydrated", refresh);
+      window.removeEventListener("pa-auth-updated", refresh);
     };
   }, []);
   const activeStep = cycleSteps.find((s) => s.status === "On Progress") ?? cycleSteps[0];

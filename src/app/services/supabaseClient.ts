@@ -2776,7 +2776,10 @@ export async function refreshLoginCriticalStateFromBackend(): Promise<void> {
     "pa_archived_users_v1",
     "pa_trial_mode_clean_v1",
     "feedback_activation_v1",
+    "feedback_activation_by_group_v1",
     "pa_module_activation_2026",
+    "pa_module_activation_by_group_2026",
+    "pa_kpi_validation_checklist_by_group_2026",
     "pa_access_groups_v1",
     "pa_access_group_configs_v1",
     "pa_access_roles_v1",
@@ -2829,15 +2832,50 @@ function applyModuleWindowsRowsToLocal(rows: Array<Record<string, unknown>>): vo
     } catch {
       fbMap = {};
     }
+    let fbGrpMap: Record<string, Record<string, { active: boolean; startDate: string; endDate: string }>> = {};
+    try {
+      fbGrpMap = JSON.parse(safeGetLocalRaw("feedback_activation_by_group_v1") ?? "{}") ?? {};
+    } catch {
+      fbGrpMap = {};
+    }
     const byPeriodMod: Record<string, Record<string, unknown>> = {};
+    const byPeriodGroupMod: Record<string, Record<string, Record<string, unknown>>> = {};
     for (const r of rows) {
       const modId = String(r.module_id ?? "").trim();
       const period = String(r.period ?? "2026").trim() || "2026";
+      const unitId = String(r.unit_id ?? "ALL").trim() || "ALL";
       if (!modId) continue;
       const active = Boolean(r.active);
       const startDate = String(r.start_date ?? "");
       const endDate = String(r.end_date ?? "");
       const extra = r.extra && typeof r.extra === "object" ? (r.extra as Record<string, unknown>) : {};
+      if (unitId.toUpperCase() !== "ALL") {
+        if (!byPeriodGroupMod[period]) {
+          try {
+            byPeriodGroupMod[period] =
+              JSON.parse(safeGetLocalRaw(`pa_module_activation_by_group_${period}`) ?? "{}") ?? {};
+          } catch {
+            byPeriodGroupMod[period] = {};
+          }
+        }
+        if (!byPeriodGroupMod[period][unitId]) {
+          byPeriodGroupMod[period][unitId] = {};
+        }
+        byPeriodGroupMod[period][unitId][modId] = {
+          ...(byPeriodGroupMod[period][unitId][modId] && typeof byPeriodGroupMod[period][unitId][modId] === "object"
+            ? (byPeriodGroupMod[period][unitId][modId] as Record<string, unknown>)
+            : {}),
+          active,
+          startDate,
+          endDate,
+          ...extra,
+        };
+        if (modId === "inter-department-feedback") {
+          if (!fbGrpMap[period]) fbGrpMap[period] = {};
+          fbGrpMap[period][unitId] = { active, startDate, endDate };
+        }
+        continue;
+      }
       if (!byPeriodMod[period]) {
         try {
           byPeriodMod[period] = JSON.parse(safeGetLocalRaw(`pa_module_activation_${period}`) ?? "{}") ?? {};
@@ -2862,8 +2900,16 @@ function applyModuleWindowsRowsToLocal(rows: Array<Record<string, unknown>>): vo
         safeSetLocalJson(`pa_module_activation_${period}`, mapVal);
       }
     }
+    for (const [period, grpMapVal] of Object.entries(byPeriodGroupMod)) {
+      if (Object.keys(grpMapVal).length > 0 && !safeGetLocalRaw(`pa_module_activation_by_group_${period}`)) {
+        safeSetLocalJson(`pa_module_activation_by_group_${period}`, grpMapVal);
+      }
+    }
     if (Object.keys(fbMap).length > 0 && !safeGetLocalRaw("feedback_activation_v1")) {
       safeSetLocalJson("feedback_activation_v1", fbMap);
+    }
+    if (Object.keys(fbGrpMap).length > 0 && !safeGetLocalRaw("feedback_activation_by_group_v1")) {
+      safeSetLocalJson("feedback_activation_by_group_v1", fbGrpMap);
     }
   } catch {
     // ignore

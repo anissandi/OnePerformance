@@ -6,6 +6,7 @@ import { loadPersistedState, savePersistedState } from "../../../services/supaba
 import { pushEmployeeNotification } from "../../../store/notificationStore";
 import { loadManagedUsers } from "../../../store/authStore";
 import { AnalyticsStatCard } from "../../../components/AnalyticsStatCard";
+import { getActiveAppraisalYear, loadLiveModuleActivationList } from "../ModuleActivation";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -216,13 +217,10 @@ function computeDaysLateFromDay16(): number {
   return nowDay >= 16 ? nowDay - 16 + 1 : 0;
 }
 
-function resolveKpiMeasurementDeadlineIso(fallbackIso: string): string {
+function resolveKpiMeasurementDeadlineIso(fallbackIso: string, companyUnit?: string): string {
   try {
-    const saved = loadPersistedState<Record<string, { dateLockPerMonth?: string; endDate?: string }>>(
-      "pa_module_activation_v1",
-      {},
-    );
-    const kpiMeas = saved?.["kpi-measurement"] ?? saved?.["kpi_measurement"] ?? saved?.["KPI · Measurement"];
+    const liveMods = loadLiveModuleActivationList(getActiveAppraisalYear(), companyUnit);
+    const kpiMeas = liveMods.find((m) => m.id === "kpi-measurement");
     const dayNum = Number(kpiMeas?.dateLockPerMonth);
     if (Number.isFinite(dayNum) && dayNum >= 1 && dayNum <= 28) {
       const now = new Date();
@@ -337,7 +335,7 @@ function ApproveModal({
             <div className="text-xs">
               <p className="font-semibold text-red-700">Deadline Terlewati</p>
               <p className="text-red-600 mt-0.5">
-                Deadline (Date Lock Per Month): <span className="font-bold">{fmtDate(resolveKpiMeasurementDeadlineIso(request.originalDeadline))}</span>
+                Deadline (Date Lock Per Month): <span className="font-bold">{fmtDate(resolveKpiMeasurementDeadlineIso(request.originalDeadline, request.companyUnit))}</span>
                 {" — "}<span className="font-bold">{computeDaysLateFromDay16()} hari</span>
               </p>
             </div>

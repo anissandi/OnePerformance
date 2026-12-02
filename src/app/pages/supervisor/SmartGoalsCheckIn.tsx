@@ -8,7 +8,19 @@ import {
 } from "lucide-react";
 import type { SmartGoal } from "../employee/SMARTGoals";
 import { ROWS, SAMPLE_GOALS } from "../employee/SMARTGoals";
-import { loadApprovalDecisions, loadCheckInEntries, loadSubmittedGoals, saveCheckInEntries } from "../shared/smartGoalsStore";
+import {
+  SMART_GOAL_COLORS,
+  evaluateGoalTargetVsActual,
+  formatSmartGoalMeasurablePointLine,
+  loadApprovalDecisions,
+  loadCheckInEntries,
+  loadSubmittedGoals,
+  normalizeSmartGoalColor,
+  parseSmartGoalBuktiPoints,
+  parseSmartGoalMeasurablePoints,
+  sanitizeSmartGoalNumericString,
+  saveCheckInEntries,
+} from "../shared/smartGoalsStore";
 import type { StoredCheckInEntry } from "../shared/smartGoalsStore";
 import { loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
 import { getActiveUser, loadManagedUsers, useAuthStore, usesDemoSampleData, type ManagedUser } from "../../store/authStore";
@@ -28,6 +40,7 @@ interface EvidenceFile {
   type: string;
   url?: string;
   dataUrl?: string;
+  buktiPointIndex?: number;
 }
 
 // Local status — includes dash (default/unset), Batal, and the 3 standard states
@@ -44,11 +57,84 @@ interface TargetActualEntry {
   realizationReason: string;
   realizationEvidenceFiles: EvidenceFile[];
   actual: string;
+  pointActuals: Record<number, string>;
   achievementPct: string;
   status: GoalAchievementStatus;
   achievementFactor: GoalReasonFactor;
   alasanTidakTercapai: string;
   evidenceFiles: EvidenceFile[];
+  buktiPointEvidence: Record<number, EvidenceFile[]>;
+}
+
+const COLOR_SELECT_STYLE: Record<string, string> = {
+  Emas: "bg-amber-100 text-amber-900 border-amber-300",
+  Biru: "bg-blue-100 text-blue-800 border-blue-300",
+  Hijau: "bg-emerald-100 text-emerald-800 border-emerald-300",
+  Merah: "bg-red-100 text-red-800 border-red-300",
+  Kuning: "bg-yellow-100 text-yellow-900 border-yellow-300",
+  Hitam: "bg-slate-800 text-white border-slate-900",
+};
+
+function resolveEffectiveBuktiSlots(goal: SmartGoal): string[] {
+  const pts = parseSmartGoalBuktiPoints(goal);
+  return pts.length > 0 ? pts : [goal.bukti?.trim() || "Bukti pencapaian target"];
+}
+
+function hydrateBuktiPointEvidenceMap(
+  goal: SmartGoal,
+  storedMap: Record<number, Array<{ name: string; size: number; type?: string; url?: string; dataUrl?: string; buktiPointIndex?: number }>> | undefined,
+  flatFiles: EvidenceFile[],
+): Record<number, EvidenceFile[]> {
+  const slots = resolveEffectiveBuktiSlots(goal);
+  const out: Record<number, EvidenceFile[]> = {};
+  if (storedMap && Object.keys(storedMap).length > 0) {
+    Object.entries(storedMap).forEach(([k, arr]) => {
+      const idx = Number(k);
+      if (Number.isFinite(idx) && Array.isArray(arr) && arr.length > 0) {
+        out[idx] = arr.map((f) => ({
+          name: f.name,
+          size: f.size,
+          type: f.type || "application/octet-stream",
+          url: f.url,
+          dataUrl: f.url || f.dataUrl,
+          buktiPointIndex: idx,
+        }));
+      }
+    });
+    if (Object.keys(out).length > 0) return out;
+  }
+  // Backward-compatibility untuk transaksi lama sebelum buktiPointEvidence per poin ada
+  if (flatFiles.length > 0) {
+    flatFiles.forEach((f, fIdx) => {
+      const slotIdx =
+        typeof f.buktiPointIndex === "number" && f.buktiPointIndex >= 0
+          ? f.buktiPointIndex
+          : slots.length === 1
+          ? 0
+          : Math.min(fIdx, slots.length - 1);
+      if (!out[slotIdx]) out[slotIdx] = [];
+      out[slotIdx].push({ ...f, buktiPointIndex: slotIdx });
+    });
+  }
+  return out;
+}
+
+function flattenBuktiEvidenceMap(
+  buktiMap: Record<number, EvidenceFile[]>,
+  fallbackFlat: EvidenceFile[],
+): EvidenceFile[] {
+  const keys = Object.keys(buktiMap)
+    .map(Number)
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  if (keys.length === 0) return fallbackFlat;
+  const merged: EvidenceFile[] = [];
+  for (const k of keys) {
+    for (const f of buktiMap[k] ?? []) {
+      merged.push({ ...f, buktiPointIndex: k });
+    }
+  }
+  return merged;
 }
 
 function deriveAutoRealizationFromActionPlans(
@@ -63,8 +149,58 @@ function deriveAutoRealizationFromActionPlans(
   return null;
 }
 
-function applyGoalRealizationAndAchievementRules(entry: TargetActualEntry): TargetActualEntry {
+function applyGoalRealizationAndAchievementRules(
+  entry: TargetActualEntry,
+  goal?: SmartGoal,
+): TargetActualEntry {
   const next = { ...entry };
+  if (goal) {
+    const evaluated = evaluateGoalTargetVsActual(
+      goal,
+      next.pointActuals,
+      next.actual,
+      next.realizationStatus,
+    );
+    next.pointActuals = evaluated.resolvedPointActuals;
+    if (evaluated.combinedActualText) {
+      next.actual = evaluated.combinedActualText;
+    }
+    if (next.realizationStatus === "Tidak Terwujud") {
+      next.achievementPct = "0";
+      next.status = "Tidak Tercapai";
+      return next;
+    }
+    if (evaluated.achievementPctNum !== null) {
+      next.achievementPct = evaluated.achievementPctStr;
+      next.status = evaluated.autoStatus;
+      return next;
+    }
+    // Perlindungan data transaksi lama (Zero-Data-Loss): jika goal lama memiliki Target naratif tanpa angka/warna namun sudah punya nilai tersimpan
+    const hasStructuredTarget = evaluated.targets.some(
+      (pt) =>
+        pt.targetFormat === "color" ||
+        Boolean(normalizeSmartGoalColor(pt.targetValue)) ||
+        /\d/.test(String(pt.targetValue ?? "")),
+    );
+    if (!hasStructuredTarget && String(next.achievementPct ?? "").trim() !== "") {
+      const legacyNum = parseFloat(String(next.achievementPct).replace("%", "").replace(",", ".").trim());
+      if (Number.isFinite(legacyNum)) {
+        next.status = legacyNum >= 100 ? "Tercapai" : "Tidak Tercapai";
+        return next;
+      }
+    }
+    // Bila aktual belum lengkap pada poin yang sedang diedit, kosongkan % Achievement & status otomatis
+    const hasAnyPointInput = Object.values(evaluated.resolvedPointActuals).some((v) => String(v ?? "").trim() !== "");
+    if (!hasAnyPointInput) {
+      next.achievementPct = "";
+      next.status = "";
+      return next;
+    }
+    next.achievementPct = "";
+    next.status = "";
+    return next;
+  }
+
   if (next.realizationStatus === "Tidak Terwujud") {
     next.achievementPct = "0";
     next.status = "Tidak Tercapai";
@@ -74,9 +210,9 @@ function applyGoalRealizationAndAchievementRules(entry: TargetActualEntry): Targ
   if (trimmedPct !== "") {
     const num = parseFloat(trimmedPct);
     if (Number.isFinite(num)) {
-      if (next.realizationStatus === "Terwujud" && num >= 100) {
+      if (num >= 100) {
         next.status = "Tercapai";
-      } else if (num < 100) {
+      } else {
         next.status = "Tidak Tercapai";
       }
     }
@@ -611,7 +747,23 @@ function GoalSection({
                       <span className="font-semibold text-[11px] text-gray-700">{row.title}</span>
                     </td>
                     <td className="border-t border-gray-100 px-3 py-2 text-[11px] text-gray-700 leading-relaxed align-top">
-                      {row.key === "attainable" ? (
+                      {row.key === "measurable" ? (
+                        (() => {
+                          const mPts = parseSmartGoalMeasurablePoints(goal);
+                          return mPts.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              {mPts.map((pt, mIdx) => (
+                                <div key={pt.id ?? mIdx} className="flex items-start gap-1.5">
+                                  <span className="font-bold text-[#1A284F] shrink-0">{mIdx + 1}.</span>
+                                  <span>{formatSmartGoalMeasurablePointLine(pt, mIdx).replace(/^\d+\.\s*/, "")}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="whitespace-pre-line">{goal.measurable || <span className="italic text-gray-300">—</span>}</span>
+                          );
+                        })()
+                      ) : row.key === "attainable" ? (
                         goal.actionPlans && goal.actionPlans.some((ap) => ap.description?.trim()) ? (
                           <div className="flex flex-col gap-1">
                             {goal.actionPlans
@@ -626,6 +778,22 @@ function GoalSection({
                         ) : (
                           <span className="whitespace-pre-line">{goal.attainable || <span className="italic text-gray-300">—</span>}</span>
                         )
+                      ) : row.key === "bukti" ? (
+                        (() => {
+                          const bPts = parseSmartGoalBuktiPoints(goal);
+                          return bPts.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              {bPts.map((pt, bIdx) => (
+                                <div key={bIdx} className="flex items-start gap-1.5">
+                                  <span className="font-bold text-[#1A284F] shrink-0">{bIdx + 1}.</span>
+                                  <span>{pt}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="whitespace-pre-line">{goal.bukti || <span className="italic text-gray-300">—</span>}</span>
+                          );
+                        })()
                       ) : (
                         <span className="whitespace-pre-line">{goal[row.key] || <span className="italic text-gray-300">—</span>}</span>
                       )}
@@ -666,6 +834,7 @@ function TargetVsActualSection({
 }) {
   const evidenceRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const realEvidenceRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const buktiSlotRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [previewFile, setPreviewFile] = useState<EvidenceFile | null>(null);
 
   const getEntry = (goalId: number): TargetActualEntry =>
@@ -676,16 +845,19 @@ function TargetVsActualSection({
       realizationReason: "",
       realizationEvidenceFiles: [],
       actual: "",
+      pointActuals: {},
       achievementPct: "",
       status: "",
       achievementFactor: "",
       alasanTidakTercapai: "",
       evidenceFiles: [],
+      buktiPointEvidence: {},
     };
 
   const updateEntry = (goalId: number, patch: Partial<TargetActualEntry>) => {
     const prev = getEntry(goalId);
-    const next = applyGoalRealizationAndAchievementRules({ ...prev, ...patch });
+    const goalObj = goals.find((g) => g.id === goalId);
+    const next = applyGoalRealizationAndAchievementRules({ ...prev, ...patch }, goalObj);
     const others = targetActuals.filter((e) => e.goalId !== goalId);
     onChange([...others, next]);
   };
@@ -737,6 +909,72 @@ function TargetVsActualSection({
     });
   };
 
+  const handleBuktiSlotUpload = (goalId: number, slotIdx: number, files: FileList | null) => {
+    if (!files) return;
+    const valid = Array.from(files).filter((f) =>
+      [
+        "image/jpeg",
+        "image/png",
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+      ].includes(f.type),
+    );
+    valid.forEach((rawFile) => {
+      void (async () => {
+        let remoteUrl = "";
+        try {
+          const up = await uploadEvidenceFileToSupabase(rawFile, {
+            moduleType: "SMART Goals",
+            period: "2026",
+            month: "June",
+          });
+          if (up?.url) remoteUrl = up.url;
+        } catch {
+          remoteUrl = "";
+        }
+        const hasHttp = remoteUrl.startsWith("https://") || remoteUrl.startsWith("http://");
+        const fallbackDataUrl = hasHttp
+          ? undefined
+          : remoteUrl ||
+            (await new Promise<string | undefined>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : undefined);
+              reader.onerror = () => resolve(undefined);
+              reader.readAsDataURL(rawFile);
+            }));
+        const curr = getEntry(goalId);
+        const prevSlotMap = { ...(curr.buktiPointEvidence ?? {}) };
+        const nextSlotFiles: EvidenceFile[] = [
+          ...(prevSlotMap[slotIdx] ?? []),
+          {
+            name: rawFile.name,
+            size: rawFile.size,
+            type: rawFile.type,
+            url: hasHttp ? remoteUrl : undefined,
+            dataUrl: hasHttp ? remoteUrl : fallbackDataUrl,
+            buktiPointIndex: slotIdx,
+          },
+        ];
+        prevSlotMap[slotIdx] = nextSlotFiles;
+        updateEntry(goalId, {
+          buktiPointEvidence: prevSlotMap,
+          evidenceFiles: flattenBuktiEvidenceMap(prevSlotMap, []),
+        });
+      })();
+    });
+  };
+
+  const removeBuktiSlotFile = (goalId: number, slotIdx: number, fileIdx: number) => {
+    const curr = getEntry(goalId);
+    const prevSlotMap = { ...(curr.buktiPointEvidence ?? {}) };
+    prevSlotMap[slotIdx] = (prevSlotMap[slotIdx] ?? []).filter((_, idx) => idx !== fileIdx);
+    updateEntry(goalId, {
+      buktiPointEvidence: prevSlotMap,
+      evidenceFiles: flattenBuktiEvidenceMap(prevSlotMap, []),
+    });
+  };
+
   const renderEvidenceList = (
     goalId: number,
     files: EvidenceFile[],
@@ -755,7 +993,7 @@ function TargetVsActualSection({
       />
       <div className="flex items-center justify-between gap-1.5 flex-wrap">
         <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
-          Evidence {mandatoryLabel ? <span className="text-rose-600">({mandatoryLabel})</span> : <span className="text-slate-400 font-normal">(Opsional)</span>}
+          Evidence {mandatoryLabel ? <span className="text-rose-600">({mandatoryLabel})</span> : null}
         </span>
         {editable && (
           <button
@@ -825,6 +1063,13 @@ function TargetVsActualSection({
             {goals.map((goal, idx) => {
               const entry = getEntry(goal.id);
               const isTidakTerwujud = entry.realizationStatus === "Tidak Terwujud";
+              const evalInfo = evaluateGoalTargetVsActual(
+                goal,
+                entry.pointActuals,
+                entry.actual,
+                entry.realizationStatus,
+              );
+              const buktiSlots = resolveEffectiveBuktiSlots(goal);
               return (
                 <tr key={goal.id} className={idx % 2 === 0 ? "bg-white" : "bg-gray-50/50"}>
                     {/* Goals */}
@@ -918,91 +1163,257 @@ function TargetVsActualSection({
                     </td>
                     {/* Target — read only */}
                     <td className="border-t border-gray-100 border-l border-gray-100 px-3.5 py-3 align-top">
-                      <span className="text-[11px] text-gray-500 leading-relaxed italic">{goal.target || "—"}</span>
+                      <div className="flex flex-col gap-1.5">
+                        {evalInfo.targets.map((pt, tIdx) => {
+                          const isCol = pt.targetFormat === "color" || Boolean(normalizeSmartGoalColor(pt.targetValue));
+                          const pol = pt.polaritas === "Minimize" ? "Minimize" : "Maximize";
+                          return (
+                            <div key={pt.id ?? tIdx} className="text-[11px] text-gray-700 leading-snug flex items-start gap-1">
+                              {evalInfo.targets.length > 1 && (
+                                <span className="font-bold text-[#1A284F] shrink-0">{tIdx + 1}.</span>
+                              )}
+                              <div>
+                                {pt.prefixText && <span className="text-gray-600">{pt.prefixText} — </span>}
+                                <span className="font-bold text-[#1A284F]">{pt.targetValue || goal.target || "—"}</span>
+                                {pt.suffixText ? <span className="text-gray-500"> {pt.suffixText}</span> : null}
+                                {!isCol && pt.targetValue && (
+                                  <span
+                                    className={`ml-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                      pol === "Maximize"
+                                        ? "bg-sky-100 text-sky-800"
+                                        : "bg-amber-100 text-amber-800"
+                                    }`}
+                                  >
+                                    {pol}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </td>
                     {/* Aktual */}
                     <td className="border-t border-gray-100 border-l border-gray-100 px-3.5 py-3 align-top">
-                      {editable ? (
-                        <textarea
-                          rows={2}
-                          value={entry.actual}
-                          onChange={(e) => updateEntry(goal.id, { actual: e.target.value })}
-                          placeholder="Masukkan nilai aktual..."
-                          className="w-full text-[11px] border border-gray-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-[#1A284F] bg-white resize-none"
-                        />
-                      ) : (
-                        <span className="text-[11px] text-gray-700">{entry.actual || <span className="italic text-gray-300">—</span>}</span>
-                      )}
+                      <div className="flex flex-col gap-1.5">
+                        {evalInfo.targets.map((pt, tIdx) => {
+                          const curVal = evalInfo.resolvedPointActuals[tIdx] ?? "";
+                          const isCol = pt.targetFormat === "color" || Boolean(normalizeSmartGoalColor(pt.targetValue));
+                          if (!editable) {
+                            return (
+                              <div key={pt.id ?? tIdx} className="text-[11px] text-gray-700 flex items-center gap-1.5">
+                                {evalInfo.targets.length > 1 && (
+                                  <span className="font-bold text-[#1A284F] shrink-0">{tIdx + 1}.</span>
+                                )}
+                                {curVal ? (
+                                  isCol ? (
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                        COLOR_SELECT_STYLE[normalizeSmartGoalColor(curVal)] ?? "bg-slate-100"
+                                      }`}
+                                    >
+                                      {normalizeSmartGoalColor(curVal) || curVal}
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-[#1A284F]">{curVal}</span>
+                                  )
+                                ) : (
+                                  <span className="italic text-gray-300">—</span>
+                                )}
+                              </div>
+                            );
+                          }
+                          return (
+                            <div key={pt.id ?? tIdx} className="flex items-center gap-1.5">
+                              {evalInfo.targets.length > 1 && (
+                                <span className="text-[10px] font-bold text-[#1A284F] shrink-0">{tIdx + 1}.</span>
+                              )}
+                              {isCol ? (
+                                <select
+                                  disabled={isTidakTerwujud}
+                                  value={normalizeSmartGoalColor(curVal) || ""}
+                                  onChange={(e) => {
+                                    const nextPointActuals = {
+                                      ...evalInfo.resolvedPointActuals,
+                                      [tIdx]: e.target.value,
+                                    };
+                                    updateEntry(goal.id, { pointActuals: nextPointActuals });
+                                  }}
+                                  className={`w-full text-[11px] font-bold rounded-lg px-2 py-1.5 border outline-none cursor-pointer ${
+                                    isTidakTerwujud
+                                      ? "bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed"
+                                      : COLOR_SELECT_STYLE[normalizeSmartGoalColor(curVal)] ??
+                                        "bg-white border-gray-200 text-gray-700"
+                                  }`}
+                                >
+                                  <option value="" className="bg-white text-gray-400">
+                                    — Pilih Warna —
+                                  </option>
+                                  {SMART_GOAL_COLORS.map((c) => (
+                                    <option key={c} value={c} className="bg-white text-gray-900 font-semibold">
+                                      {c}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  disabled={isTidakTerwujud}
+                                  value={curVal}
+                                  onChange={(e) => {
+                                    const sanitized = sanitizeSmartGoalNumericString(e.target.value);
+                                    const nextPointActuals = {
+                                      ...evalInfo.resolvedPointActuals,
+                                      [tIdx]: sanitized,
+                                    };
+                                    updateEntry(goal.id, { pointActuals: nextPointActuals });
+                                  }}
+                                  placeholder={pt.targetValue ? `Mis. ${pt.targetValue}` : "Angka aktual..."}
+                                  className={`w-full text-[11px] font-semibold border rounded-lg px-2.5 py-1.5 outline-none ${
+                                    isTidakTerwujud
+                                      ? "bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed"
+                                      : "bg-white border-gray-200 focus:border-[#1A284F] text-[#1A284F]"
+                                  }`}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </td>
-                    {/* % Achievement */}
+                    {/* % Achievement — otomatis & tidak dapat diedit manual */}
                     <td className="border-t border-gray-100 border-l border-gray-100 px-3 py-3 align-top text-center">
-                      {editable ? (
-                        <div className="inline-flex items-center border rounded-lg overflow-hidden bg-white border-gray-200 focus-within:border-[#1A284F]">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            disabled={isTidakTerwujud}
-                            value={isTidakTerwujud ? "0" : entry.achievementPct}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              if (raw === "") {
-                                updateEntry(goal.id, { achievementPct: "" });
-                                return;
-                              }
-                              const clamped = Math.max(0, Math.min(100, Number(raw)));
-                              updateEntry(goal.id, { achievementPct: String(clamped) });
-                            }}
-                            placeholder="0"
-                            className={`w-14 text-center text-xs font-bold py-1.5 px-1 outline-none ${isTidakTerwujud ? "bg-gray-100 text-gray-400 cursor-not-allowed" : "text-[#1A284F]"}`}
-                          />
-                          <span className="pr-2 text-[11px] font-semibold text-gray-400">%</span>
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 text-[#1A284F] font-bold text-[11px]">
-                          {entry.achievementPct !== "" ? `${entry.achievementPct}%` : "—"}
+                      <div className="flex flex-col items-center gap-1">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-full font-bold text-[11px] border ${
+                            entry.achievementPct === ""
+                              ? "bg-slate-50 text-slate-400 border-slate-200"
+                              : Number(entry.achievementPct) >= 100
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border-amber-200"
+                          }`}
+                          title="Dihitung otomatis berdasarkan Target vs Aktual"
+                        >
+                          {entry.achievementPct !== "" ? `${String(entry.achievementPct).replace(/%$/, "")}%` : "—"}
                         </span>
-                      )}
+                        {evalInfo.targets.length > 1 && evalInfo.perPointPct.some((v) => v !== null) && !isTidakTerwujud && (
+                          <div className="flex flex-col gap-0.5 text-[9px] text-slate-500">
+                            {evalInfo.perPointPct.map((pPct, pIdx) => (
+                              <span key={pIdx}>
+                                Poin {pIdx + 1}: <strong>{pPct !== null ? `${pPct}%` : "—"}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                       {isTidakTerwujud && (
                         <p className="text-[9px] text-amber-700 font-semibold mt-1">Otomatis 0% (Tidak Terwujud)</p>
                       )}
                     </td>
-                    {/* Achievement Target Status */}
+                    {/* Achievement Target Status — otomatis Tercapai (100%) / Tidak Tercapai (< 100%) */}
                     <td className="border-t border-gray-100 border-l border-gray-100 px-3.5 py-3 align-top">
-                      {editable ? (
-                        <select
-                          value={entry.status}
-                          disabled={isTidakTerwujud}
-                          onChange={(e) => updateEntry(goal.id, { status: e.target.value as GoalAchievementStatus })}
-                          className={`text-[11px] rounded-lg px-2.5 py-1.5 border outline-none cursor-pointer font-semibold w-full ${
+                      {entry.status ? (
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1 rounded-full border ${
                             entry.status === "Tercapai"
                               ? "bg-green-50 border-green-200 text-green-700"
-                              : entry.status === "Tidak Tercapai"
-                              ? "bg-red-50 border-red-200 text-red-700"
-                              : "bg-gray-50 border-gray-200 text-gray-400"
-                          } ${isTidakTerwujud ? "opacity-80 cursor-not-allowed" : ""}`}
+                              : "bg-red-50 border-red-200 text-red-700"
+                          }`}
                         >
-                          <option value="">— Pilih Status</option>
-                          <option value="Tercapai">Tercapai</option>
-                          <option value="Tidak Tercapai">Tidak Tercapai</option>
-                        </select>
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              entry.status === "Tercapai" ? "bg-green-500" : "bg-red-500"
+                            }`}
+                          />
+                          {entry.status}
+                        </span>
                       ) : (
-                        entry.status ? (
-                          <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold px-2.5 py-1 rounded-full ${
-                            entry.status === "Tercapai"
-                              ? "bg-green-100 text-green-700"
-                              : "bg-red-100 text-red-700"
-                          }`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${entry.status === "Tercapai" ? "bg-green-500" : "bg-red-500"}`} />
-                            {entry.status}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-gray-300 italic">—</span>
-                        )
+                        <span className="text-[11px] text-gray-400 italic">Otomatis dari % Achievement</span>
                       )}
 
                       {entry.status === "Tercapai" && (
-                        renderEvidenceList(goal.id, entry.evidenceFiles ?? [], "evidenceFiles", evidenceRefs, "Wajib")
+                        <div className="flex flex-col gap-2 mt-2">
+                          {buktiSlots.map((bDesc, bIdx) => {
+                            const refKey = `${goal.id}__${bIdx}`;
+                            const slotFiles = entry.buktiPointEvidence?.[bIdx] ?? [];
+                            return (
+                              <div
+                                key={bIdx}
+                                className="rounded-lg border border-slate-200 bg-slate-50/70 p-2 flex flex-col gap-1.5"
+                              >
+                                <input
+                                  ref={(el) => {
+                                    buktiSlotRefs.current[refKey] = el;
+                                  }}
+                                  type="file"
+                                  accept=".jpg,.jpeg,.png,.pdf,.xlsx,.xls"
+                                  multiple
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    handleBuktiSlotUpload(goal.id, bIdx, e.target.files);
+                                    e.target.value = "";
+                                  }}
+                                />
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <div className="text-[10px] leading-snug text-slate-700">
+                                    <span className="font-bold text-[#1A284F]">Bukti {bIdx + 1}:</span>{" "}
+                                    <span>{bDesc}</span>{" "}
+                                    <span className="font-bold text-rose-600">(Wajib)</span>
+                                  </div>
+                                  {editable && (
+                                    <button
+                                      type="button"
+                                      onClick={() => buktiSlotRefs.current[refKey]?.click()}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-semibold text-sky-700 hover:bg-sky-100 transition-colors shrink-0"
+                                    >
+                                      <Upload className="w-2.5 h-2.5" /> Upload
+                                    </button>
+                                  )}
+                                </div>
+                                {slotFiles.length > 0 ? (
+                                  <div className="flex flex-col gap-1">
+                                    {slotFiles.map((f, fi) => (
+                                      <div
+                                        key={fi}
+                                        className="flex items-center gap-1.5 px-2 py-1 bg-white rounded-md border border-slate-200"
+                                      >
+                                        <Paperclip className="w-2.5 h-2.5 text-sky-600 shrink-0" />
+                                        <span
+                                          className="text-[10px] text-gray-700 flex-1 truncate max-w-[140px]"
+                                          title={f.name}
+                                        >
+                                          {f.name}
+                                        </span>
+                                        {(f.url || f.dataUrl) && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewFile(f)}
+                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[9px] font-bold text-[#1A284F] hover:bg-slate-100 shrink-0"
+                                          >
+                                            <Eye className="w-2.5 h-2.5" /> Open
+                                          </button>
+                                        )}
+                                        {editable && (
+                                          <button
+                                            type="button"
+                                            onClick={() => removeBuktiSlotFile(goal.id, bIdx, fi)}
+                                            className="text-gray-400 hover:text-rose-600 shrink-0"
+                                            title="Hapus file"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p className="text-[10px] text-rose-500 italic">Belum ada file bukti poin {bIdx + 1}</p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
 
                       {entry.status === "Tidak Tercapai" && (
@@ -1329,6 +1740,15 @@ function SmartGoalsCheckInWorkspace({
           st?.achievementPct != null && Number.isFinite(Number(st.achievementPct))
             ? String(st.achievementPct)
             : String(st?.achievement ?? "").replace("%", "").trim();
+        const flatEv: EvidenceFile[] = (st?.evidenceFiles ?? []).map((f) => ({
+          name: f.name,
+          size: f.size,
+          type: f.type || "application/octet-stream",
+          url: f.url,
+          dataUrl: f.url || f.dataUrl,
+          buktiPointIndex: f.buktiPointIndex,
+        }));
+        const hydratedBuktiMap = hydrateBuktiPointEvidenceMap(g, st?.buktiPointEvidence, flatEv);
         return applyGoalRealizationAndAchievementRules({
           goalId: g.id,
           realizationStatus: (autoReal ?? (st?.realizationStatus as GoalRealizationStatus) ?? ""),
@@ -1342,18 +1762,14 @@ function SmartGoalsCheckInWorkspace({
             dataUrl: f.url || f.dataUrl,
           })),
           actual: st?.actual ?? "",
+          pointActuals: st?.pointActuals ?? {},
           achievementPct: rawPct,
           status: (st?.targetAchievementStatus as GoalAchievementStatus) ?? "",
           achievementFactor: (st?.achievementFactor as GoalReasonFactor) ?? "",
           alasanTidakTercapai: st?.alasanTidakTercapai ?? "",
-          evidenceFiles: (st?.evidenceFiles ?? []).map((f) => ({
-            name: f.name,
-            size: f.size,
-            type: f.type || "application/octet-stream",
-            url: f.url,
-            dataUrl: f.url || f.dataUrl,
-          })),
-        });
+          evidenceFiles: flattenBuktiEvidenceMap(hydratedBuktiMap, flatEv),
+          buktiPointEvidence: hydratedBuktiMap,
+        }, g);
       }),
     );
   };
@@ -1390,7 +1806,7 @@ function SmartGoalsCheckInWorkspace({
         if (autoReal) {
           nextTas = targetActuals.map((ta) =>
             ta.goalId === goalId
-              ? applyGoalRealizationAndAchievementRules({ ...ta, realizationStatus: autoReal })
+              ? applyGoalRealizationAndAchievementRules({ ...ta, realizationStatus: autoReal }, targetGoal)
               : ta,
           );
           setTargetActuals(nextTas);
@@ -1408,9 +1824,11 @@ function SmartGoalsCheckInWorkspace({
       const ta = tas.find((t) => t.goalId === e.goalId);
       const prevOne = prevSaved.find((p) => p.goalId === e.goalId);
       const parsedPct = ta?.achievementPct !== undefined && ta.achievementPct !== "" ? Number(ta.achievementPct) : null;
+      const effectiveEvFiles = ta ? flattenBuktiEvidenceMap(ta.buktiPointEvidence ?? {}, ta.evidenceFiles ?? []) : [];
       return {
         goalId: e.goalId,
         actual: ta?.actual || e.actual,
+        pointActuals: ta?.pointActuals ?? {},
         achievement: parsedPct !== null && Number.isFinite(parsedPct) ? `${parsedPct}%` : e.achievement,
         achievementPct: parsedPct !== null && Number.isFinite(parsedPct) ? parsedPct : null,
         kendala: e.kendala,
@@ -1435,7 +1853,8 @@ function SmartGoalsCheckInWorkspace({
         targetAchievementStatus: ta?.status ?? "",
         achievementFactor: ta?.achievementFactor ?? "",
         alasanTidakTercapai: ta?.alasanTidakTercapai ?? "",
-        evidenceFiles: ta?.evidenceFiles ?? [],
+        evidenceFiles: effectiveEvFiles,
+        buktiPointEvidence: ta?.buktiPointEvidence ?? {},
         inappropriateEvidenceByRole: prevOne?.inappropriateEvidenceByRole ?? {},
       };
     });
@@ -1499,8 +1918,24 @@ function SmartGoalsCheckInWorkspace({
         }
       });
 
-      if (!ta?.actual?.trim()) {
-        missing.push(`${goal.label} (Goals Realization & Achievement): Nilai Aktual wajib diisi`);
+      const evalCheck = evaluateGoalTargetVsActual(
+        goal,
+        ta?.pointActuals,
+        ta?.actual,
+        ta?.realizationStatus,
+      );
+      if (ta?.realizationStatus !== "Tidak Terwujud") {
+        evalCheck.targets.forEach((pt, tIdx) => {
+          const val = String(evalCheck.resolvedPointActuals[tIdx] ?? "").trim();
+          const labelSuffix = evalCheck.targets.length > 1 ? ` Poin ${tIdx + 1}` : "";
+          if (!val) {
+            missing.push(`${goal.label} (Goals Realization & Achievement): Nilai Aktual${labelSuffix} wajib diisi`);
+          } else if (evalCheck.perPointPct[tIdx] === null) {
+            missing.push(
+              `${goal.label} (Goals Realization & Achievement): Format Aktual${labelSuffix} belum sesuai Target (${pt.targetFormat === "color" ? "Warna" : "Angka"})`,
+            );
+          }
+        });
       }
       if (!ta?.realizationStatus) {
         missing.push(`${goal.label} (Goals Realization & Achievement): Realization Goals Status wajib dipilih`);
@@ -1527,8 +1962,15 @@ function SmartGoalsCheckInWorkspace({
         if (!ta.alasanTidakTercapai.trim()) {
           missing.push(`${goal.label} (Achievement Target Status): Alasan Tidak Tercapai wajib diisi`);
         }
-      } else if (ta.status === "Tercapai" && (ta.evidenceFiles?.length ?? 0) === 0) {
-        missing.push(`${goal.label} (Achievement Target Status): Evidence wajib diupload`);
+      } else if (ta.status === "Tercapai") {
+        const bSlots = resolveEffectiveBuktiSlots(goal);
+        bSlots.forEach((_, bIdx) => {
+          if ((ta.buktiPointEvidence?.[bIdx]?.length ?? 0) === 0) {
+            missing.push(
+              `${goal.label} (Achievement Target Status): Evidence Bukti Poin ${bIdx + 1} wajib diupload`,
+            );
+          }
+        });
       }
     }
 

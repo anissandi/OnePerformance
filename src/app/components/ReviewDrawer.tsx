@@ -1192,6 +1192,11 @@ function SG_TargetVsActual({
                             {(ta.files ?? []).map((f, fi) => (
                               <div key={fi} className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-green-50 border border-green-200 w-fit">
                                 <Paperclip className="w-3 h-3 text-green-600 shrink-0" />
+                        {typeof f.buktiPointIndex === "number" && (
+                          <span className="px-1.5 py-0.5 rounded bg-green-100 text-green-800 text-[9px] font-bold shrink-0">
+                            Bukti {f.buktiPointIndex + 1}
+                          </span>
+                        )}
                                 <span className="text-[11px] text-green-800 font-medium truncate max-w-[130px]" title={f.name}>{f.name}</span>
                                 <button
                                   type="button"

@@ -3,7 +3,14 @@ import React, { useEffect, useState } from "react";
 import { X, CheckCircle2, RotateCcw, ChevronDown, ChevronUp, Lightbulb, ClipboardList, Layers, Eye, User, Building2, Calendar, MessageSquare, Paperclip, Download, FileSpreadsheet, FileText, Image as ImageIcon } from "lucide-react";
 import { type ApprovalRow } from "./ReviewDrawer";
 import { ROWS, SAMPLE_GOALS, type SmartGoal } from "../pages/employee/SMARTGoals";
-import { loadSubmittedGoals, normalizeSmartGoalsList, parseSmartGoalAttainablePoints } from "../pages/shared/smartGoalsStore";
+import {
+  formatSmartGoalMeasurablePointLine,
+  loadSubmittedGoals,
+  normalizeSmartGoalsList,
+  parseSmartGoalAttainablePoints,
+  parseSmartGoalBuktiPoints,
+  parseSmartGoalMeasurablePoints,
+} from "../pages/shared/smartGoalsStore";
 import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "./EvidenceViewerModal";
@@ -594,7 +601,25 @@ function SmartGoalsSettingContent({ employeeId }: { employeeId: string }) {
                 </td>
                 {goals.map((g) => (
                   <td key={g.id} className="border border-gray-200 align-top px-3 py-2.5">
-                    {row.key === "attainable" ? (
+                    {row.key === "measurable" ? (
+                      (() => {
+                        const mPts = parseSmartGoalMeasurablePoints(g);
+                        return mPts.length > 0 ? (
+                          <div className="flex flex-col gap-1 text-[11px] text-gray-700 leading-relaxed min-h-[60px]">
+                            {mPts.map((pt, idx) => (
+                              <div key={pt.id ?? idx} className="flex items-start gap-1.5">
+                                <span className="font-bold text-[#1A284F] shrink-0">{idx + 1}.</span>
+                                <span>{formatSmartGoalMeasurablePointLine(pt, idx).replace(/^\d+\.\s*/, "")}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-gray-700 leading-relaxed whitespace-pre-wrap min-h-[60px]">
+                            {g.measurable || <span className="text-gray-300 italic">—</span>}
+                          </p>
+                        );
+                      })()
+                    ) : row.key === "attainable" ? (
                       (() => {
                         const pts = parseSmartGoalAttainablePoints(g);
                         return pts.length > 0 ? (
@@ -608,6 +633,24 @@ function SmartGoalsSettingContent({ employeeId }: { employeeId: string }) {
                           </div>
                         ) : (
                           <p className="text-[11px] text-gray-300 italic min-h-[60px]">—</p>
+                        );
+                      })()
+                    ) : row.key === "bukti" ? (
+                      (() => {
+                        const bPts = parseSmartGoalBuktiPoints(g);
+                        return bPts.length > 0 ? (
+                          <div className="flex flex-col gap-1 text-[11px] text-gray-700 leading-relaxed min-h-[60px]">
+                            {bPts.map((pt, idx) => (
+                              <div key={idx} className="flex items-start gap-1.5">
+                                <span className="font-bold text-[#1A284F] shrink-0">{idx + 1}.</span>
+                                <span>{pt}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-gray-700 leading-relaxed whitespace-pre-wrap min-h-[60px]">
+                            {g.bukti || <span className="text-gray-300 italic">—</span>}
+                          </p>
                         );
                       })()
                     ) : (

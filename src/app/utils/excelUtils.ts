@@ -12,6 +12,8 @@ export interface ExcelCellStyle {
   vAlign?: "top" | "center" | "bottom";
   wrap?: boolean;
   borderColor?: string;
+  /** Jika true, gunakan format teks Excel ("@" / numFmtId=49) agar titik ribuan & koma desimal tidak diubah otomatis oleh Excel */
+  textFormat?: boolean;
 }
 
 export interface StyledExcelCell {
@@ -182,12 +184,13 @@ export function buildMultiSheetStyledXlsxBytes(specs: StyledExcelSpec[]): Uint8A
     const hAlign = st.align ?? "left";
     const vAlign = st.vAlign ?? "center";
     const wrap = st.wrap !== false ? 1 : 0;
-    const key = `${fId}|${flId}|${bdId}|${hAlign}|${vAlign}|${wrap}`;
+    const numFmt = st.textFormat ? 49 : 0;
+    const key = `${fId}|${flId}|${bdId}|${hAlign}|${vAlign}|${wrap}|${numFmt}`;
     const existing = xfMap.get(key);
     if (existing !== undefined) return existing;
     const idx = xfs.length;
     xfs.push(
-      `<xf numFmtId="0" fontId="${fId}" fillId="${flId}" borderId="${bdId}" xfId="0" applyFont="1" applyFill="${flId > 0 ? 1 : 0}" applyBorder="1" applyAlignment="1">` +
+      `<xf numFmtId="${numFmt}" fontId="${fId}" fillId="${flId}" borderId="${bdId}" xfId="0" applyNumberFormat="${numFmt > 0 ? 1 : 0}" applyFont="1" applyFill="${flId > 0 ? 1 : 0}" applyBorder="1" applyAlignment="1">` +
         `<alignment horizontal="${hAlign}" vertical="${vAlign}" wrapText="${wrap}"/>` +
       `</xf>`,
     );

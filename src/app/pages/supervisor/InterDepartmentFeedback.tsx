@@ -154,7 +154,7 @@ export function InterDepartmentFeedback() {
   const [notice, setNotice] = useState("")
   const [error, setError] = useState("")
   const [activation, setActivation] = useState(() =>
-    loadFeedbackActivation("2026"),
+    loadFeedbackActivation("2026", activeUser.company),
   )
   const [version, setVersion] = useState(0)
   const people = useMemo(
@@ -179,8 +179,8 @@ export function InterDepartmentFeedback() {
   useEffect(() => {
     // Selalu ambil status jadwal aktivasi & transaksi feedback terbaru dari backend sejak login awal
     const syncLiveBackend = () => {
-      void refreshFeedbackActivationFromBackend("2026").then((fresh) => {
-        setActivation(fresh ?? loadFeedbackActivation("2026"))
+      void refreshFeedbackActivationFromBackend("2026", activeUser.company).then((fresh) => {
+        setActivation(fresh ?? loadFeedbackActivation("2026", activeUser.company))
         refresh()
       })
       void refreshFeedbackSubmissionsFromBackend()
@@ -189,11 +189,11 @@ export function InterDepartmentFeedback() {
     const onFocus = () => syncLiveBackend()
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
-  }, [activeUser.employeeId])
+  }, [activeUser.employeeId, activeUser.company])
 
   useEffect(() => {
     const update = () => {
-      setActivation(loadFeedbackActivation("2026"))
+      setActivation(loadFeedbackActivation("2026", activeUser.company))
       refresh()
     }
     window.addEventListener(FEEDBACK_ACTIVATION_EVENT, update)
@@ -212,7 +212,7 @@ export function InterDepartmentFeedback() {
       window.removeEventListener("pa-auth-updated", update)
       window.removeEventListener("storage", update)
     }
-  }, [])
+  }, [activeUser.company])
 
   useEffect(() => {
     setSelected([])

@@ -58,6 +58,7 @@ import {
   canonicalizeCompanyUnitName,
   doesUserMatchApproverRef,
   getEffectiveCheckerUnits,
+  getGroupNameForUnit,
   getAuthorizedSubordinates,
   getStrictSubordinateUsers,
   isAdminOrHrIcfRole,
@@ -3485,9 +3486,20 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
   }, [moduleSelectableItems, scopedUsers, workflows, primaryYear]);
 
   // Live timeline rows built directly from /hr/modules (Module Activation)
+  const timelineGroupContext = useMemo(() => {
+    if (selectedUnits.length > 0) {
+      return getGroupNameForUnit(selectedUnits[0]);
+    }
+    if (scopedUsers.length > 0) {
+      const distinctGroups = Array.from(new Set(scopedUsers.map((u) => getGroupNameForUnit(u.company)).filter(Boolean)));
+      if (distinctGroups.length === 1) return distinctGroups[0];
+    }
+    return getGroupNameForUnit(scopeUser.company);
+  }, [selectedUnits, scopedUsers, scopeUser.company]);
+
   const { rows: liveTimelineRows, todayMonthSlot, todayLabel } = useMemo(
-    () => buildLiveTimelineRowsFromActivation(primaryYear),
-    [primaryYear, tick],
+    () => buildLiveTimelineRowsFromActivation(primaryYear, timelineGroupContext),
+    [primaryYear, timelineGroupContext, tick],
   );
 
   const activeTimelineRowIndices = useMemo(() => {

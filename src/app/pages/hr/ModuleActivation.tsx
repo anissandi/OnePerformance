@@ -1,13 +1,30 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import { useSearchParams } from "react-router";
 import { feedbackActivationError, loadFeedbackActivation, saveFeedbackActivation } from "../shared/feedbackActivationStore";
 import { DatePickerID } from "../../components/DatePickerID";
 import { createPortal } from "react-dom";
 import {
   ChevronDown, Calendar, Lock, CheckCircle2, TrendingUp, Lightbulb,
   ClipboardList, Briefcase, FolderKanban, MessageSquare, X, Check, ShieldCheck, Layers,
+  ArrowLeft, ChevronRight, Building2, Users,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "../../components/ui/dialog";
-import { loadPersistedState, safeGetLocalRaw, safeSetLocalJson, savePersistedState } from "../../services/supabaseClient";
+import { loadPersistedState, refreshKvKeysFromBackend, safeGetLocalRaw, safeSetLocalJson, savePersistedState } from "../../services/supabaseClient";
+import { ANALYTICS_CARD_TONES, type AnalyticsCardTone } from "../../components/AnalyticsStatCard";
+import {
+  canonicalizeCompanyUnitName,
+  getActiveUser,
+  getGroupNameForUnit,
+  isDirectorRoleOrGrouping,
+  isExcludedFromAppraisalCalibration,
+  loadManagedUsers,
+  useAuthStore,
+} from "../../store/authStore";
+import {
+  MASTER_COMPANY_UPDATED_EVENT,
+  getMasterCompanyGroups,
+  type DynamicCompanyGroup,
+} from "./settings/masterCompanyStore";
 
 export interface KpiHierarchyValidationChecklist {
   kpiGroupValidated: boolean;
@@ -31,26 +48,74 @@ export const DEFAULT_KPI_VALIDATION_CHECKLIST: KpiHierarchyValidationChecklist =
   allowParallelKpiDepartmentBelow: true,
 };
 
-export function loadKpiValidationChecklist(year = "2026"): KpiHierarchyValidationChecklist {
+export function resolveModuleActivationGroupName(groupOrCompany?: string | null): string {
+  const raw = String(groupOrCompany ?? "").trim();
+  const groups = getMasterCompanyGroups();
+  if (raw) {
+    const exactGrp = groups.find(
+      (g) => g.name.toLowerCase() === raw.toLowerCase() || g.slug.toLowerCase() === raw.toLowerCase(),
+    );
+    if (exactGrp) return exactGrp.name;
+    const byUnit = getGroupNameForUnit(raw);
+    if (byUnit) return byUnit;
+  }
+  try {
+    const activeComp = getActiveUser()?.company;
+    if (activeComp) return getGroupNameForUnit(activeComp);
+  } catch {
+    // ignore
+  }
+  return groups[0]?.name ?? "RSUP Group";
+}
+
+export function loadKpiValidationChecklist(
+  year = "2026",
+  groupOrCompany?: string | null,
+): KpiHierarchyValidationChecklist {
+  const targetGroup = resolveModuleActivationGroupName(groupOrCompany);
+  const legacy = loadPersistedState<Partial<KpiHierarchyValidationChecklist>>(
+    `pa_kpi_validation_checklist_${year}`,
+    DEFAULT_KPI_VALIDATION_CHECKLIST,
+  );
+  const byGroup = loadPersistedState<Record<string, Partial<KpiHierarchyValidationChecklist>>>(
+    `pa_kpi_validation_checklist_by_group_${year}`,
+    {},
+  );
+  const groupSlice =
+    byGroup[targetGroup] ??
+    Object.entries(byGroup).find(([k]) => k.toLowerCase() === targetGroup.toLowerCase())?.[1] ??
+    {};
   return {
     ...DEFAULT_KPI_VALIDATION_CHECKLIST,
-    ...loadPersistedState<Partial<KpiHierarchyValidationChecklist>>(
-      `pa_kpi_validation_checklist_${year}`,
-      DEFAULT_KPI_VALIDATION_CHECKLIST,
-    ),
+    ...legacy,
+    ...groupSlice,
   };
 }
 
-export function saveKpiValidationChecklist(year: string, next: KpiHierarchyValidationChecklist): void {
-  savePersistedState(`pa_kpi_validation_checklist_${year}`, next, {
+export function saveKpiValidationChecklist(
+  year: string,
+  next: KpiHierarchyValidationChecklist,
+  groupOrCompany?: string | null,
+): void {
+  const targetGroup = resolveModuleActivationGroupName(groupOrCompany);
+  const existingByGroup = loadPersistedState<Record<string, KpiHierarchyValidationChecklist>>(
+    `pa_kpi_validation_checklist_by_group_${year}`,
+    {},
+  );
+  const updatedByGroup: Record<string, KpiHierarchyValidationChecklist> = {
+    ...existingByGroup,
+    [targetGroup]: next,
+  };
+  safeSetLocalJson(`pa_kpi_validation_checklist_by_group_${year}`, updatedByGroup);
+  savePersistedState(`pa_kpi_validation_checklist_by_group_${year}`, updatedByGroup, {
     kind: "kv-state",
-    stateKey: `pa_kpi_validation_checklist_${year}`,
-    stateValue: next,
+    stateKey: `pa_kpi_validation_checklist_by_group_${year}`,
+    stateValue: updatedByGroup,
     audit: {
       action: "Update",
       module: "Module Activation",
       subModule: "KPI Hierarchy & Parallel Checklist",
-      description: `Updated KPI Hierarchy Validation & Parallel Creation Checklist (${year})`,
+      description: `Updated KPI Hierarchy Validation & Parallel Creation Checklist (${year}) for ${targetGroup}`,
     },
   });
   window.dispatchEvent(new Event("pa-module-activation-updated"));
@@ -97,16 +162,32 @@ function isoToMonthSlot(iso: string, baseYear: number): number | null {
   return Math.max(0, Math.min(13, offset));
 }
 
-export function loadLiveModuleActivationList(selectedYear = "2026"): Module[] {
-  const saved = loadPersistedState<Record<string, Partial<Module>>>(
+export function loadLiveModuleActivationList(
+  selectedYear = "2026",
+  groupOrCompany?: string | null,
+): Module[] {
+  const targetGroup = resolveModuleActivationGroupName(groupOrCompany);
+  const legacySaved = loadPersistedState<Record<string, Partial<Module>>>(
     `pa_module_activation_${selectedYear}`,
     {},
   );
+  const byGroupSaved = loadPersistedState<Record<string, Record<string, Partial<Module>>>>(
+    `pa_module_activation_by_group_${selectedYear}`,
+    {},
+  );
+  const groupSaved =
+    byGroupSaved[targetGroup] ??
+    Object.entries(byGroupSaved).find(([k]) => k.toLowerCase() === targetGroup.toLowerCase())?.[1] ??
+    {};
+  const saved: Record<string, Partial<Module>> = {
+    ...legacySaved,
+    ...groupSaved,
+  };
   const validMonths = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]);
   return INITIAL_MODULES.map((module) => ({
     ...module,
     ...saved[module.id],
-    ...(module.id === "inter-department-feedback" ? loadFeedbackActivation(selectedYear) : {}),
+    ...(module.id === "inter-department-feedback" ? loadFeedbackActivation(selectedYear, targetGroup) : {}),
     ...(module.id === "kpi-measurement"
       ? {
           backlogMonths: Array.isArray(saved[module.id]?.backlogMonths)
@@ -129,13 +210,16 @@ export function loadLiveModuleActivationList(selectedYear = "2026"): Module[] {
   }));
 }
 
-export function buildLiveTimelineRowsFromActivation(selectedYear = "2026"): {
+export function buildLiveTimelineRowsFromActivation(
+  selectedYear = "2026",
+  groupOrCompany?: string | null,
+): {
   rows: LiveTimelineRow[];
   todayMonthSlot: number;
   todayLabel: string;
 } {
   const baseYear = parseInt(selectedYear, 10) || 2026;
-  const modules = loadLiveModuleActivationList(selectedYear);
+  const modules = loadLiveModuleActivationList(selectedYear, groupOrCompany);
   const now = new Date();
   const todayIso = now.toISOString().slice(0, 10);
   const todaySlot = isoToMonthSlot(todayIso, baseYear) ?? now.getMonth();
@@ -249,13 +333,16 @@ export function getActiveAppraisalYear(): string {
   return String(Math.max(2026, curYear));
 }
 
-export function buildLiveCycleStepsFromActivation(selectedYear = getActiveAppraisalYear()): Array<{
+export function buildLiveCycleStepsFromActivation(
+  selectedYear = getActiveAppraisalYear(),
+  groupOrCompany?: string | null,
+): Array<{
   label: string;
   date: string;
   dateRange: string;
   status: "Completed" | "On Progress" | "Not Started";
 }> {
-  const modules = loadLiveModuleActivationList(selectedYear);
+  const modules = loadLiveModuleActivationList(selectedYear, groupOrCompany);
   const byId = Object.fromEntries(modules.map((m) => [m.id, m]));
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -833,25 +920,71 @@ function ModuleCard({
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export function HRModuleActivation() {
-  const loadModules = (selectedYear: string) => loadLiveModuleActivationList(selectedYear);
+  const { activeUser } = useAuthStore();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [masterTick, setMasterTick] = useState(0);
   const [year, setYear] = useState("2026");
-  const [modules, setModules] = useState<Module[]>(() => loadModules("2026"));
-  const [kpiChecklist, setKpiChecklist] = useState<KpiHierarchyValidationChecklist>(() =>
-    loadKpiValidationChecklist("2026"),
+
+  const allGroups = React.useMemo<DynamicCompanyGroup[]>(() => {
+    const list = getMasterCompanyGroups();
+    if (isDirectorRoleOrGrouping(activeUser) && activeUser.role !== "Administrator" && activeUser.role !== "HR ICF") {
+      const myGrp = getGroupNameForUnit(activeUser.company);
+      const filtered = list.filter((g) => g.name.toLowerCase() === myGrp.toLowerCase());
+      return filtered.length > 0 ? filtered : list;
+    }
+    return list;
+  }, [activeUser, masterTick]);
+
+  const groupSlugParam = searchParams.get("group") ?? "";
+  const selectedGroupObj = React.useMemo<DynamicCompanyGroup | null>(() => {
+    if (!groupSlugParam) return null;
+    return (
+      allGroups.find(
+        (g) => g.slug.toLowerCase() === groupSlugParam.toLowerCase() || g.name.toLowerCase() === groupSlugParam.toLowerCase(),
+      ) ?? null
+    );
+  }, [allGroups, groupSlugParam]);
+  const activeGroupName = selectedGroupObj?.name ?? resolveModuleActivationGroupName(activeUser.company);
+
+  const loadModules = useCallback(
+    (selectedYear: string, grpName: string) => loadLiveModuleActivationList(selectedYear, grpName),
+    [],
   );
+  const [modules, setModules] = useState<Module[]>(() => loadModules("2026", activeGroupName));
+  const [kpiChecklist, setKpiChecklist] = useState<KpiHierarchyValidationChecklist>(() =>
+    loadKpiValidationChecklist("2026", activeGroupName),
+  );
+
+  useEffect(() => {
+    void refreshKvKeysFromBackend([
+      `pa_module_activation_by_group_${year}`,
+      `pa_kpi_validation_checklist_by_group_${year}`,
+      `pa_module_activation_${year}`,
+      `pa_kpi_validation_checklist_${year}`,
+      "feedback_activation_by_group_v1",
+    ]).then(() => {
+      setModules(loadModules(year, activeGroupName));
+      setKpiChecklist(loadKpiValidationChecklist(year, activeGroupName));
+      setMasterTick((t) => t + 1);
+    });
+  }, [year, activeGroupName, loadModules]);
+
   useEffect(() => {
     const refresh = () => {
-      setModules(loadModules(year));
-      setKpiChecklist(loadKpiValidationChecklist(year));
+      setModules(loadModules(year, activeGroupName));
+      setKpiChecklist(loadKpiValidationChecklist(year, activeGroupName));
+      setMasterTick((t) => t + 1);
     };
     refresh();
     window.addEventListener("pa-db-hydrated", refresh);
     window.addEventListener("pa-module-activation-updated", refresh);
+    window.addEventListener(MASTER_COMPANY_UPDATED_EVENT, refresh);
     return () => {
       window.removeEventListener("pa-db-hydrated", refresh);
       window.removeEventListener("pa-module-activation-updated", refresh);
+      window.removeEventListener(MASTER_COMPANY_UPDATED_EVENT, refresh);
     };
-  }, [year]);
+  }, [year, activeGroupName, loadModules]);
 
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"activate" | "deactivate">("activate");
@@ -859,11 +992,19 @@ export function HRModuleActivation() {
   const [showSuccess, setShowSuccess] = useState(false);
 
   const updateModule = (id: string, patch: Partial<Module>) => {
+    const targetGroup = selectedGroupObj?.name ?? activeGroupName;
     const updated = { ...modules.find((module) => module.id === id)!, ...patch };
-    if (id === "inter-department-feedback") saveFeedbackActivation(year, {
-      active: updated.active, startDate: updated.startDate,
-      endDate: updated.endDate,
-    });
+    if (id === "inter-department-feedback") {
+      saveFeedbackActivation(
+        year,
+        {
+          active: updated.active,
+          startDate: updated.startDate,
+          endDate: updated.endDate,
+        },
+        targetGroup,
+      );
+    }
     const settings = Object.fromEntries(modules.map((module) => {
       const value = module.id === id ? updated : module;
       return [value.id, { active: value.active, startDate: value.startDate, endDate: value.endDate,
@@ -871,27 +1012,38 @@ export function HRModuleActivation() {
         dateLockPerMonth: value.dateLockPerMonth,
         backlogMonths: value.backlogMonths, backlogEndDate: value.backlogEndDate }];
     }));
-    safeSetLocalJson(`pa_module_activation_${year}`, settings);
-    savePersistedState(`pa_module_activation_${year}`, settings, {
+    const existingByGroup = loadPersistedState<Record<string, Record<string, Partial<Module>>>>(
+      `pa_module_activation_by_group_${year}`,
+      {},
+    );
+    const nextByGroup = {
+      ...existingByGroup,
+      [targetGroup]: settings,
+    };
+    safeSetLocalJson(`pa_module_activation_by_group_${year}`, nextByGroup);
+    savePersistedState(`pa_module_activation_by_group_${year}`, nextByGroup, {
       kind: "module-window",
       window: {
-        unitId: "ALL",
+        unitId: targetGroup,
         moduleId: id,
+        period: year,
         active: updated.active,
         startDate: updated.startDate,
         endDate: updated.endDate,
         activationFor: updated.activationFor,
+        updatedBy: activeUser.employeeId,
         extra: {
           dateLockPerMonth: updated.dateLockPerMonth,
           backlogMonths: updated.backlogMonths,
           backlogEndDate: updated.backlogEndDate,
+          activationFor: updated.activationFor,
         },
       },
       audit: {
         action: "Update",
         module: "Module Activation",
-        subModule: updated.label,
-        description: `Updated module activation ${updated.label} (${year}): active=${updated.active}, ${updated.startDate} to ${updated.endDate}`,
+        subModule: `${targetGroup} · ${updated.label}`,
+        description: `Updated module activation ${updated.label} for ${targetGroup} (${year}): active=${updated.active}, ${updated.startDate} to ${updated.endDate}`,
       },
     });
     window.dispatchEvent(new Event("pa-module-activation-updated"));
@@ -899,9 +1051,10 @@ export function HRModuleActivation() {
   };
 
   const toggleKpiChecklist = (key: keyof KpiHierarchyValidationChecklist) => {
+    const targetGroup = selectedGroupObj?.name ?? activeGroupName;
     setKpiChecklist((prev) => {
       const next = { ...prev, [key]: !prev[key] };
-      saveKpiValidationChecklist(year, next);
+      saveKpiValidationChecklist(year, next, targetGroup);
       return next;
     });
   };
@@ -928,13 +1081,135 @@ export function HRModuleActivation() {
 
   const activeCount = modules.filter((m) => m.active).length;
 
+  // Hitung headcount aktif per Company Group untuk ditampilkan pada Card pilihan Group (identik dengan /calibration/setting)
+  const activeUsersForHc = React.useMemo(() => {
+    return loadManagedUsers().filter((u) => !isExcludedFromAppraisalCalibration(u));
+  }, [masterTick]);
+
+  if (!selectedGroupObj) {
+    const groupTones: AnalyticsCardTone[] = ["navy", "teal", "emerald", "slate"];
+    return (
+      <div className="w-full flex flex-col gap-6">
+        <div className="flex items-center justify-between gap-4 flex-wrap rounded-2xl border border-indigo-100/80 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/60 px-6 py-5 shadow-sm">
+          <div>
+            <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">Module Activation</h1>
+            <p className="text-gray-500 text-sm">
+              Pilih Company Group untuk mengatur jadwal aktivasi modul yang berlaku secara live ke seluruh unit usaha di bawah group tersebut.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 bg-[#1A284F] text-white rounded-xl px-4 py-2.5 shadow-sm">
+            <select
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              className="bg-transparent text-white text-sm font-semibold outline-none cursor-pointer"
+            >
+              {YEARS.map((y) => (
+                <option key={y} value={y} className="text-gray-900">
+                  {y}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-4 h-4 text-white/70" />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-gray-500">
+            Pilih Company Group (tersinkron otomatis dari Master Company) untuk melakukan setup jadwal dan status aktivasi modul secara terpisah per Group.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {allGroups.map((grp, idx) => {
+              const spec = ANALYTICS_CARD_TONES[groupTones[idx % groupTones.length]];
+              const grpModules = loadLiveModuleActivationList(year, grp.name);
+              const grpActiveCount = grpModules.filter((m) => m.active).length;
+              const canonicalMemberSet = new Set(grp.unitNames.map((u) => canonicalizeCompanyUnitName(u)));
+              const groupHc = activeUsersForHc.filter((u) =>
+                canonicalMemberSet.has(canonicalizeCompanyUnitName(u.company)),
+              ).length;
+              return (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => setSearchParams({ group: grp.slug })}
+                  style={{ animationDelay: `${Math.min(idx, 8) * 50}ms` }}
+                  className={`group relative overflow-hidden text-left bg-gradient-to-br ${spec.gradient} border ${spec.border} rounded-2xl p-4 min-h-[132px] flex flex-col justify-between shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg pa-card-motion cursor-pointer`}
+                >
+                  <div
+                    className="pointer-events-none absolute -right-5 -bottom-6 w-24 h-24 rounded-full transition-transform duration-500 ease-out group-hover:scale-125"
+                    style={{ backgroundColor: `${spec.accentHex}0D` }}
+                  />
+                  <div className="flex items-start justify-between gap-2 relative z-10">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-gray-500 truncate">
+                        {grp.code} · {grp.unitNames.length} Unit Usaha
+                      </p>
+                      <p className="text-base font-extrabold text-[#111827] leading-snug mt-1">{grp.name}</p>
+                    </div>
+                    <div
+                      className="w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 shadow-sm transition-transform duration-300 ease-out group-hover:scale-110 group-hover:-rotate-3"
+                      style={{ backgroundColor: spec.accentHex }}
+                    >
+                      <Layers className="w-5 h-5" />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-4 relative z-10">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1A284F] tabular-nums">
+                        <Users className="w-3 h-3" /> HC: {groupHc}
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-white/80 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Active: {grpActiveCount}/{grpModules.length}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-[#1A284F] group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full flex flex-col gap-6">
+      {/* Back navigation + Group Unit Scope Banner */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setSearchParams({})}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-[#1A284F] hover:bg-gray-50 transition-colors shadow-xs cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Kembali ke Pilihan Company Group
+        </button>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {selectedGroupObj.unitNames.map((unitName) => (
+            <span
+              key={unitName}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#EBF2FA] text-[#2F5597] border border-[#C9DCF0]"
+            >
+              <Building2 className="w-3 h-3 shrink-0" />
+              {unitName}
+            </span>
+          ))}
+        </div>
+      </div>
+
       {/* Header */}
       <div className="flex items-center justify-between gap-4 flex-wrap rounded-2xl border border-indigo-100/80 bg-gradient-to-r from-indigo-50/70 via-white to-sky-50/60 px-6 py-5 shadow-sm">
         <div>
-          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">Module Activation</h1>
-          <p className="text-gray-500 text-sm">Control module access, activation period, and eligible positions</p>
+          <div className="flex items-center gap-2.5 flex-wrap mb-1">
+            <h1 className="text-[28px] font-bold text-[#1A284F]">Module Activation</h1>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#1A284F] text-white">
+              <Layers className="w-3.5 h-3.5" />
+              {selectedGroupObj.name}
+            </span>
+          </div>
+          <p className="text-gray-500 text-sm">
+            Pengaturan jadwal aktivasi modul untuk <strong>{selectedGroupObj.name}</strong> ({selectedGroupObj.unitNames.length} Unit Usaha)
+          </p>
         </div>
         <div className="flex items-center gap-3">
           {/* Summary pill */}

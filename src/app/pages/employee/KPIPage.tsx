@@ -80,7 +80,7 @@ import {
   type EditedKpiCellDiff,
   type KpiMonthState,
 } from "../shared/appraisalWorkflowStore";
-import { loadLiveModuleActivationList } from "../hr/ModuleActivation";
+import { getActiveAppraisalYear, loadLiveModuleActivationList } from "../hr/ModuleActivation";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
 import {
   cancelOwnKpiTrackingEditRequest,
@@ -4901,7 +4901,10 @@ function KPIWorkspace({
 
   const kpiMeasurementModuleInfo = (() => {
     try {
-      const mods = loadLiveModuleActivationList("2026");
+      const mods = loadLiveModuleActivationList(
+        getActiveAppraisalYear(),
+        isBusinessWorkspace && isDirectorMode ? groupName : activeUser.company,
+      );
       return mods.find(
         (m) =>
           m.id === "kpi-measurement" ||
@@ -5446,6 +5449,215 @@ function KPIWorkspace({
     });
   };
 
+  // Download Template (.xlsx) khusus KPI Tracking Personal:
+  // - 1 sheet saja ("KPI Tracking Personal", tanpa sheet Master Variable)
+  // - Otomatis terisi data KPI Setting yang sudah Validated dalam format tabel KPI Tracking
+  // - Baris Tracking per KPI hanya Actual & Target (tanpa % Pencapaian)
+  // - Tanpa kolom Total & Achievement
+  // - Kolom bulan lengkap Jan-{{tahun}} sampai Des-{{tahun}}
+  // - Disertai Note 1 & Note 2 di bawah tabel (otomatis diabaikan saat Upload)
+  const handleDownloadTrackingPersonalTemplate = () => {
+    if (isBusinessWorkspace) return;
+    const targetList = trackingKpiItems;
+    if (targetList.length === 0) {
+      toast.error("Belum ada data KPI Setting yang Validated untuk dibuatkan Template KPI Tracking Personal.");
+      return;
+    }
+    const activeYear = getActiveAppraisalYear();
+    const idShortMonths = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+    const templateMonthHeaders = idShortMonths.map((m) => `${m}-${activeYear}`);
+
+    const fixedHeaders = [
+      "No", "Perspektif", "KPI", "Satuan", "Formula Setahun", "Bobot", "Definisi", "Source",
+      "Baseline", "Target", "Polaritas", "Detail Formula", "Keterangan", "Periode Tracking", "Tracking",
+    ];
+    const allHeaders = [...fixedHeaders, ...templateMonthHeaders];
+    const totalColCount = allHeaders.length;
+    const colWidths = [
+      7, 16, 32, 14, 15, 10, 28, 18, 13, 13, 12, 28, 22, 16, 18,
+      ...templateMonthHeaders.map(() => 14),
+    ];
+
+    const rowsOut: StyledExcelCell[][] = [];
+    const merges: StyledExcelMerge[] = [];
+    const rowHeights: Record<number, number> = {};
+
+    // Baris Judul Template KPI Tracking Personal
+    const titleRowIdx = rowsOut.length;
+    rowsOut.push(
+      Array.from({ length: totalColCount }, (_, ci) => ({
+        value: ci === 0 ? `KPI Tracking Personal — Tahun ${activeYear} (${activeUser.name} · ${activeUser.employeeId})` : "",
+        style: {
+          bg: EXCEL_THEME.headerNavyBg,
+          fg: EXCEL_THEME.white,
+          bold: true,
+          fontSize: 12,
+          align: "left" as const,
+          vAlign: "center" as const,
+          borderColor: EXCEL_THEME.headerNavyBg,
+        },
+      })),
+    );
+    rowHeights[titleRowIdx] = 28;
+    merges.push({ sRow: titleRowIdx, sCol: 0, eRow: titleRowIdx, eCol: totalColCount - 1 });
+
+    // Header Tabel
+    const hdrIdx = rowsOut.length;
+    rowsOut.push(
+      allHeaders.map((h, ci) => ({
+        value: h,
+        style: {
+          bg: ci >= fixedHeaders.length ? EXCEL_THEME.headerSubNavyBg : EXCEL_THEME.headerNavyBg,
+          fg: EXCEL_THEME.white,
+          bold: true,
+          align: "center" as const,
+          vAlign: "center" as const,
+          borderColor: "334155",
+        },
+      })),
+    );
+    rowHeights[hdrIdx] = 28;
+
+    const dynamicSections = Array.from(new Set(targetList.map((k) => k.section || "A"))).sort();
+    const secPalette = ["1565C0", "1976D2", "00838F", "6A1B9A", "2E7D32", "EF6C00"];
+
+    dynamicSections.forEach((sec, sIdx) => {
+      const secKpis = targetList.filter((k) => (k.section || "A") === sec);
+      const first = secKpis[0];
+      const defTitle = sec === "A" ? "Objective KPI — Bobot 20%" : sec === "B" ? "Functional KPI — Bobot 80%" : `Section ${sec}`;
+      const secTitle = first?.sectionLabel
+        ? `${sec}. ${first.sectionLabel}${first.sectionBobot ? ` — Bobot ${first.sectionBobot}` : ""}`
+        : `${sec}. ${defTitle}`;
+      const secBg = secPalette[sIdx % secPalette.length];
+
+      const bannerIdx = rowsOut.length;
+      rowsOut.push(
+        Array.from({ length: totalColCount }, (_, ci) => ({
+          value: ci === 0 ? secTitle : "",
+          style: { bg: secBg, fg: EXCEL_THEME.white, bold: true, align: "left" as const, vAlign: "center" as const, borderColor: secBg },
+        })),
+      );
+      rowHeights[bannerIdx] = 24;
+      merges.push({ sRow: bannerIdx, sCol: 0, eRow: bannerIdx, eCol: totalColCount - 1 });
+
+      secKpis.forEach((kpi, kIdx) => {
+        const nonComputedSubs = kpi.subRows.filter((sr) => !sr.compute);
+        const rs = nonComputedSubs.length;
+        if (rs === 0) return;
+        const startRow = rowsOut.length;
+        const pTrack = deriveTrackingPeriodeLabel(kpi.satuan, kpi.trackingPeriod);
+        const maskRowExport = Boolean(maskConfidentialNetProfit && isSectionANetProfitRow(kpi));
+
+        nonComputedSubs.forEach((sub, subOutIdx) => {
+          const isTargetRow = sub.label.trim().toLowerCase().startsWith("target");
+          const rowBg = isTargetRow ? "F8FAFC" : kIdx % 2 === 0 ? EXCEL_THEME.zebraEven : EXCEL_THEME.zebraOdd;
+          const fixedVals = [
+            kpi.no, kpi.perspektif, kpi.kpi, kpi.satuan, kpi.formula, kpi.bobot,
+            kpi.definisi, kpi.source,
+            maskRowExport ? "confidential" : kpi.baseline2025,
+            maskRowExport ? "confidential" : kpi.target2026,
+            kpi.polaritas, kpi.detailFormula, kpi.keterangan || "—", pTrack,
+          ];
+          const fixedCells: StyledExcelCell[] = fixedVals.map((val, fIdx) => ({
+            value: subOutIdx === 0 ? val : "",
+            style: { ...inferSystemCellStyle(fixedHeaders[fIdx], val, kIdx), vAlign: "top", textFormat: true },
+          }));
+
+          const trackingLabelCell: StyledExcelCell = {
+            value: sub.label,
+            style: {
+              bg: rowBg,
+              fg: isTargetRow ? "475569" : EXCEL_THEME.headerNavyBg,
+              bold: !isTargetRow,
+              align: "left",
+            },
+          };
+
+          const mCells: StyledExcelCell[] = MONTH_OPTIONS.map((sysMonthLbl, mIdx) => {
+            if (maskRowExport) {
+              return {
+                value: subOutIdx === 0 ? "confidential" : "",
+                style: { bg: "FEF3C7", fg: "B45309", bold: true, align: "center", vAlign: "center", textFormat: true },
+              };
+            }
+            if (isMonthBlockedForKpi(kpi, mIdx)) {
+              return {
+                value: "Inactive",
+                style: { bg: "F1F5F9", fg: "94A3B8", italic: true, align: "center", vAlign: "center", textFormat: true },
+              };
+            }
+            const prefilledTarget = resolveKpiMonthTarget(kpi, sysMonthLbl) || kpi.target2026 || "";
+            const val = isTargetRow ? prefilledTarget : "";
+            return {
+              value: val,
+              style: {
+                bg: isTargetRow ? "EFF6FF" : "FFFFFF",
+                fg: isTargetRow ? "1E40AF" : EXCEL_THEME.textDark,
+                bold: isTargetRow,
+                align: "center",
+                textFormat: true,
+              },
+            };
+          });
+
+          const curIdx = rowsOut.length;
+          rowsOut.push([...fixedCells, trackingLabelCell, ...mCells]);
+          rowHeights[curIdx] = 22;
+        });
+
+        if (rs > 1) {
+          for (let ci = 0; ci < 14; ci++) {
+            merges.push({ sRow: startRow, sCol: ci, eRow: startRow + rs - 1, eCol: ci });
+          }
+          if (maskRowExport) {
+            for (let mIdx = 0; mIdx < templateMonthHeaders.length; mIdx++) {
+              const colIdx = 15 + mIdx;
+              merges.push({ sRow: startRow, sCol: colIdx, eRow: startRow + rs - 1, eCol: colIdx });
+            }
+          }
+        }
+      });
+    });
+
+    // Tambahkan baris spasi + Info Note 1 & Note 2 di bawah tabel (diabaikan otomatis saat Upload)
+    const spacerIdx = rowsOut.length;
+    rowsOut.push([{ value: "" }]);
+    rowHeights[spacerIdx] = 12;
+
+    const noteRows = [
+      "Catatan Penting Pengisian Template KPI Tracking Personal:",
+      "1. Format penulisan Actual harus sesuai format penulisan Target (termasuk titik atau koma jika ada);",
+      "2. Silahkan hapus kolom Bulan lainnya jika tidak diperlukan.",
+    ];
+    noteRows.forEach((noteText, nIdx) => {
+      const rI = rowsOut.length;
+      rowsOut.push(
+        Array.from({ length: totalColCount }, (_, ci) => ({
+          value: ci === 0 ? noteText : "",
+          style: {
+            bg: nIdx === 0 ? "FEF3C7" : "FFFBEB",
+            fg: "92400E",
+            bold: nIdx === 0,
+            align: "left" as const,
+            vAlign: "center" as const,
+            wrap: true,
+            borderColor: "FDE68A",
+          },
+        })),
+      );
+      rowHeights[rI] = 22;
+      merges.push({ sRow: rI, sCol: 0, eRow: rI, eCol: totalColCount - 1 });
+    });
+
+    exportStyledXLSX(`Template_KPI_Tracking_Personal_${activeUser.employeeId}_${activeYear}.xlsx`, {
+      sheetName: "KPI Tracking Personal",
+      colWidths,
+      rowHeights,
+      rows: rowsOut,
+      merges,
+    });
+  };
+
   const handleImport = async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
@@ -5454,27 +5666,141 @@ function KPIWorkspace({
 
       const hdrRowIdx = matrix.findIndex((r) => r.some((c) => /^no$/i.test(c.trim())) && r.some((c) => /^tracking$/i.test(c.trim())));
       if (hdrRowIdx < 0) {
-        toast.error("Format kolom tidak dikenali. Gunakan file hasil Download dari KPI Tracking.");
+        toast.error("Format kolom tidak dikenali. Gunakan Template (.xlsx) atau file hasil Download dari KPI Tracking.");
         return;
       }
       const headers = matrix[hdrRowIdx].map((h) => h.trim());
       const noIdx = headers.findIndex((h) => /^no$/i.test(h));
       const trackingColIdx = headers.findIndex((h) => /^tracking$/i.test(h));
       const totalIdx = headers.findIndex((h) => /^total$/i.test(h));
+      const achIdx = headers.findIndex((h) => /^achievement$/i.test(h));
       const monthStartIdx = trackingColIdx + 1;
-      const monthEndIdx = totalIdx > monthStartIdx ? totalIdx : headers.length - 1;
+      const monthEndIdx =
+        totalIdx > monthStartIdx
+          ? totalIdx
+          : achIdx > monthStartIdx
+          ? achIdx
+          : headers.length;
       const rawMonthCols = headers.slice(monthStartIdx, monthEndIdx).filter(Boolean);
 
-      // Normalisasi label bulan (mis. "Jan 2026" -> "Jan-26" atau "Jan-26" tetap "Jan-26")
+      // Normalisasi label bulan (mendukung "Jan-2026".."Des-2026", "Mei-2026", "Agu-2026", "Okt-2026", "Jan-26".."Dec-26")
       const normalizeImportedMonthLabel = (rawLbl: string): string => {
         const clean = rawLbl.trim();
         if (MONTH_OPTIONS.includes(clean)) return clean;
-        const mMatch = clean.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i);
-        if (mMatch) {
-          const cap = mMatch[1][0].toUpperCase() + mMatch[1].slice(1, 3).toLowerCase();
-          return `${cap}-26`;
-        }
+        const prefix = clean.split(/[-\s/]/)[0]?.toLowerCase() ?? "";
+        const mapIdEn: Record<string, string> = {
+          jan: "Jan-26", januari: "Jan-26",
+          feb: "Feb-26", februari: "Feb-26",
+          mar: "Mar-26", maret: "Mar-26",
+          apr: "Apr-26", april: "Apr-26",
+          may: "May-26", mei: "May-26",
+          jun: "Jun-26", juni: "Jun-26",
+          jul: "Jul-26", juli: "Jul-26",
+          aug: "Aug-26", agu: "Aug-26", agustus: "Aug-26",
+          sep: "Sep-26", september: "Sep-26",
+          oct: "Oct-26", okt: "Oct-26", oktober: "Oct-26",
+          nov: "Nov-26", november: "Nov-26",
+          dec: "Dec-26", des: "Dec-26", desember: "Dec-26",
+        };
+        if (mapIdEn[prefix]) return mapIdEn[prefix];
         return clean;
+      };
+
+      // Validasi format penulisan Actual terhadap Target (titik ribuan, koma desimal, warna, rasio, satuan %)
+      const validateActualMatchesTargetFormat = (
+        rawActual: string,
+        rawTarget: string,
+        kpiObj: KPIItem,
+        subIdx: number,
+      ): { ok: true; normalizedValue: string } | { ok: false; reason: string } => {
+        const cleanAct = rawActual.trim();
+        const cleanTgt = rawTarget.trim();
+        const isColorKpi =
+          kpiObj.subRows.some((sr) => sr.compute?.type === "color_band") ||
+          isKnownKpiColorBandValue(cleanTgt);
+        if (isColorKpi) {
+          const normCol = normalizeKpiColorBandValue(cleanAct);
+          if (!normCol || !isKnownKpiColorBandValue(cleanAct)) {
+            return {
+              ok: false,
+              reason: `Indikator mode Warna mengharuskan nilai "Biru", "Merah", atau "Hitam" sesuai Target "${cleanTgt || "Biru"}" (nilai di-upload: "${cleanAct}").`,
+            };
+          }
+          return { ok: true, normalizedValue: normCol };
+        }
+
+        const ratioScoreSub = kpiObj.subRows.find((sr) => sr.compute?.type === "ratio_score");
+        const isRatioSubInput =
+          ratioScoreSub?.compute?.type === "ratio_score" &&
+          (subIdx === ratioScoreSub.compute.negIdx || subIdx === ratioScoreSub.compute.posIdx);
+        if (!isRatioSubInput && parseKpiRatioParts(cleanTgt) !== null) {
+          if (parseKpiRatioParts(cleanAct) === null) {
+            return {
+              ok: false,
+              reason: `Format Actual "${cleanAct}" harus menggunakan format rasio angka:angka sesuai Target "${cleanTgt}".`,
+            };
+          }
+          return { ok: true, normalizedValue: cleanAct };
+        }
+
+        const parsedNum = parseFlexibleKpiNumber(cleanAct);
+        if (parsedNum === null) {
+          return {
+            ok: false,
+            reason: `Nilai Actual "${cleanAct}" bukan format angka valid sesuai Target "${cleanTgt || kpiObj.target2026}".`,
+          };
+        }
+
+        // Periksa konsistensi pemisah titik (.) dan koma (,) terhadap Target acuan
+        const tgtSample = (cleanTgt || kpiObj.target2026 || "").replace(/%/g, "").trim();
+        const tgtRef = tgtSample.includes("-") && parseStabilizeRange(cleanTgt)
+          ? (parseStabilizeRange(cleanTgt)?.rawLo ?? tgtSample).replace(/%/g, "").trim()
+          : tgtSample;
+        const actBody = cleanAct.replace(/%/g, "").replace(/^[+-]/, "").trim();
+
+        const tgtUsesIdThousandsDot =
+          /\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(tgtRef) && (!tgtRef.includes(",") || tgtRef.lastIndexOf(",") > tgtRef.lastIndexOf("."));
+        const tgtUsesCommaDecimal =
+          tgtRef.includes(",") && (!tgtRef.includes(".") || tgtRef.lastIndexOf(",") > tgtRef.lastIndexOf(".")) &&
+          !(tgtRef.split(",").length > 2 && tgtRef.split(",").slice(1).every((p) => p.length === 3));
+        const tgtUsesDotDecimal =
+          tgtRef.includes(".") && !tgtUsesIdThousandsDot;
+
+        if (tgtUsesIdThousandsDot) {
+          if (actBody.includes(",") && actBody.split(",").length === 2 && actBody.split(",")[1]?.length === 3 && !actBody.includes(".")) {
+            return {
+              ok: false,
+              reason: `Format Actual "${cleanAct}" menggunakan koma untuk ribuan, padahal Target "${cleanTgt}" menggunakan titik (.) sebagai pemisah ribuan.`,
+            };
+          }
+          const absVal = Math.abs(parsedNum);
+          if (absVal >= 1000 && !actBody.includes(".")) {
+            return {
+              ok: false,
+              reason: `Format Actual "${cleanAct}" belum menyertakan titik (.) pemisah ribuan sesuai format Target "${cleanTgt}".`,
+            };
+          }
+        }
+        if (tgtUsesCommaDecimal && actBody.includes(".") && !actBody.includes(",")) {
+          const parts = actBody.split(".");
+          const looksLikeDecimalDot = !(parts[0] !== "0" && parts[0].length <= 3 && parts[1]?.length === 3);
+          if (looksLikeDecimalDot) {
+            return {
+              ok: false,
+              reason: `Format Actual "${cleanAct}" menggunakan titik (.) untuk desimal, padahal Target "${cleanTgt}" menggunakan koma (,) untuk desimal.`,
+            };
+          }
+        }
+        if (tgtUsesDotDecimal && actBody.includes(",") && !actBody.includes(".")) {
+          return {
+            ok: false,
+            reason: `Format Actual "${cleanAct}" menggunakan koma (,) untuk desimal, padahal Target "${cleanTgt}" menggunakan titik (.) untuk desimal.`,
+          };
+        }
+
+        const shouldAppendPct = isPercentSatuan(kpiObj.satuan) || cleanTgt.endsWith("%");
+        const finalVal = shouldAppendPct && !cleanAct.endsWith("%") ? `${cleanAct}%` : cleanAct;
+        return { ok: true, normalizedValue: finalVal };
       };
 
       const nextMonths: MonthEntry[] = [...months];
@@ -5482,35 +5808,51 @@ function KPIWorkspace({
       nextMonths.forEach((m) => { labelToMonthId[m.label] = m.id; });
 
       const targetList = isBusinessWorkspace ? businessTrackingItems : trackingKpiItems;
+      const baseCells = isBusinessWorkspace ? businessCellsMap : cellsMap;
+      const newCellsMap: Record<string, Record<CellKey, string>> = { ...baseCells };
+      const kpiByNo = new Map(targetList.map((k) => [k.no, k]));
+
+      // Daftarkan bulan yang diimpor (hanya tambahkan bulan baru ke tabel jika memiliki minimal 1 nilai Actual valid)
+      const pendingMonthMeta: Record<string, { id: string; prefilled: Record<CellKey, string>; hasActual: boolean }> = {};
       rawMonthCols.forEach((rawM) => {
         const normLbl = normalizeImportedMonthLabel(rawM);
         if (!MONTH_OPTIONS.includes(normLbl)) return;
         if (!labelToMonthId[normLbl]) {
           const newId = normLbl.toLowerCase().replace(/[^a-z0-9]/g, "");
           const pre = getPrefilledCells(normLbl, targetList);
-          nextMonths.push({ id: newId, label: normLbl, cells: pre });
-          labelToMonthId[normLbl] = newId;
+          pendingMonthMeta[normLbl] = { id: newId, prefilled: pre, hasActual: false };
         }
       });
 
-      const baseCells = isBusinessWorkspace ? businessCellsMap : cellsMap;
-      const newCellsMap: Record<string, Record<CellKey, string>> = { ...baseCells };
-      const kpiByNo = new Map(targetList.map((k) => [k.no, k]));
-
       let currentKpiNo = "";
       const subRowCounter: Record<string, number> = {};
+      const validationIssues: string[] = [];
+      let importedValidCells = 0;
 
       for (let ri = hdrRowIdx + 1; ri < matrix.length; ri++) {
         const r = matrix[ri];
         if (r.every((c) => !String(c ?? "").trim())) continue;
-        // Abaikan baris Section Banner & baris Summary bawah
+        // Abaikan baris Section Banner, Summary bawah, dan Catatan / Petunjuk Pengisian di bawah tabel
         const firstVal = String(r[noIdx] ?? "").trim();
         const trackingLabel = String(r[trackingColIdx] ?? "").trim();
+        if (
+          /^catatan(\s*penting)?/i.test(firstVal) ||
+          /^\d+\.\s*(format\s+penulisan\s+actual|silahkan\s+hapus\s+kolom\s+bulan)/i.test(firstVal) ||
+          /^note\b/i.test(firstVal)
+        ) {
+          currentKpiNo = "";
+          continue;
+        }
         if (/^[A-Z]\.\s+/i.test(firstVal) && !trackingLabel) continue;
         if (/^(total kpi|total bobot|total nilai)/i.test(firstVal) || /\(section [A-Z]\)/i.test(firstVal)) continue;
 
         if (firstVal && kpiByNo.has(firstVal)) {
           currentKpiNo = firstVal;
+          subRowCounter[currentKpiNo] = 0;
+        } else if (firstVal && !kpiByNo.has(firstVal)) {
+          validationIssues.push(`Baris Excel #${ri + 1}: Nomor KPI "${firstVal}" tidak ditemukan pada KPI Setting yang Validated.`);
+          currentKpiNo = "";
+          continue;
         }
         if (!currentKpiNo) continue;
         const kpiObj = kpiByNo.get(currentKpiNo);
@@ -5518,25 +5860,71 @@ function KPIWorkspace({
 
         let si = subRowCounter[currentKpiNo] ?? 0;
         if (trackingLabel) {
-          const matchedSi = kpiObj.subRows.findIndex((sr) => sr.label.toLowerCase() === trackingLabel.toLowerCase());
+          const matchedSi = kpiObj.subRows.findIndex((sr) => sr.label.trim().toLowerCase() === trackingLabel.toLowerCase());
           if (matchedSi >= 0) si = matchedSi;
         }
         subRowCounter[currentKpiNo] = si + 1;
 
         const subDef = kpiObj.subRows[si];
         if (!subDef || subDef.compute) continue; // baris % Pencapaian dihitung otomatis
+        const isTargetSubRow = subDef.label.trim().toLowerCase().startsWith("target");
+        if (!isBusinessWorkspace && isTargetSubRow) {
+          // Pada KPI Tracking Personal, baris Target selalu dikunci mengikuti KPI Setting Validated
+          continue;
+        }
         if (readOnlyPersonalSectionA && (kpiObj.section || "A").toUpperCase() === "A") continue; // Section A hanya di-track oleh Direktur Operasional RSUP Group
 
         rawMonthCols.forEach((rawM, li) => {
           const normLbl = normalizeImportedMonthLabel(rawM);
-          const mId = labelToMonthId[normLbl];
+          if (!MONTH_OPTIONS.includes(normLbl)) {
+            const rawCellCheck = String(r[monthStartIdx + li] ?? "").trim();
+            if (rawCellCheck) {
+              validationIssues.push(`Kolom Bulan "${rawM}" tidak dikenali (gunakan format Jan-${getActiveAppraisalYear()} s/d Des-${getActiveAppraisalYear()}).`);
+            }
+            return;
+          }
+          const mId = labelToMonthId[normLbl] ?? pendingMonthMeta[normLbl]?.id;
           if (!mId) return;
           if (isMonthBlockedForKpi(kpiObj, normLbl)) return;
           const cellVal = String(r[monthStartIdx + li] ?? "").trim();
+          if (!cellVal || /^inactive$/i.test(cellVal) || /^confidential$/i.test(cellVal)) return;
+
+          if (!isBusinessWorkspace && validatedMonthLabels.has(normLbl)) {
+            validationIssues.push(
+              `KPI #${kpiObj.no} (${kpiObj.kpi.split("\n")[0]}) [${normLbl}]: Bulan ${normLbl} sudah berstatus Validated sehingga tidak dapat ditimpa.`,
+            );
+            return;
+          }
+
+          const expectedTarget = resolveKpiMonthTarget(kpiObj, normLbl) || kpiObj.target2026 || "";
+          const fmtRes = validateActualMatchesTargetFormat(cellVal, expectedTarget, kpiObj, si);
+          if (!fmtRes.ok) {
+            validationIssues.push(
+              `KPI #${kpiObj.no} (${kpiObj.kpi.split("\n")[0]}) [${normLbl} — ${subDef.label}]: ${fmtRes.reason}`,
+            );
+            return;
+          }
+
+          if (pendingMonthMeta[normLbl]) {
+            pendingMonthMeta[normLbl].hasActual = true;
+            if (!newCellsMap[mId]) {
+              newCellsMap[mId] = { ...pendingMonthMeta[normLbl].prefilled };
+            }
+          }
           if (!newCellsMap[mId]) newCellsMap[mId] = {} as Record<CellKey, string>;
-          newCellsMap[mId][ck(currentKpiNo, si)] = cellVal;
+          newCellsMap[mId][ck(currentKpiNo, si)] = fmtRes.normalizedValue;
+          importedValidCells += 1;
         });
       }
+
+      Object.entries(pendingMonthMeta).forEach(([normLbl, meta]) => {
+        if (meta.hasActual && !labelToMonthId[normLbl]) {
+          nextMonths.push({ id: meta.id, label: normLbl, cells: newCellsMap[meta.id] ?? meta.prefilled });
+          labelToMonthId[normLbl] = meta.id;
+        }
+      });
+      // Urutkan bulan sesuai urutan kronologis Jan..Dec
+      nextMonths.sort((a, b) => MONTH_OPTIONS.indexOf(a.label) - MONTH_OPTIONS.indexOf(b.label));
 
       hasUserMutatedTrackingRef.current = true;
       setMonths(nextMonths);
@@ -5546,13 +5934,39 @@ function KPIWorkspace({
       } else {
         setCellsMap(newCellsMap);
       }
-      toast.success("Data KPI Tracking berhasil di-upload dan disimpan.");
+
+      if (validationIssues.length > 0) {
+        const uniqueIssues = Array.from(new Set(validationIssues));
+        setUploadValidationReport({
+          fileName: file.name,
+          importedCount: importedValidCells,
+          issues: uniqueIssues,
+        });
+        toast.warning(
+          `Upload selesai dengan ${uniqueIssues.length} catatan validasi format (${importedValidCells} sel valid tersimpan). Periksa detail notifikasi di atas tabel.`,
+        );
+      } else if (importedValidCells > 0) {
+        setUploadValidationReport(null);
+        toast.success(`${importedValidCells} nilai Actual KPI Tracking berhasil di-upload dan disimpan.`);
+      } else {
+        setUploadValidationReport({
+          fileName: file.name,
+          importedCount: 0,
+          issues: ["Tidak ditemukan nilai Actual yang terisi pada file Excel yang di-upload."],
+        });
+        toast.warning("Tidak ditemukan nilai Actual yang terisi pada file Excel.");
+      }
     } catch {
       toast.error("Gagal membaca file Excel KPI Tracking.");
     }
   };
 
   const [showEvidenceWarn, setShowEvidenceWarn] = useState(false);
+  const [uploadValidationReport, setUploadValidationReport] = useState<{
+    fileName: string;
+    importedCount: number;
+    issues: string[];
+  } | null>(null);
   const [isTableFullscreen, setIsTableFullscreen] = useState(false);
   const isTableFullscreenRef = useRef(false);
   const [tableScale, setTableScale] = useState<KpiTableScale>("md");
@@ -5975,9 +6389,48 @@ function KPIWorkspace({
               </Tooltip>
             </>
           )}
-          {isCurrentTabValidated && <ExportImportButton onExport={handleExport} onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined} />}
+          {isCurrentTabValidated && (
+            <ExportImportButton
+              onExport={handleExport}
+              onDownloadTemplate={!isBusinessWorkspace ? handleDownloadTrackingPersonalTemplate : undefined}
+              onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined}
+            />
+          )}
         </div>
       </div>
+
+      {/* Notifikasi Hasil Validasi Upload Template KPI Tracking */}
+      {uploadValidationReport && (
+        <div className="flex items-start gap-3 px-4 py-3.5 rounded-xl border border-amber-300 bg-amber-50/95 shadow-xs">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-sm font-bold text-amber-900">
+                Notifikasi Validasi Upload KPI Tracking — {uploadValidationReport.fileName}
+              </p>
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white border border-amber-200 text-amber-800">
+                {uploadValidationReport.importedCount} sel valid tersimpan · {uploadValidationReport.issues.length} perlu diperbaiki
+              </span>
+            </div>
+            <p className="text-xs text-amber-800 mt-1">
+              Sel berikut dilewati karena format penulisan <strong>Actual</strong> belum sesuai dengan format <strong>Target</strong> (termasuk pemisah titik <code>.</code> atau koma <code>,</code>):
+            </p>
+            <ul className="mt-2 list-disc pl-4 space-y-1 text-xs text-amber-900 max-h-44 overflow-y-auto">
+              {uploadValidationReport.issues.map((msg, idx) => (
+                <li key={idx}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadValidationReport(null)}
+            className="text-amber-700 hover:text-amber-950 p-1 rounded-lg hover:bg-amber-100 transition-colors shrink-0"
+            title="Tutup notifikasi"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <ModuleApprovalStatusBar
         module="KPI"
@@ -6386,7 +6839,12 @@ function KPIWorkspace({
                   </>
                 )}
                 {isTableFullscreen && isCurrentTabValidated && (
-                  <ExportImportButton onExport={handleExport} onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined} size="sm" />
+                  <ExportImportButton
+                    onExport={handleExport}
+                    onDownloadTemplate={!isBusinessWorkspace ? handleDownloadTrackingPersonalTemplate : undefined}
+                    onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined}
+                    size="sm"
+                  />
                 )}
               </div>
             </div>

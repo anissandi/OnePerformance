@@ -3,10 +3,25 @@ import React, { useEffect, useRef, useState } from "react";
 import { useBlocker } from "react-router";
 import { Plus, Trash2, Eye, CheckCircle2, FileText, Edit3, Send, Info, AlertTriangle } from "lucide-react";
 import {
+  SMART_GOAL_COLORS,
   formatSmartGoalAttainableVertical,
+  formatSmartGoalBuktiVertical,
+  formatSmartGoalMeasurableVertical,
+  formatSmartGoalTargetSummaryFromPoints,
+  formatSmartGoalTimely,
+  getSmartGoalMonthYearOptions,
   loadSubmittedGoals,
+  normalizeSmartGoalsList,
+  normalizeSmartGoalColor,
   parseSmartGoalAttainablePoints,
+  parseSmartGoalBuktiPoints,
+  parseSmartGoalMeasurablePoints,
+  parseSmartGoalTimely,
+  sanitizeSmartGoalNumericString,
   saveSubmittedGoals,
+  type SmartGoalMeasurablePoint,
+  type SmartGoalPolaritas,
+  type SmartGoalTargetFormat,
 } from "../shared/smartGoalsStore";
 import { loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
 import { loadManagedUsers, useAuthStore, type ManagedUser } from "../../store/authStore";
@@ -19,6 +34,7 @@ import ExportImportButton from "../../components/ExportImportButton";
 import { EXCEL_THEME, exportStyledXLSX, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../utils/excelUtils";
 import { toast } from "sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip";
+import { getActiveAppraisalYear } from "../hr/ModuleActivation";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -40,13 +56,25 @@ export interface SmartGoal {
   bukti: string;
   target: string;
   actionPlans: ActionPlan[];
+  measurablePoints?: SmartGoalMeasurablePoint[];
+  timelyStartMonth?: string;
+  timelyEndMonth?: string;
+  timelyNote?: string;
+  buktiPoints?: string[];
 }
 
 type View = "input" | "preview" | "results";
 
 // ─── Row definitions ──────────────────────────────────────────────────────────
 
-export type RowKey = keyof Omit<SmartGoal, "id" | "label" | "actionPlans">;
+export type RowKey =
+  | "specific"
+  | "measurable"
+  | "attainable"
+  | "relevant"
+  | "timely"
+  | "bukti"
+  | "target";
 
 export interface RowDef {
   key: RowKey;
@@ -175,7 +203,30 @@ const newGoal = (idx: number): SmartGoal => ({
   bukti: "",
   target: "",
   actionPlans: [{ id: Date.now() + _apId++ * 1000, description: "" }],
+  measurablePoints: [
+    {
+      id: Date.now() + _apId++ * 1000,
+      prefixText: "",
+      targetFormat: "numeric",
+      targetValue: "",
+      suffixText: "",
+      polaritas: "Maximize",
+    },
+  ],
+  timelyStartMonth: "",
+  timelyEndMonth: "",
+  timelyNote: "",
+  buktiPoints: [""],
 });
+
+const COLOR_CHIP_CLASS: Record<string, string> = {
+  Emas: "bg-amber-100 text-amber-900 border-amber-300",
+  Biru: "bg-blue-100 text-blue-800 border-blue-300",
+  Hijau: "bg-emerald-100 text-emerald-800 border-emerald-300",
+  Merah: "bg-red-100 text-red-800 border-red-300",
+  Kuning: "bg-yellow-100 text-yellow-900 border-yellow-300",
+  Hitam: "bg-slate-800 text-white border-slate-900",
+};
 
 // ─── Shared Table ─────────────────────────────────────────────────────────────
 
@@ -186,6 +237,7 @@ function SmartTable({
   canEdit = true,
   canDelete = true,
   onUpdate,
+  onPatchGoal,
   onAdd,
   onRemove,
   onSyncAttainablePlans,
@@ -196,10 +248,14 @@ function SmartTable({
   canEdit?: boolean;
   canDelete?: boolean;
   onUpdate?: (id: number, key: RowKey, val: string) => void;
+  onPatchGoal?: (id: number, patch: Partial<SmartGoal>) => void;
   onAdd?: () => void;
   onRemove?: (id: number) => void;
   onSyncAttainablePlans?: (id: number, points: string[]) => void;
 }) {
+  const activeYear = getActiveAppraisalYear();
+  const monthYearOptions = getSmartGoalMonthYearOptions(activeYear);
+
   const parseAttainablePoints = (g: SmartGoal): string[] => {
     if (Array.isArray(g.actionPlans) && g.actionPlans.length > 0) {
       return g.actionPlans.map((ap) => ap.description ?? "");
@@ -213,11 +269,38 @@ function SmartTable({
     return parts.length > 0 ? parts : [""];
   };
 
+  const getEditableMeasurablePoints = (g: SmartGoal): SmartGoalMeasurablePoint[] => {
+    if (Array.isArray(g.measurablePoints) && g.measurablePoints.length > 0) {
+      return g.measurablePoints;
+    }
+    const parsed = parseSmartGoalMeasurablePoints(g);
+    if (parsed.length > 0) return parsed;
+    const legacyColor = normalizeSmartGoalColor(g.target);
+    return [
+      {
+        id: Number(g.id || 1) * 10000 + 1,
+        prefixText: g.measurable || "",
+        targetFormat: legacyColor ? "color" : "numeric",
+        targetValue: legacyColor || sanitizeSmartGoalNumericString(g.target || ""),
+        suffixText: "",
+        polaritas: legacyColor ? undefined : "Maximize",
+      },
+    ];
+  };
+
+  const getEditableBuktiPoints = (g: SmartGoal): string[] => {
+    if (Array.isArray(g.buktiPoints) && g.buktiPoints.length > 0) {
+      return g.buktiPoints;
+    }
+    const parsed = parseSmartGoalBuktiPoints(g);
+    return parsed.length > 0 ? parsed : [""];
+  };
+
   return (
     <div className="overflow-x-auto rounded-none">
       <table
         className="border-collapse w-full text-sm"
-        style={{ minWidth: `${Math.max(700, 260 + goals.length * 240)}px` }}
+        style={{ minWidth: `${Math.max(780, 260 + goals.length * 320)}px` }}
       >
         {/* Header */}
         <thead>
@@ -285,7 +368,297 @@ function SmartTable({
               {/* Goal input cells */}
               {goals.map((g) => (
                 <td key={g.id} className={`border-2 border-black align-top px-3 py-3 ${row.key === "target" ? "bg-blue-50/60" : "bg-white"}`}>
-                  {row.key === "attainable" ? (
+                  {row.key === "measurable" ? (
+                    (() => {
+                      const mPts = getEditableMeasurablePoints(g);
+                      const commitMPts = (nextPts: SmartGoalMeasurablePoint[]) => {
+                        const cleaned =
+                          nextPts.length > 0
+                            ? nextPts
+                            : [
+                                {
+                                  id: Date.now(),
+                                  prefixText: "",
+                                  targetFormat: "numeric" as SmartGoalTargetFormat,
+                                  targetValue: "",
+                                  suffixText: "",
+                                  polaritas: "Maximize" as SmartGoalPolaritas,
+                                },
+                              ];
+                        const measurableStr = formatSmartGoalMeasurableVertical(cleaned);
+                        const targetStr = formatSmartGoalTargetSummaryFromPoints(cleaned);
+                        if (onPatchGoal) {
+                          onPatchGoal(g.id, {
+                            measurablePoints: cleaned,
+                            measurable: measurableStr,
+                            target: targetStr,
+                          });
+                        } else {
+                          onUpdate?.(g.id, "measurable", measurableStr);
+                          onUpdate?.(g.id, "target", targetStr);
+                        }
+                      };
+
+                      if (editable && canEdit) {
+                        return (
+                          <div className="flex flex-col gap-2.5">
+                            {mPts.map((pt, idx) => {
+                              const isColor = pt.targetFormat === "color";
+                              const pol = pt.polaritas === "Minimize" ? "Minimize" : "Maximize";
+                              return (
+                                <div
+                                  key={pt.id ?? idx}
+                                  className="rounded-lg border border-slate-200 bg-slate-50/50 p-2 flex flex-col gap-1.5"
+                                >
+                                  <div className="flex items-start gap-1.5">
+                                    <span className="mt-1.5 shrink-0 text-xs font-bold text-[#1A284F] w-4 text-right">
+                                      {idx + 1}.
+                                    </span>
+                                    <input
+                                      value={pt.prefixText}
+                                      onChange={(e) => {
+                                        const next = [...mPts];
+                                        next[idx] = { ...pt, prefixText: e.target.value };
+                                        commitMPts(next);
+                                      }}
+                                      placeholder="Uraian ukuran (mis. Meningkatkan produksi)"
+                                      className="flex-1 min-w-[120px] text-xs border border-gray-200 rounded-md px-2 py-1 outline-none focus:border-[#1A284F] bg-white text-gray-800"
+                                    />
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          mPts.length <= 1 &&
+                                          !pt.prefixText &&
+                                          !pt.targetValue &&
+                                          !pt.suffixText
+                                        }
+                                        onClick={() =>
+                                          commitMPts(
+                                            mPts.length > 1
+                                              ? mPts.filter((_, i) => i !== idx)
+                                              : [
+                                                  {
+                                                    id: Date.now(),
+                                                    prefixText: "",
+                                                    targetFormat: "numeric",
+                                                    targetValue: "",
+                                                    suffixText: "",
+                                                    polaritas: "Maximize",
+                                                  },
+                                                ],
+                                          )
+                                        }
+                                        title="Hapus poin measurable"
+                                        className="mt-1 text-gray-400 hover:text-red-500 disabled:opacity-30 disabled:cursor-not-allowed transition-colors shrink-0"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="pl-5 flex flex-wrap items-center gap-1.5">
+                                    <span className="text-[11px] font-semibold text-gray-700 shrink-0">
+                                      Target:
+                                    </span>
+                                    <select
+                                      value={pt.targetFormat}
+                                      onChange={(e) => {
+                                        const nextFmt = e.target.value as SmartGoalTargetFormat;
+                                        const next = [...mPts];
+                                        next[idx] = {
+                                          ...pt,
+                                          targetFormat: nextFmt,
+                                          targetValue:
+                                            nextFmt === "color"
+                                              ? normalizeSmartGoalColor(pt.targetValue) || "Hijau"
+                                              : sanitizeSmartGoalNumericString(pt.targetValue),
+                                          polaritas: nextFmt === "numeric" ? pol : undefined,
+                                        };
+                                        commitMPts(next);
+                                      }}
+                                      title="Pilih tipe target (Angka / Warna)"
+                                      className="text-[11px] font-semibold rounded-md border border-slate-200 bg-white px-1.5 py-1 text-slate-700 outline-none focus:border-[#1A284F] cursor-pointer"
+                                    >
+                                      <option value="numeric">Numeric</option>
+                                      <option value="color">Color</option>
+                                    </select>
+
+                                    {isColor ? (
+                                      <select
+                                        value={normalizeSmartGoalColor(pt.targetValue) || ""}
+                                        onChange={(e) => {
+                                          const next = [...mPts];
+                                          next[idx] = { ...pt, targetValue: e.target.value };
+                                          commitMPts(next);
+                                        }}
+                                        className={`text-xs font-bold rounded-md border px-2 py-1 outline-none cursor-pointer ${
+                                          COLOR_CHIP_CLASS[normalizeSmartGoalColor(pt.targetValue)] ??
+                                          "bg-white text-gray-800 border-gray-300"
+                                        }`}
+                                      >
+                                        <option value="" className="bg-white text-gray-500">
+                                          — Pilih Warna —
+                                        </option>
+                                        {SMART_GOAL_COLORS.map((c) => (
+                                          <option key={c} value={c} className="bg-white text-gray-900 font-semibold">
+                                            {c}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={pt.targetValue}
+                                        onChange={(e) => {
+                                          const sanitized = sanitizeSmartGoalNumericString(e.target.value);
+                                          const next = [...mPts];
+                                          next[idx] = { ...pt, targetValue: sanitized };
+                                          commitMPts(next);
+                                        }}
+                                        placeholder="100.000"
+                                        className="w-24 text-xs font-semibold border border-gray-300 rounded-md px-2 py-1 outline-none focus:border-[#1A284F] bg-white text-gray-900 text-center"
+                                      />
+                                    )}
+
+                                    <input
+                                      value={pt.suffixText}
+                                      onChange={(e) => {
+                                        const next = [...mPts];
+                                        next[idx] = { ...pt, suffixText: e.target.value };
+                                        commitMPts(next);
+                                      }}
+                                      placeholder="Satuan/ket. (mis. Ton dalam 1 tahun)"
+                                      className="flex-1 min-w-[120px] text-xs border border-gray-200 rounded-md px-2 py-1 outline-none focus:border-[#1A284F] bg-white text-gray-800"
+                                    />
+
+                                    {!isColor && (
+                                      <div className="inline-flex items-center gap-1 shrink-0">
+                                        <select
+                                          value={pol}
+                                          onChange={(e) => {
+                                            const next = [...mPts];
+                                            next[idx] = {
+                                              ...pt,
+                                              polaritas: e.target.value as SmartGoalPolaritas,
+                                            };
+                                            commitMPts(next);
+                                          }}
+                                          className={`text-[11px] font-bold rounded-md px-2 py-1 border outline-none cursor-pointer ${
+                                            pol === "Maximize"
+                                              ? "bg-sky-100 text-sky-800 border-sky-200"
+                                              : "bg-amber-100 text-amber-800 border-amber-200"
+                                          }`}
+                                        >
+                                          <option value="Maximize">Maximize</option>
+                                          <option value="Minimize">Minimize</option>
+                                        </select>
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              className="text-sky-600 hover:text-[#1A284F] p-0.5 rounded-full"
+                                              aria-label="Info Polaritas"
+                                            >
+                                              <Info className="w-3.5 h-3.5" />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent
+                                            side="top"
+                                            className="max-w-xs bg-[#1A284F] text-white p-3 rounded-xl shadow-lg text-[11px] leading-relaxed"
+                                          >
+                                            <p className="mb-1.5">
+                                              <strong>Maximize</strong> = jika sama dengan atau lebih besar dari target maka Goals tercapai, jika tidak maka tidak tercapai.
+                                            </p>
+                                            <p>
+                                              <strong>Minimize</strong> = jika sama dengan atau lebih kecil dari target maka Goals tercapai, jika tidak maka tidak tercapai.
+                                            </p>
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {canCreate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  commitMPts([
+                                    ...mPts,
+                                    {
+                                      id: Date.now() + Math.floor(Math.random() * 999),
+                                      prefixText: "",
+                                      targetFormat: "numeric",
+                                      targetValue: "",
+                                      suffixText: "",
+                                      polaritas: "Maximize",
+                                    },
+                                  ])
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1A284F] hover:text-sky-700 mt-0.5 self-start"
+                              >
+                                <Plus className="w-3 h-3" /> Tambah Poin
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      const structuredReadOnly = parseSmartGoalMeasurablePoints(g).filter(
+                        (pt) => pt.prefixText.trim() || pt.targetValue.trim() || pt.suffixText.trim(),
+                      );
+                      if (structuredReadOnly.length > 0) {
+                        return (
+                          <div className="flex flex-col gap-1.5 text-xs text-gray-800 leading-relaxed min-h-[96px]">
+                            {structuredReadOnly.map((pt, idx) => {
+                              const isColor = pt.targetFormat === "color" || Boolean(normalizeSmartGoalColor(pt.targetValue));
+                              const pol = pt.polaritas === "Minimize" ? "Minimize" : "Maximize";
+                              return (
+                                <div key={pt.id ?? idx} className="flex items-start gap-1.5 flex-wrap">
+                                  <span className="font-bold text-[#1A284F] shrink-0">{idx + 1}.</span>
+                                  <span>
+                                    {pt.prefixText ? `${pt.prefixText}, ` : ""}
+                                    <strong className="text-[#1A284F]">Target:</strong>{" "}
+                                    <span
+                                      className={
+                                        isColor
+                                          ? `inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${
+                                              COLOR_CHIP_CLASS[normalizeSmartGoalColor(pt.targetValue)] ?? "bg-slate-100"
+                                            }`
+                                          : "inline-flex items-center px-2 py-0.5 rounded border border-slate-300 bg-white font-bold text-[#1A284F]"
+                                      }
+                                    >
+                                      {pt.targetValue}
+                                    </span>
+                                    {pt.suffixText ? ` ${pt.suffixText}` : ""}{" "}
+                                    {!isColor && (
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
+                                          pol === "Maximize"
+                                            ? "bg-sky-100 text-sky-800"
+                                            : "bg-amber-100 text-amber-800"
+                                        }`}
+                                      >
+                                        {pol}
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      }
+                      return (
+                        <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap min-h-[96px]">
+                          {g.measurable || ""}
+                        </p>
+                      );
+                    })()
+                  ) : row.key === "attainable" ? (
                     (() => {
                       const pts = parseAttainablePoints(g);
                       const commitPts = (nextPts: string[]) => {
@@ -360,16 +733,169 @@ function SmartTable({
                         </div>
                       );
                     })()
+                  ) : row.key === "timely" ? (
+                    (() => {
+                      const parsedTimely = parseSmartGoalTimely(g, activeYear);
+                      const commitTimely = (startMonth: string, endMonth: string, note: string) => {
+                        let safeEnd = endMonth;
+                        if (startMonth && endMonth) {
+                          const sIdx = monthYearOptions.indexOf(startMonth);
+                          const eIdx = monthYearOptions.indexOf(endMonth);
+                          if (sIdx >= 0 && eIdx >= 0 && eIdx < sIdx) {
+                            safeEnd = startMonth;
+                          }
+                        }
+                        const formatted = formatSmartGoalTimely(startMonth, safeEnd, note);
+                        if (onPatchGoal) {
+                          onPatchGoal(g.id, {
+                            timelyStartMonth: startMonth,
+                            timelyEndMonth: safeEnd,
+                            timelyNote: note,
+                            timely: formatted,
+                          });
+                        } else {
+                          onUpdate?.(g.id, "timely", formatted);
+                        }
+                      };
+
+                      if (editable && canEdit) {
+                        const sIdx = parsedTimely.startMonth ? monthYearOptions.indexOf(parsedTimely.startMonth) : -1;
+                        return (
+                          <div className="flex flex-col gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="font-semibold text-gray-700 shrink-0">Waktu awal:</span>
+                              <select
+                                value={parsedTimely.startMonth}
+                                onChange={(e) => commitTimely(e.target.value, parsedTimely.endMonth, parsedTimely.note)}
+                                className="text-xs font-semibold rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-[#1A284F] outline-none focus:border-[#1A284F] cursor-pointer"
+                              >
+                                <option value="">— Pilih MM {activeYear} —</option>
+                                {monthYearOptions.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="font-semibold text-gray-700 shrink-0">s/d Waktu selesai:</span>
+                              <select
+                                value={parsedTimely.endMonth}
+                                onChange={(e) => commitTimely(parsedTimely.startMonth, e.target.value, parsedTimely.note)}
+                                className="text-xs font-semibold rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-[#1A284F] outline-none focus:border-[#1A284F] cursor-pointer"
+                              >
+                                <option value="">— Pilih MM {activeYear} —</option>
+                                {monthYearOptions.map((opt, mIdx) => (
+                                  <option key={opt} value={opt} disabled={sIdx >= 0 && mIdx < sIdx}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={parsedTimely.note}
+                              onChange={(e) => commitTimely(parsedTimely.startMonth, parsedTimely.endMonth, e.target.value)}
+                              placeholder="Keterangan tambahan (mis. akan menyelesaikan goals saya tsb.)"
+                              className="w-full text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-[#1A284F] bg-white text-gray-800 resize-none"
+                            />
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap min-h-[72px]">
+                          {g.timely || ""}
+                        </p>
+                      );
+                    })()
+                  ) : row.key === "bukti" ? (
+                    (() => {
+                      const bPts = getEditableBuktiPoints(g);
+                      const commitBukti = (nextPts: string[]) => {
+                        const cleaned = nextPts.length > 0 ? nextPts : [""];
+                        const formatted = formatSmartGoalBuktiVertical(cleaned);
+                        if (onPatchGoal) {
+                          onPatchGoal(g.id, { buktiPoints: cleaned, bukti: formatted });
+                        } else {
+                          onUpdate?.(g.id, "bukti", formatted);
+                        }
+                      };
+                      return editable && canEdit ? (
+                        <div className="flex flex-col gap-1.5">
+                          {bPts.map((pt, idx) => (
+                            <div key={idx} className="flex items-start gap-1.5">
+                              <span className="mt-1.5 shrink-0 text-xs font-bold text-[#1A284F] w-4 text-right">
+                                {idx + 1}.
+                              </span>
+                              <input
+                                value={pt}
+                                onChange={(e) => {
+                                  const next = [...bPts];
+                                  next[idx] = e.target.value;
+                                  commitBukti(next);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    commitBukti([...bPts, ""]);
+                                  }
+                                }}
+                                placeholder="Tulis poin bukti..."
+                                className="flex-1 text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-[#1A284F] bg-white text-gray-800"
+                              />
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  disabled={bPts.length <= 1 && !pt}
+                                  onClick={() => commitBukti(bPts.length > 1 ? bPts.filter((_, i) => i !== idx) : [""])}
+                                  title="Hapus poin bukti"
+                                  className="mt-1.5 text-gray-400 hover:text-red-500 disabled:opacity-30 disabled:cursor-not-allowed transition-colors shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                          {canCreate && (
+                            <button
+                              type="button"
+                              onClick={() => commitBukti([...bPts, ""])}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1A284F] hover:text-sky-700 mt-0.5 self-start"
+                            >
+                              <Plus className="w-3 h-3" /> Tambah Poin
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-1 text-xs text-gray-800 leading-relaxed min-h-[72px]">
+                          {parseSmartGoalBuktiPoints(g).length > 0 ? (
+                            parseSmartGoalBuktiPoints(g).map((pt, idx) => (
+                              <div key={idx} className="flex items-start gap-1.5">
+                                <span className="font-bold text-[#1A284F] shrink-0">{idx + 1}.</span>
+                                <span>{pt}</span>
+                              </div>
+                            ))
+                          ) : (
+                            <span>{g.bukti || ""}</span>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : row.key === "target" ? (
+                    <div className="flex flex-col gap-1 min-h-[56px]">
+                      <p className="text-xs font-semibold text-[#1A284F] leading-relaxed whitespace-pre-wrap">
+                        {g.target || <span className="text-gray-400 font-normal italic">Otomatis terisi dari Target pada Measurable</span>}
+                      </p>
+                    </div>
                   ) : editable && canEdit ? (
                     <textarea
                       value={g[row.key] as string}
                       onChange={(e) => onUpdate?.(g.id, row.key, e.target.value)}
                       placeholder=""
-                      rows={row.key === "target" ? 2 : 4}
-                      className={`w-full h-full text-xs text-gray-800 bg-transparent outline-none resize-none placeholder-gray-300 ${row.key === "target" ? "min-h-[56px]" : "min-h-[96px]"}`}
+                      rows={4}
+                      className="w-full h-full text-xs text-gray-800 bg-transparent outline-none resize-none placeholder-gray-300 min-h-[96px]"
                     />
                   ) : (
-                    <p className={`text-xs text-gray-800 leading-relaxed whitespace-pre-wrap ${row.key === "target" ? "min-h-[56px]" : "min-h-[96px]"}`}>
+                    <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap min-h-[96px]">
                       {(g[row.key] as string) || ""}
                     </p>
                   )}
@@ -480,6 +1006,9 @@ function InputView({
   const update = (id: number, key: RowKey, val: string) =>
     setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, [key]: val } : g)));
 
+  const patchGoal = (id: number, patch: Partial<SmartGoal>) =>
+    setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)));
+
   const add = () =>
     setGoals((prev) => [...prev, newGoal(prev.length + 1)]);
 
@@ -529,41 +1058,50 @@ function InputView({
         : g
     ));
 
-  const allFilled =
-    goals.length >= 3 &&
-    goals.every(
-      (g) =>
-        g.specific &&
-        g.measurable &&
-        g.attainable &&
-        g.relevant &&
-        g.timely &&
-        g.target &&
-        g.actionPlans.length >= 1 &&
-        g.actionPlans.every((ap) => ap.description.trim() !== ""),
-  );
-
   // Alasan tombol Preview belum aktif (ditampilkan via tooltip saat hover / klik)
+  const activeYearForInfo = getActiveAppraisalYear();
   const previewMissing: string[] = (() => {
     const out: string[] = [];
     if (goals.length < 3) out.push(`Minimal 3 SMART Goals (saat ini ${goals.length}).`);
-    const FIELD_LABELS: Array<[keyof SmartGoal, string]> = [
-      ["specific", "Specific"],
-      ["measurable", "Measurable"],
-      ["attainable", "Attainable"],
-      ["relevant", "Relevant"],
-      ["timely", "Time-bound"],
-      ["target", "Target"],
-    ];
     goals.forEach((g, gi) => {
       const name = g.label || `Goals ${gi + 1}`;
-      const empty = FIELD_LABELS.filter(([k]) => !String(g[k] ?? "").trim()).map(([, l]) => l);
-      if (empty.length > 0) out.push(`${name}: ${empty.join(", ")} belum diisi`);
+      if (!String(g.specific ?? "").trim()) out.push(`${name}: Specific belum diisi`);
+
+      const mPts =
+        Array.isArray(g.measurablePoints) && g.measurablePoints.length > 0
+          ? g.measurablePoints
+          : parseSmartGoalMeasurablePoints(g);
+      if (mPts.length > 0) {
+        if (mPts.some((pt) => !String(pt.prefixText ?? "").trim() || !String(pt.targetValue ?? "").trim())) {
+          out.push(`${name}: Uraian & Target pada setiap poin Measurable wajib diisi`);
+        }
+      } else if (!String(g.measurable ?? "").trim() || !String(g.target ?? "").trim()) {
+        out.push(`${name}: Measurable & Target belum diisi`);
+      }
+
       if (g.actionPlans.length < 1) out.push(`${name}: minimal 1 Action Plan`);
-      else if (g.actionPlans.some((ap) => ap.description.trim() === "")) out.push(`${name}: deskripsi Action Plan belum diisi`);
+      else if (g.actionPlans.some((ap) => ap.description.trim() === "")) out.push(`${name}: deskripsi Attainable belum diisi`);
+
+      if (!String(g.relevant ?? "").trim()) out.push(`${name}: Relevant belum diisi`);
+
+      const timelyInfo = parseSmartGoalTimely(g, activeYearForInfo);
+      if (!timelyInfo.startMonth || !timelyInfo.endMonth) {
+        if (!String(g.timely ?? "").trim() || g.timelyStartMonth !== undefined || g.timelyEndMonth !== undefined) {
+          out.push(`${name}: Waktu awal & Waktu selesai (MM ${activeYearForInfo}) pada Timely wajib dipilih`);
+        }
+      }
+
+      const bPts =
+        Array.isArray(g.buktiPoints) && g.buktiPoints.length > 0
+          ? g.buktiPoints
+          : parseSmartGoalBuktiPoints(g);
+      if (bPts.length < 1 || bPts.some((bp) => !String(bp ?? "").trim())) {
+        out.push(`${name}: minimal 1 poin Bukti wajib diisi lengkap`);
+      }
     });
     return out;
   })();
+  const allFilled = goals.length >= 3 && previewMissing.length === 0;
   const [submitTipOpen, setSubmitTipOpen] = useState(false);
 
   return (
@@ -573,7 +1111,7 @@ function InputView({
         <Info className="w-4 h-4 shrink-0 text-blue-500" />
         <p className="text-sm text-blue-700">
           Minimal SMART Goals tahun{" "}
-          <strong>{new Date().getFullYear()}</strong> adalah{" "}
+          <strong>{activeYearForInfo}</strong> adalah{" "}
           <strong>tiga (3)</strong>
         </p>
       </div>
@@ -589,6 +1127,7 @@ function InputView({
         canEdit={canEdit || canCreate}
         canDelete={canDelete}
         onUpdate={update}
+        onPatchGoal={patchGoal}
         onAdd={add}
         onRemove={remove}
         onSyncAttainablePlans={syncAttainablePlans}
@@ -665,6 +1204,7 @@ function PreviewView({
         g.attainable &&
         g.relevant &&
         g.timely &&
+        g.bukti &&
         g.target &&
         g.actionPlans.length >= 1 &&
         g.actionPlans.every((ap) => ap.description.trim() !== ""),
@@ -1073,8 +1613,30 @@ function SMARTGoalsWorkspace({
       let maxLineCount = 3;
       const goalCells = exportGoals.map((g): StyledExcelCell => {
         const cellVal =
-          rowDef.key === "attainable"
+          rowDef.key === "measurable"
+            ? (() => {
+                const mPts = parseSmartGoalMeasurablePoints(g);
+                return mPts.length > 0 ? formatSmartGoalMeasurableVertical(mPts) : String(g.measurable ?? "");
+              })()
+            : rowDef.key === "attainable"
             ? formatSmartGoalAttainableVertical(parseSmartGoalAttainablePoints(g))
+            : rowDef.key === "timely"
+            ? (() => {
+                const t = parseSmartGoalTimely(g, getActiveAppraisalYear());
+                return t.isStructured
+                  ? formatSmartGoalTimely(t.startMonth, t.endMonth, t.note)
+                  : String(g.timely ?? "");
+              })()
+            : rowDef.key === "bukti"
+            ? (() => {
+                const bPts = parseSmartGoalBuktiPoints(g);
+                return bPts.length > 0 ? formatSmartGoalBuktiVertical(bPts) : String(g.bukti ?? "");
+              })()
+            : rowDef.key === "target"
+            ? (() => {
+                const mPts = parseSmartGoalMeasurablePoints(g);
+                return formatSmartGoalTargetSummaryFromPoints(mPts) || String(g.target ?? "");
+              })()
             : String(g[rowDef.key] ?? "");
         const lineCount = Math.max(1, cellVal.split("\n").length, Math.ceil(cellVal.length / 42));
         if (lineCount > maxLineCount) maxLineCount = lineCount;
@@ -1106,6 +1668,37 @@ function SMARTGoalsWorkspace({
         ...goalCells,
       ]);
       rowHeights[rIdx] = Math.min(180, Math.max(54, maxLineCount * 16 + 14));
+    });
+
+    // Catatan panduan format penulisan poin bernomor di bawah tabel (diabaikan otomatis saat Upload)
+    const spacerIdx = rowsOut.length;
+    rowsOut.push([{ value: "" }]);
+    rowHeights[spacerIdx] = 12;
+    const activeYr = getActiveAppraisalYear();
+    const noteLines = [
+      "Catatan Format Pengisian Excel SMART Goals:",
+      `1. Measurable: Tulis poin bernomor dengan format "1. <uraian>, Target: <angka atau warna> <satuan/keterangan> [Maximize/Minimize]" (Warna valid: Emas, Biru, Hijau, Merah, Kuning, Hitam). Contoh: "1. Meningkatkan produksi, Target: 100.000 Ton dalam 1 tahun [Maximize]".`,
+      `2. Attainable & Bukti: Tulis poin bernomor ke bawah ("1. ...", "2. ...", dst.).`,
+      `3. Timely: Gunakan format "Waktu awal: Januari ${activeYr} s/d Waktu selesai: Desember ${activeYr} <keterangan tambahan>".`,
+    ];
+    noteLines.forEach((ln, nIdx) => {
+      const rI = rowsOut.length;
+      rowsOut.push(
+        Array.from({ length: exportGoals.length + 1 }, (_, ci) => ({
+          value: ci === 0 ? ln : "",
+          style: {
+            bg: nIdx === 0 ? "FEF3C7" : "FFFBEB",
+            fg: "92400E",
+            bold: nIdx === 0,
+            align: "left" as const,
+            vAlign: "center" as const,
+            wrap: true,
+            borderColor: "FDE68A",
+          },
+        })),
+      );
+      merges.push({ sRow: rI, sCol: 0, eRow: rI, eCol: exportGoals.length });
+      rowHeights[rI] = nIdx === 0 ? 22 : 28;
     });
 
     exportStyledXLSX(`SMART_Goals_2026_${ownerUser.employeeId}.xlsx`, {
@@ -1148,6 +1741,9 @@ function SMARTGoalsWorkspace({
           const r = matrix[ri];
           const col0 = String(r[0] ?? "").trim();
           if (!col0 && r.slice(1).every((c) => !String(c ?? "").trim())) continue;
+          if (/^catatan\s*format\s*pengisian/i.test(col0) || /^\d+\.\s*(measurable|attainable|timely)\s*:/i.test(col0)) {
+            continue;
+          }
           if (/^action\s*plans?$/i.test(col0)) {
             inActionPlans = true;
             continue;
@@ -1166,7 +1762,16 @@ function SMARTGoalsWorkspace({
             if (fieldKey) {
               imported.forEach((gObj, gi) => {
                 const rawCell = String(r[gi + 1] ?? "").trim();
-                if (fieldKey === "attainable") {
+                if (fieldKey === "measurable") {
+                  const mPts = parseSmartGoalMeasurablePoints({ id: gObj.id, measurable: rawCell });
+                  if (mPts.length > 0) {
+                    gObj.measurablePoints = mPts;
+                    gObj.measurable = formatSmartGoalMeasurableVertical(mPts);
+                    gObj.target = formatSmartGoalTargetSummaryFromPoints(mPts) || gObj.target;
+                  } else {
+                    gObj.measurable = rawCell;
+                  }
+                } else if (fieldKey === "attainable") {
                   const pts = parseSmartGoalAttainablePoints({ attainable: rawCell });
                   gObj.attainable = formatSmartGoalAttainableVertical(pts);
                   if (pts.length > 0 && gObj.actionPlans.length === 0) {
@@ -1174,6 +1779,24 @@ function SMARTGoalsWorkspace({
                       id: Date.now() + gi * 100 + pIdx + 1,
                       description,
                     }));
+                  }
+                } else if (fieldKey === "timely") {
+                  const tParsed = parseSmartGoalTimely({ timely: rawCell }, getActiveAppraisalYear());
+                  if (tParsed.isStructured) {
+                    gObj.timelyStartMonth = tParsed.startMonth;
+                    gObj.timelyEndMonth = tParsed.endMonth;
+                    gObj.timelyNote = tParsed.note;
+                    gObj.timely = formatSmartGoalTimely(tParsed.startMonth, tParsed.endMonth, tParsed.note);
+                  } else {
+                    gObj.timely = rawCell;
+                  }
+                } else if (fieldKey === "bukti") {
+                  const bPts = parseSmartGoalBuktiPoints({ bukti: rawCell });
+                  if (bPts.length > 0) {
+                    gObj.buktiPoints = bPts;
+                    gObj.bukti = formatSmartGoalBuktiVertical(bPts);
+                  } else {
+                    gObj.bukti = rawCell;
                   }
                 } else {
                   (gObj[fieldKey!] as unknown as string) = rawCell;
@@ -1211,14 +1834,48 @@ function SMARTGoalsWorkspace({
           if (gObj.actionPlans.length === 0) {
             gObj.actionPlans.push({ id: Date.now() + gi * 100 + 99, description: "" });
           }
+          if (gObj.measurablePoints && gObj.measurablePoints.length > 0) {
+            gObj.target = formatSmartGoalTargetSummaryFromPoints(gObj.measurablePoints) || gObj.target;
+          } else if (gObj.measurable || gObj.target) {
+            const mPts = parseSmartGoalMeasurablePoints(gObj);
+            if (mPts.length > 0) {
+              gObj.measurablePoints = mPts;
+              gObj.measurable = formatSmartGoalMeasurableVertical(mPts);
+              gObj.target = formatSmartGoalTargetSummaryFromPoints(mPts) || gObj.target;
+            } else {
+              const colMatch = normalizeSmartGoalColor(gObj.target);
+              gObj.measurablePoints = [
+                {
+                  id: Date.now() + gi * 100 + 201,
+                  prefixText: gObj.measurable,
+                  targetFormat: colMatch ? "color" : "numeric",
+                  targetValue: colMatch || sanitizeSmartGoalNumericString(gObj.target),
+                  suffixText: "",
+                  polaritas: colMatch ? undefined : "Maximize",
+                },
+              ];
+            }
+          }
+          if (!gObj.buktiPoints || gObj.buktiPoints.length === 0) {
+            const bPts = parseSmartGoalBuktiPoints({ bukti: gObj.bukti });
+            gObj.buktiPoints = bPts.length > 0 ? bPts : [""];
+          }
         });
 
         const nonEmptyGoals = imported.filter(
-          (g) => g.specific || g.measurable || g.attainable || g.relevant || g.timely || g.target || g.actionPlans.some((ap) => ap.description),
+          (g) =>
+            g.specific ||
+            g.measurable ||
+            g.attainable ||
+            g.relevant ||
+            g.timely ||
+            g.bukti ||
+            g.target ||
+            g.actionPlans.some((ap) => ap.description),
         );
         if (nonEmptyGoals.length > 0) {
           updateGoalsAndPersist(nonEmptyGoals.map((g, idx) => ({ ...g, label: `Goals ${idx + 1}` })));
-          toast.success(`${nonEmptyGoals.length} SMART Goals beserta Attainable berhasil di-upload.`);
+          toast.success(`${nonEmptyGoals.length} SMART Goals berhasil di-upload.`);
         } else {
           toast.error("File Excel belum berisi data SMART Goals.");
         }
@@ -1270,7 +1927,7 @@ function SMARTGoalsWorkspace({
           };
         });
       if (imported.length > 0) {
-        updateGoalsAndPersist(imported);
+        updateGoalsAndPersist(normalizeSmartGoalsList(imported));
         toast.success(`${imported.length} SMART Goals berhasil di-upload.`);
       }
     } catch {
