@@ -47,6 +47,7 @@ import {
   fetchKpiAttachmentsForEmployee,
   mergeKvMapRecord,
   readEmployeeKpiSettingSlice,
+  refreshKvKeysFromBackend,
   safeGetLocalRaw,
   safeSetLocalJson,
   saveEmployeeKpiSettingSlice,
@@ -10103,7 +10104,18 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
     });
   };
 
-  const handleDownloadPersonalTemplate = () => {
+  const handleDownloadPersonalTemplate = async () => {
+    // Tarik data Master Variable terbaru dari backend (/settings/master/kpi/kpi-variable) sebelum membangun template
+    try {
+      await Promise.race([
+        refreshKvKeysFromBackend(["master_kpi_data"]),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+    } catch {
+      // fallback ke cache lokal terbaru bila jaringan sedang tidak tersedia
+    }
+    const latestMaster = loadMasterKpi();
+
     const cols = [
       "No",
       "Perspektif",
@@ -10224,7 +10236,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         );
       });
 
-      pushSectionBanner("B", "KPI Individu", "80%", EXCEL_THEME.sectionPalette[1]);
+      pushSectionBanner("B", "Functional KPI", "80%", EXCEL_THEME.sectionPalette[1]);
       const sampleStartNo = secASource.length + 1;
       pushDataRow(
         [
@@ -10276,14 +10288,18 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       }
     }
 
-    // ── Sheet 2: Master Variable (Rujukan Pengisian Template KPI Setting Personal) ──
-    const validPersp = masterForSection.perspektif?.length ? masterForSection.perspektif : PERSPEKTIF_OPTIONS;
-    const validUnits = masterForSection.satuan?.length ? masterForSection.satuan : SATUAN_UNIT_OPTIONS;
-    const validPeriodes = (masterForSection.period?.length ? masterForSection.period : SATUAN_PERIODE_OPTIONS).filter(
+    // ── Sheet 2: Master Variable (Selalu sinkron dengan data terbaru di /settings/master/kpi/kpi-variable) ──
+    const validPersp = latestMaster.perspektif?.length ? latestMaster.perspektif : PERSPEKTIF_OPTIONS;
+    const validUnits = latestMaster.satuan?.length ? latestMaster.satuan : SATUAN_UNIT_OPTIONS;
+    const validPeriodes = (latestMaster.period?.length ? latestMaster.period : SATUAN_PERIODE_OPTIONS).filter(
       (p) => p.toLowerCase() !== "hari",
     );
-    const validFormulas = masterForSection.formula?.length ? masterForSection.formula : FORMULA_OPTIONS;
-    const validPolaritas = masterForSection.polaritas?.length ? masterForSection.polaritas : ["Maximize", "Minimize", "Stabilize"];
+    const validFormulas = latestMaster.formula?.length ? latestMaster.formula : FORMULA_OPTIONS;
+    const validPolaritas = latestMaster.polaritas?.length ? latestMaster.polaritas : ["Maximize", "Minimize", "Stabilize"];
+    const validTrackingPeriods = latestMaster.trackingPeriod?.length
+      ? latestMaster.trackingPeriod
+      : ["Bulan", "Triwulan", "Semester", "Tahun"];
+    const validBobotList = latestMaster.bobot?.length ? latestMaster.bobot : [];
 
     const mvRows: StyledExcelCell[][] = [];
     const mvMerges: StyledExcelMerge[] = [];
@@ -10310,8 +10326,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
 
     const mvEntries: Array<[string, string, string, string]> = [
       ["Nama Section", "A. Objective KPI — Bobot 20%", "Baris Banner Section", "Section wajib untuk seluruh karyawan RSUP Group (otomatis disinkronkan sistem)."],
-      ["Nama Section", "B. KPI Individu — Bobot 80%", "Baris Banner Section", "Section utama KPI Personal karyawan RSUP Group (total bobot baris = 80%)."],
-      ["Nama Section", "A. KPI Individu — Bobot 100%", "Baris Banner Section", "Section KPI Personal untuk unit di luar RSUP Group (total bobot = 100%)."],
+      ["Nama Section", "B. Functional KPI — Bobot 80%", "Baris Banner Section", "Section utama KPI Personal karyawan (total bobot baris = 80%)."],
       ...validPersp.map((p): [string, string, string, string] => [
         "Perspektif",
         p,
@@ -10346,11 +10361,23 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           ? "Semakin kecil realisasi semakin baik."
           : "Realisasi berada dalam rentang stabil (Stabilize).",
       ]),
-      ["Bobot", "1% – 100% (contoh: 10%, 15%, 20%)", "Bobot", "Gunakan format persentase (%). Total bobot seluruh KPI wajib = 100%."],
+      ...(validBobotList.length > 0
+        ? validBobotList.map((b): [string, string, string, string] => [
+            "Bobot",
+            b,
+            "Bobot",
+            "Gunakan format persentase (%). Total bobot seluruh KPI wajib = 100%.",
+          ])
+        : [["Bobot", "1% – 100% (contoh: 10%, 15%, 20%)", "Bobot", "Gunakan format persentase (%). Total bobot seluruh KPI wajib = 100%."] as [string, string, string, string]]),
       ["Indicator Mode", "numeric", "Indicator Mode", "Mode angka standar (default bila kolom dikosongkan)."],
-      ["Indicator Mode", "color", "Indicator Mode", "Mode indikator warna (Hijau / Kuning / Merah)."],
-      ["Indicator Mode", "ratio", "Indicator Mode", "Mode rasio (misal jumlah berhasil vs total kejadian)."],
-      ["Periode Tracking", "Bulan / Triwulan / Semester / Tahun", "Periode Tracking", "Otomatis mengikuti bagian periode pada kolom Satuan jika dikosongkan."],
+      ["Indicator Mode", "color", "Indicator Mode", "Mode indikator warna (Emas / Biru / Hijau / Hitam / Kuning / Merah)."],
+      ["Indicator Mode", "ratio", "Indicator Mode", "Mode rasio (misal 6:1 (6 berita positif : 1 berita negatif))."],
+      ...validTrackingPeriods.map((tp): [string, string, string, string] => [
+        "Periode Tracking",
+        tp,
+        "Periode Tracking",
+        "Otomatis mengikuti bagian periode pada kolom Satuan jika dikosongkan.",
+      ]),
       ["Baseline & Target", "Angka / Persentase (konsisten pemisah)", "Baseline 2025 & Target 2026", "Gunakan pemisah desimal/ribuan yang konsisten antara Baseline & Target."],
     ];
 
