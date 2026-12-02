@@ -2841,7 +2841,7 @@ const filterOptions = {
   month: ["All Months", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
 };
 
-// Palet warna soft berbeda untuk setiap baris item dropdown (tanpa ungu & tanpa pink)
+// Palet warna ultra-soft berbeda untuk setiap baris item dropdown (tanpa ungu & tanpa pink)
 const DROPDOWN_SOFT_ITEM_PALETTE: Array<{
   rowIdle: string;
   rowSelected: string;
@@ -2849,52 +2849,52 @@ const DROPDOWN_SOFT_ITEM_PALETTE: Array<{
   dot: string;
 }> = [
   {
-    rowIdle: "bg-sky-50/85 hover:bg-sky-100/85 border-sky-200/75 text-sky-950",
-    rowSelected: "bg-sky-100/95 border-sky-400 text-sky-950 shadow-2xs",
-    hcBadge: "bg-sky-200/70 text-sky-900 border-sky-300/80",
-    dot: "bg-sky-500",
+    rowIdle: "bg-sky-50/40 hover:bg-sky-50/85 border-sky-100/80 text-slate-700",
+    rowSelected: "bg-sky-50/95 border-sky-300/80 text-sky-950",
+    hcBadge: "bg-sky-100/65 text-sky-800 border-sky-200/70",
+    dot: "bg-sky-400",
   },
   {
-    rowIdle: "bg-emerald-50/85 hover:bg-emerald-100/85 border-emerald-200/75 text-emerald-950",
-    rowSelected: "bg-emerald-100/95 border-emerald-400 text-emerald-950 shadow-2xs",
-    hcBadge: "bg-emerald-200/70 text-emerald-900 border-emerald-300/80",
-    dot: "bg-emerald-500",
+    rowIdle: "bg-emerald-50/40 hover:bg-emerald-50/85 border-emerald-100/80 text-slate-700",
+    rowSelected: "bg-emerald-50/95 border-emerald-300/80 text-emerald-950",
+    hcBadge: "bg-emerald-100/65 text-emerald-800 border-emerald-200/70",
+    dot: "bg-emerald-400",
   },
   {
-    rowIdle: "bg-amber-50/85 hover:bg-amber-100/85 border-amber-200/75 text-amber-950",
-    rowSelected: "bg-amber-100/95 border-amber-400 text-amber-950 shadow-2xs",
-    hcBadge: "bg-amber-200/70 text-amber-900 border-amber-300/80",
-    dot: "bg-amber-500",
+    rowIdle: "bg-amber-50/40 hover:bg-amber-50/85 border-amber-100/80 text-slate-700",
+    rowSelected: "bg-amber-50/95 border-amber-300/80 text-amber-950",
+    hcBadge: "bg-amber-100/65 text-amber-800 border-amber-200/70",
+    dot: "bg-amber-400",
   },
   {
-    rowIdle: "bg-teal-50/85 hover:bg-teal-100/85 border-teal-200/75 text-teal-950",
-    rowSelected: "bg-teal-100/95 border-teal-400 text-teal-950 shadow-2xs",
-    hcBadge: "bg-teal-200/70 text-teal-900 border-teal-300/80",
-    dot: "bg-teal-500",
+    rowIdle: "bg-teal-50/40 hover:bg-teal-50/85 border-teal-100/80 text-slate-700",
+    rowSelected: "bg-teal-50/95 border-teal-300/80 text-teal-950",
+    hcBadge: "bg-teal-100/65 text-teal-800 border-teal-200/70",
+    dot: "bg-teal-400",
   },
   {
-    rowIdle: "bg-blue-50/85 hover:bg-blue-100/85 border-blue-200/75 text-blue-950",
-    rowSelected: "bg-blue-100/95 border-blue-400 text-blue-950 shadow-2xs",
-    hcBadge: "bg-blue-200/70 text-blue-900 border-blue-300/80",
-    dot: "bg-blue-600",
+    rowIdle: "bg-blue-50/40 hover:bg-blue-50/85 border-blue-100/80 text-slate-700",
+    rowSelected: "bg-blue-50/95 border-blue-300/80 text-blue-950",
+    hcBadge: "bg-blue-100/65 text-blue-800 border-blue-200/70",
+    dot: "bg-blue-400",
   },
   {
-    rowIdle: "bg-orange-50/85 hover:bg-orange-100/85 border-orange-200/75 text-orange-950",
-    rowSelected: "bg-orange-100/95 border-orange-400 text-orange-950 shadow-2xs",
-    hcBadge: "bg-orange-200/70 text-orange-900 border-orange-300/80",
-    dot: "bg-orange-500",
+    rowIdle: "bg-orange-50/40 hover:bg-orange-50/85 border-orange-100/80 text-slate-700",
+    rowSelected: "bg-orange-50/95 border-orange-300/80 text-orange-950",
+    hcBadge: "bg-orange-100/65 text-orange-800 border-orange-200/70",
+    dot: "bg-orange-400",
   },
   {
-    rowIdle: "bg-cyan-50/85 hover:bg-cyan-100/85 border-cyan-200/75 text-cyan-950",
-    rowSelected: "bg-cyan-100/95 border-cyan-400 text-cyan-950 shadow-2xs",
-    hcBadge: "bg-cyan-200/70 text-cyan-900 border-cyan-300/80",
-    dot: "bg-cyan-600",
+    rowIdle: "bg-cyan-50/40 hover:bg-cyan-50/85 border-cyan-100/80 text-slate-700",
+    rowSelected: "bg-cyan-50/95 border-cyan-300/80 text-cyan-950",
+    hcBadge: "bg-cyan-100/65 text-cyan-800 border-cyan-200/70",
+    dot: "bg-cyan-400",
   },
   {
-    rowIdle: "bg-lime-50/85 hover:bg-lime-100/85 border-lime-200/75 text-emerald-950",
-    rowSelected: "bg-lime-100/95 border-lime-400 text-emerald-950 shadow-2xs",
-    hcBadge: "bg-lime-200/70 text-emerald-900 border-lime-300/80",
-    dot: "bg-lime-600",
+    rowIdle: "bg-lime-50/40 hover:bg-lime-50/85 border-lime-100/80 text-slate-700",
+    rowSelected: "bg-lime-50/95 border-lime-300/80 text-emerald-950",
+    hcBadge: "bg-lime-100/65 text-emerald-800 border-lime-200/70",
+    dot: "bg-lime-500",
   },
 ];
 
@@ -2958,11 +2958,10 @@ function MultiCheckFilterDropdown({
     ? selected[0]
     : `${selected.length} dipilih`;
 
-  const triggerHc = showHeadcount
-    ? isAllSelected
-      ? totalHeadcount ?? 0
-      : selected.reduce((sum, k) => sum + (headcounts?.[k] ?? 0), 0)
-    : null;
+  const triggerHc =
+    showHeadcount && !isAllSelected
+      ? selected.reduce((sum, k) => sum + (headcounts?.[k] ?? 0), 0)
+      : null;
 
   return (
     <div ref={wrapRef} className="flex flex-col gap-0.5 min-w-0 relative">
@@ -2970,16 +2969,16 @@ function MultiCheckFilterDropdown({
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`w-full h-8 flex items-center justify-between gap-1.5 bg-white border rounded-lg px-2.5 text-xs font-medium focus:outline-none focus:ring-2 cursor-pointer transition-colors ${
+        className={`w-full h-8 flex items-center justify-between gap-1.5 border rounded-lg px-2.5 text-xs font-medium focus:outline-none focus:ring-2 cursor-pointer transition-colors ${
           activeFilter
-            ? "border-[#1A284F]/45 text-[#1A284F] ring-1 ring-[#1A284F]/15 bg-[#1A284F]/5"
-            : "border-gray-200 text-gray-800 hover:border-gray-300"
+            ? "border-sky-300/80 text-[#1A284F] ring-1 ring-sky-200/60 bg-sky-50/70"
+            : "border-sky-200/60 text-slate-700 bg-sky-50/35 hover:bg-sky-50/65 hover:border-sky-300/70"
         }`}
       >
         <span className="truncate text-left flex-1">{triggerText}</span>
         {showHeadcount && triggerHc !== null && (
-          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-slate-100 text-[#1A284F] text-[9.5px] font-bold tabular-nums">
-            {triggerHc} HC
+          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-sky-100/80 text-[#1A284F] text-[9.5px] font-bold tabular-nums">
+            {triggerHc}
           </span>
         )}
         <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${open ? "rotate-180" : ""} ${activeFilter ? "text-[#1A284F]" : "text-gray-400"}`} />
@@ -2993,29 +2992,21 @@ function MultiCheckFilterDropdown({
               onClick={() => onChange([])}
               className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
                 isAllSelected
-                  ? "bg-[#1A284F] text-white border-[#1A284F]"
-                  : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                  ? "bg-sky-100/75 text-[#1A284F] border-sky-300/80"
+                  : "bg-sky-50/40 hover:bg-sky-50/80 text-slate-700 border-sky-100/80"
               }`}
             >
               <span className="flex items-center gap-2 min-w-0">
                 <span
                   className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
-                    isAllSelected ? "bg-white text-[#1A284F] border-white" : "bg-white border-slate-300"
+                    isAllSelected ? "bg-[#1A284F] text-white border-[#1A284F]" : "bg-white border-slate-300"
                   }`}
                 >
                   {isAllSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                 </span>
+                <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-sky-400" />
                 <span className="truncate">{allLabel}</span>
               </span>
-              {showHeadcount && typeof totalHeadcount === "number" && (
-                <span
-                  className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                    isAllSelected ? "bg-white/20 text-white" : "bg-slate-200/80 text-slate-700"
-                  }`}
-                >
-                  {totalHeadcount} HC
-                </span>
-              )}
             </button>
           )}
 
@@ -3053,7 +3044,7 @@ function MultiCheckFilterDropdown({
                 </span>
                 {showHeadcount && (
                   <span className={`shrink-0 px-1.5 py-0.5 rounded-full border text-[10px] font-bold tabular-nums ${pal.hcBadge}`}>
-                    {hcVal} HC
+                    {hcVal}
                   </span>
                 )}
               </button>

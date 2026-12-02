@@ -72,7 +72,7 @@ import {
   KpiTableDisplayControls,
   type KpiTableScale,
 } from "../../../components/KpiTableDisplayControls";
-import { EXCEL_THEME, exportStyledXLSX, inferSystemCellStyle, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../../utils/excelUtils";
+import { EXCEL_THEME, exportMultiSheetStyledXLSX, exportStyledXLSX, inferSystemCellStyle, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../../utils/excelUtils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip";
 import {
   KPI_COLOR_BAND_OPTIONS,
@@ -10103,6 +10103,289 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
     });
   };
 
+  const handleDownloadPersonalTemplate = () => {
+    const cols = [
+      "No",
+      "Perspektif",
+      "KPI",
+      "Satuan",
+      "Formula Setahun",
+      "Bobot",
+      "Definisi",
+      "Source",
+      "Baseline 2025",
+      "Target 2026",
+      "Polaritas",
+      "Detail Formula",
+      "Keterangan",
+      "Periode Tracking",
+      "Indicator Mode",
+    ];
+    const colWidths = [7, 22, 34, 18, 18, 10, 34, 24, 15, 15, 13, 34, 24, 16, 16];
+    const hdrStyle = {
+      bg: EXCEL_THEME.headerNavyBg,
+      fg: EXCEL_THEME.white,
+      bold: true,
+      align: "center" as const,
+      vAlign: "center" as const,
+      borderColor: "334155",
+    };
+
+    const rowsOut: StyledExcelCell[][] = [];
+    const merges: StyledExcelMerge[] = [];
+    const rowHeights: Record<number, number> = { 0: 28 };
+    rowsOut.push(cols.map((lbl) => ({ value: lbl, style: hdrStyle })));
+
+    const pushSectionBanner = (letter: string, label: string, bobotStr: string, colorHex: string) => {
+      const idx = rowsOut.length;
+      const text = `${letter}. ${label}${bobotStr ? ` — Bobot ${bobotStr}` : ""}`;
+      rowsOut.push(
+        Array.from({ length: cols.length }, (_, ci) => ({
+          value: ci === 0 ? text : "",
+          style: { bg: colorHex, fg: EXCEL_THEME.white, bold: true, align: "left" as const, vAlign: "center" as const, borderColor: colorHex },
+        })),
+      );
+      rowHeights[idx] = 24;
+      merges.push({ sRow: idx, sCol: 0, eRow: idx, eCol: cols.length - 1 });
+    };
+
+    const pushDataRow = (vals: string[], rIdx: number) => {
+      const curIdx = rowsOut.length;
+      rowsOut.push(
+        vals.map((v, ci) => ({
+          value: v,
+          style: inferSystemCellStyle(cols[ci], v, rIdx),
+        })),
+      );
+      rowHeights[curIdx] = 28;
+    };
+
+    const isRsupUnit = isRsupGroupCompanyUnit(effectiveOwner.company);
+    if (isRsupUnit) {
+      pushSectionBanner("A", "Objective KPI", "20%", EXCEL_THEME.sectionPalette[0]);
+      const secAItems = items.filter((it) => (it.section || "A").toUpperCase() === "A");
+      const secASource = secAItems.length > 0 ? secAItems : [
+        {
+          no: "1",
+          perspektif: "Finansial",
+          kpi: "Net Profit (dalam miliar)",
+          satuan: "Rp Miliar /bulan",
+          formula: "Jumlah",
+          bobot: "10%",
+          definisi: "Laba Bersih Perusahaan setelah dikurangi pengeluaran biaya, bunga dan pajak RSUP Group",
+          source: "Laporan Keuangan RSUP Industry",
+          baseline2025: maskConfidentialNetProfit ? "confidential" : "687",
+          target2026: maskConfidentialNetProfit ? "confidential" : "750",
+          polaritas: "Maximize",
+          detailFormula: "Jumlah laba bersih perusahaan",
+          keterangan: "Wajib RSUP Group (otomatis terkunci sistem)",
+          trackingPeriod: "Bulan",
+          indicatorMode: "numeric" as const,
+        },
+        {
+          no: "2",
+          perspektif: "Proses",
+          kpi: "Fatality Accident",
+          satuan: "Kasus /bulan",
+          formula: "Jumlah",
+          bobot: "10%",
+          definisi: "Jumlah kecelakaan kerja yang mengakibatkan kematian pekerja",
+          source: "Laporan K3L / HSE",
+          baseline2025: "0",
+          target2026: "0",
+          polaritas: "Minimize",
+          detailFormula: "Jumlah kasus fatality accident",
+          keterangan: "Wajib RSUP Group (otomatis terkunci sistem)",
+          trackingPeriod: "Bulan",
+          indicatorMode: "numeric" as const,
+        },
+      ];
+      secASource.forEach((it, idx) => {
+        const isMasked = maskConfidentialNetProfit && isSectionANetProfitRow(it);
+        pushDataRow(
+          [
+            it.no || String(idx + 1),
+            it.perspektif || "Finansial",
+            it.kpi || "",
+            it.satuan || "%/Bulan",
+            it.formula || "Jumlah",
+            it.bobot || "10%",
+            it.definisi || "",
+            it.source || "",
+            isMasked ? "confidential" : (it.baseline2025 || ""),
+            isMasked ? "confidential" : (it.target2026 || ""),
+            it.polaritas || "Maximize",
+            it.detailFormula || "",
+            it.keterangan || "",
+            derivePeriodeTrackingFromSatuan(it.satuan, it.trackingPeriod),
+            it.indicatorMode || "numeric",
+          ],
+          idx,
+        );
+      });
+
+      pushSectionBanner("B", "KPI Individu", "80%", EXCEL_THEME.sectionPalette[1]);
+      const sampleStartNo = secASource.length + 1;
+      pushDataRow(
+        [
+          String(sampleStartNo),
+          "Proses",
+          "Contoh: Ketepatan Waktu Penyelesaian Laporan Bulanan",
+          "%/Bulan",
+          "Rata-Rata",
+          "20%",
+          "Persentase laporan bulanan yang diselesaikan sesuai SLA setiap bulan",
+          "Laporan Operasional Departemen",
+          "90%",
+          "95%",
+          "Maximize",
+          "(Jumlah Laporan Tepat Waktu / Total Laporan) x 100%",
+          "Ganti contoh ini dengan KPI Anda; tambah baris sesuai kebutuhan hingga total bobot Section B = 80%",
+          "Bulan",
+          "numeric",
+        ],
+        0,
+      );
+      for (let k = 1; k <= 4; k++) {
+        pushDataRow([String(sampleStartNo + k), "", "", "", "", "", "", "", "", "", "", "", "", "", ""], k);
+      }
+    } else {
+      pushSectionBanner("A", "KPI Individu", "100%", EXCEL_THEME.sectionPalette[0]);
+      pushDataRow(
+        [
+          "1",
+          "Proses",
+          "Contoh: Ketepatan Waktu Penyelesaian Laporan Bulanan",
+          "%/Bulan",
+          "Rata-Rata",
+          "20%",
+          "Persentase laporan bulanan yang diselesaikan sesuai SLA setiap bulan",
+          "Laporan Operasional Departemen",
+          "90%",
+          "95%",
+          "Maximize",
+          "(Jumlah Laporan Tepat Waktu / Total Laporan) x 100%",
+          "Ganti contoh ini dengan KPI Anda; tambah baris sesuai kebutuhan hingga total bobot = 100%",
+          "Bulan",
+          "numeric",
+        ],
+        0,
+      );
+      for (let k = 1; k <= 5; k++) {
+        pushDataRow([String(k + 1), "", "", "", "", "", "", "", "", "", "", "", "", "", ""], k);
+      }
+    }
+
+    // ── Sheet 2: Master Variable (Rujukan Pengisian Template KPI Setting Personal) ──
+    const validPersp = masterForSection.perspektif?.length ? masterForSection.perspektif : PERSPEKTIF_OPTIONS;
+    const validUnits = masterForSection.satuan?.length ? masterForSection.satuan : SATUAN_UNIT_OPTIONS;
+    const validPeriodes = (masterForSection.period?.length ? masterForSection.period : SATUAN_PERIODE_OPTIONS).filter(
+      (p) => p.toLowerCase() !== "hari",
+    );
+    const validFormulas = masterForSection.formula?.length ? masterForSection.formula : FORMULA_OPTIONS;
+    const validPolaritas = masterForSection.polaritas?.length ? masterForSection.polaritas : ["Maximize", "Minimize", "Stabilize"];
+
+    const mvRows: StyledExcelCell[][] = [];
+    const mvMerges: StyledExcelMerge[] = [];
+    const mvHeights: Record<number, number> = {};
+    const mvTitleStyle = { bg: EXCEL_THEME.headerNavyBg, fg: EXCEL_THEME.white, bold: true, fontSize: 11, align: "left" as const, vAlign: "center" as const, borderColor: "334155" };
+    const mvSubHdrStyle = { bg: "243860", fg: EXCEL_THEME.white, bold: true, align: "center" as const, vAlign: "center" as const, borderColor: "334155" };
+
+    mvRows.push([
+      { value: "MASTER VARIABLE — RUJUKAN PENGISIAN TEMPLATE KPI SETTING PERSONAL", style: mvTitleStyle },
+      { value: "", style: mvTitleStyle },
+      { value: "", style: mvTitleStyle },
+      { value: "", style: mvTitleStyle },
+    ]);
+    mvHeights[0] = 28;
+    mvMerges.push({ sRow: 0, sCol: 0, eRow: 0, eCol: 3 });
+
+    mvRows.push([
+      { value: "Kategori Variabel", style: mvSubHdrStyle },
+      { value: "Nilai Standar Sistem", style: mvSubHdrStyle },
+      { value: "Kolom pada Template", style: mvSubHdrStyle },
+      { value: "Keterangan & Aturan Pengisian", style: mvSubHdrStyle },
+    ]);
+    mvHeights[1] = 24;
+
+    const mvEntries: Array<[string, string, string, string]> = [
+      ["Nama Section", "A. Objective KPI — Bobot 20%", "Baris Banner Section", "Section wajib untuk seluruh karyawan RSUP Group (otomatis disinkronkan sistem)."],
+      ["Nama Section", "B. KPI Individu — Bobot 80%", "Baris Banner Section", "Section utama KPI Personal karyawan RSUP Group (total bobot baris = 80%)."],
+      ["Nama Section", "A. KPI Individu — Bobot 100%", "Baris Banner Section", "Section KPI Personal untuk unit di luar RSUP Group (total bobot = 100%)."],
+      ...validPersp.map((p): [string, string, string, string] => [
+        "Perspektif",
+        p,
+        "Perspektif",
+        "Pilih persis sesuai penulisan Master Perspektif sistem.",
+      ]),
+      ...validUnits.map((u): [string, string, string, string] => [
+        "Satuan (Bagian Depan)",
+        u,
+        "Satuan",
+        "Gabungkan dengan Periode memakai garis miring '/', contoh: %/Bulan, Jam/Bulan, Kasus/Bulan.",
+      ]),
+      ...validPeriodes.map((pr): [string, string, string, string] => [
+        "Periode (Bagian Belakang Satuan)",
+        pr,
+        "Satuan & Periode Tracking",
+        "Periode pengukuran untuk format Satuan/Periode dan kolom Periode Tracking.",
+      ]),
+      ...validFormulas.map((fm): [string, string, string, string] => [
+        "Formula Pencapaian",
+        fm,
+        "Formula Setahun",
+        "Metode agregasi pencapaian tahunan (Rata-Rata / Jumlah / Nilai Akhir / dll).",
+      ]),
+      ...validPolaritas.map((pol): [string, string, string, string] => [
+        "Polaritas",
+        pol,
+        "Polaritas",
+        pol === "Maximize"
+          ? "Semakin besar realisasi semakin baik."
+          : pol === "Minimize"
+          ? "Semakin kecil realisasi semakin baik."
+          : "Realisasi berada dalam rentang stabil (Stabilize).",
+      ]),
+      ["Bobot", "1% – 100% (contoh: 10%, 15%, 20%)", "Bobot", "Gunakan format persentase (%). Total bobot seluruh KPI wajib = 100%."],
+      ["Indicator Mode", "numeric", "Indicator Mode", "Mode angka standar (default bila kolom dikosongkan)."],
+      ["Indicator Mode", "color", "Indicator Mode", "Mode indikator warna (Hijau / Kuning / Merah)."],
+      ["Indicator Mode", "ratio", "Indicator Mode", "Mode rasio (misal jumlah berhasil vs total kejadian)."],
+      ["Periode Tracking", "Bulan / Triwulan / Semester / Tahun", "Periode Tracking", "Otomatis mengikuti bagian periode pada kolom Satuan jika dikosongkan."],
+      ["Baseline & Target", "Angka / Persentase (konsisten pemisah)", "Baseline 2025 & Target 2026", "Gunakan pemisah desimal/ribuan yang konsisten antara Baseline & Target."],
+    ];
+
+    mvEntries.forEach(([cat, val, colName, note], idx) => {
+      const bg = idx % 2 === 0 ? EXCEL_THEME.zebraEven : EXCEL_THEME.zebraOdd;
+      const rIdx = mvRows.length;
+      mvRows.push([
+        { value: cat, style: { bg: "EFF6FF", fg: EXCEL_THEME.headerNavyBg, bold: true, align: "left" } },
+        { value: val, style: { bg, fg: EXCEL_THEME.textDark, bold: true, align: "left" } },
+        { value: colName, style: { bg, fg: EXCEL_THEME.textMuted, align: "center" } },
+        { value: note, style: { bg, fg: EXCEL_THEME.textDark, align: "left", wrap: true } },
+      ]);
+      mvHeights[rIdx] = 22;
+    });
+
+    const fname = `Template_KPI_Setting_Personal_${effectiveOwner.employeeId}_2026.xlsx`;
+    exportMultiSheetStyledXLSX(fname, [
+      {
+        sheetName: "KPI Setting Personal",
+        colWidths,
+        rowHeights,
+        rows: rowsOut,
+        merges,
+      },
+      {
+        sheetName: "Master Variable",
+        colWidths: [28, 32, 24, 52],
+        rowHeights: mvHeights,
+        rows: mvRows,
+        merges: mvMerges,
+      },
+    ]);
+    toast.success("Template Excel KPI Setting Personal (beserta sheet Master Variable) berhasil diunduh.");
+  };
+
   const handleImport = async (file: File) => {
     try {
       const buf = await file.arrayBuffer();
@@ -10136,6 +10419,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       const detailI = col(/^detail/i);
       const ketI = col(/^keterangan$/i);
       const trackI = col(/^(periode tracking|tracking period)$/i);
+      const modeI = col(/^(indicator mode|mode indikator)$/i);
       const fcI = col(/^fc$/i);
       const pcI = col(/^pc$/i);
       const ccI = col(/^cc$/i);
@@ -10177,6 +10461,13 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         const trackVal = derivePeriodeTrackingFromSatuan(satuanVal, g(r, trackI) || "Bulan");
         const rawBobot = g(r, bobotI);
         const normalizedBobot = /^\d+(?:\.\d+)?$/.test(rawBobot) ? `${rawBobot}%` : rawBobot;
+        const rawMode = g(r, modeI).toLowerCase();
+        const parsedMode: "numeric" | "color" | "ratio" =
+          rawMode === "color" || rawMode === "warna"
+            ? "color"
+            : rawMode === "ratio" || rawMode === "rasio"
+            ? "ratio"
+            : "numeric";
 
         const item: KPISetting = {
           id: `imp-${Date.now()}-${imported.length}`,
@@ -10200,8 +10491,8 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           keterangan: g(r, ketI),
           trackingPeriod: trackVal,
           monthlyTargets: {},
-          colorIndicator: false,
-          indicatorMode: "numeric",
+          colorIndicator: parsedMode === "color",
+          indicatorMode: parsedMode,
           _uploadedCheck: true,
         };
 
@@ -10483,7 +10774,13 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
             </span>
           )}
 
-          {!isCorporate && <ExportImportButton onExport={handleExport} onImport={canCreate || canEdit ? handleImport : undefined} />}
+          {!isCorporate && (
+            <ExportImportButton
+              onExport={handleExport}
+              onDownloadTemplate={handleDownloadPersonalTemplate}
+              onImport={canCreate || canEdit ? handleImport : undefined}
+            />
+          )}
         </div>
       </div>
 

@@ -1,14 +1,15 @@
 import React, { useRef, useState, useEffect } from "react";
-import { Download, Upload, ChevronDown } from "lucide-react";
+import { Download, Upload, ChevronDown, FileSpreadsheet } from "lucide-react";
 
 interface Props {
   onExport: () => void;
   onImport?: (file: File) => void;
+  onDownloadTemplate?: () => void;
   label?: string;
   size?: "sm" | "md" | "lg";
 }
 
-export default function ExportImportButton({ onExport, onImport, label, size = "md" }: Props) {
+export default function ExportImportButton({ onExport, onImport, onDownloadTemplate, label, size = "md" }: Props) {
   const normalizedCustomLabel = label
     ? label.replace(/\bExport\b/gi, "Download").replace(/\bImport\b/gi, "Upload")
     : undefined;
@@ -56,6 +57,15 @@ export default function ExportImportButton({ onExport, onImport, label, size = "
             <Download className="w-4 h-4 shrink-0" />
             Download (.xlsx)
           </button>
+          {onDownloadTemplate && (
+            <button
+              onClick={() => { onDownloadTemplate(); setOpen(false); }}
+              className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-gray-700 hover:bg-amber-50 hover:text-amber-700 transition-colors"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              Template (.xlsx)
+            </button>
+          )}
           {onImport && (
             <button
               onClick={() => fileRef.current?.click()}

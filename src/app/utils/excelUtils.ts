@@ -102,8 +102,13 @@ function cellRef(row0: number, col0: number): string {
 
 /** Membangun bytes file `.xlsx` OpenXML lengkap dengan `xl/styles.xml` (warna sel, font, border, merge, colWidths). */
 export function buildStyledXlsxBytes(spec: StyledExcelSpec): Uint8Array {
+  return buildMultiSheetStyledXlsxBytes([spec]);
+}
+
+/** Membangun bytes file `.xlsx` OpenXML multi-sheet dengan `xl/styles.xml` terpadu (warna sel, font, border, merge, colWidths). */
+export function buildMultiSheetStyledXlsxBytes(specs: StyledExcelSpec[]): Uint8Array {
   const enc = new TextEncoder();
-  const sheetTitle = (spec.sheetName || "Data").replace(/[\\/*?:\[\]]/g, "_").slice(0, 31) || "Data";
+  const safeSpecs = specs.length > 0 ? specs : [{ sheetName: "Data", rows: [] }];
 
   // Kumpulan unik font, fill, border, dan xf (cellXfs)
   const fonts: string[] = [
@@ -190,60 +195,78 @@ export function buildStyledXlsxBytes(spec: StyledExcelSpec): Uint8Array {
     return idx;
   };
 
-  // Bangun sheetData & estimasi lebar kolom otomatis bila colWidths tidak diberikan
-  let maxCols = 0;
-  for (const r of spec.rows) if (r.length > maxCols) maxCols = r.length;
-  const autoWidths = new Array<number>(maxCols).fill(12);
+  const usedSheetNames = new Set<string>();
+  const sheetEntries: Array<{ title: string; xml: string; idx: number }> = safeSpecs.map((spec, sIdx) => {
+    let sheetTitle = (spec.sheetName || `Sheet${sIdx + 1}`).replace(/[\\/*?:\[\]]/g, "_").slice(0, 31) || `Sheet${sIdx + 1}`;
+    if (usedSheetNames.has(sheetTitle)) {
+      sheetTitle = `${sheetTitle.slice(0, 28)}_${sIdx + 1}`;
+    }
+    usedSheetNames.add(sheetTitle);
 
-  const rowXmlList: string[] = [];
-  spec.rows.forEach((row, rIdx) => {
-    const customH = spec.rowHeights?.[rIdx];
-    const hAttr = customH ? ` ht="${customH}" customHeight="1"` : "";
-    const cellsXml: string[] = [];
-    row.forEach((rawCell, cIdx) => {
-      const cellObj: StyledExcelCell =
-        rawCell !== null && typeof rawCell === "object" && "value" in rawCell
-          ? (rawCell as StyledExcelCell)
-          : { value: rawCell as string | number };
-      const sIdx = getXfId(cellObj.style);
-      const ref = cellRef(rIdx, cIdx);
-      const val = cellObj.value;
-      if (val === null || val === undefined || val === "") {
-        cellsXml.push(`<c r="${ref}" s="${sIdx}"/>`);
-        return;
-      }
-      const strVal = String(val);
-      const firstLineLen = strVal.split("\n")[0]?.length ?? 0;
-      if (firstLineLen + 4 > (autoWidths[cIdx] ?? 12)) {
-        autoWidths[cIdx] = Math.min(46, firstLineLen + 4);
-      }
-      if (typeof val === "number" && Number.isFinite(val)) {
-        cellsXml.push(`<c r="${ref}" s="${sIdx}"><v>${val}</v></c>`);
-      } else {
-        const preserve = /^\s|\s$|\n/.test(strVal) ? ` xml:space="preserve"` : "";
-        cellsXml.push(`<c r="${ref}" s="${sIdx}" t="inlineStr"><is><t${preserve}>${xmlEsc(strVal)}</t></is></c>`);
-      }
+    let maxCols = 0;
+    for (const r of spec.rows) if (r.length > maxCols) maxCols = r.length;
+    const autoWidths = new Array<number>(maxCols).fill(12);
+
+    const rowXmlList: string[] = [];
+    spec.rows.forEach((row, rIdx) => {
+      const customH = spec.rowHeights?.[rIdx];
+      const hAttr = customH ? ` ht="${customH}" customHeight="1"` : "";
+      const cellsXml: string[] = [];
+      row.forEach((rawCell, cIdx) => {
+        const cellObj: StyledExcelCell =
+          rawCell !== null && typeof rawCell === "object" && "value" in rawCell
+            ? (rawCell as StyledExcelCell)
+            : { value: rawCell as string | number };
+        const xfId = getXfId(cellObj.style);
+        const ref = cellRef(rIdx, cIdx);
+        const val = cellObj.value;
+        if (val === null || val === undefined || val === "") {
+          cellsXml.push(`<c r="${ref}" s="${xfId}"/>`);
+          return;
+        }
+        const strVal = String(val);
+        const firstLineLen = strVal.split("\n")[0]?.length ?? 0;
+        if (firstLineLen + 4 > (autoWidths[cIdx] ?? 12)) {
+          autoWidths[cIdx] = Math.min(54, firstLineLen + 4);
+        }
+        if (typeof val === "number" && Number.isFinite(val)) {
+          cellsXml.push(`<c r="${ref}" s="${xfId}"><v>${val}</v></c>`);
+        } else {
+          const preserve = /^\s|\s$|\n/.test(strVal) ? ` xml:space="preserve"` : "";
+          cellsXml.push(`<c r="${ref}" s="${xfId}" t="inlineStr"><is><t${preserve}>${xmlEsc(strVal)}</t></is></c>`);
+        }
+      });
+      rowXmlList.push(`<row r="${rIdx + 1}"${hAttr}>${cellsXml.join("")}</row>`);
     });
-    rowXmlList.push(`<row r="${rIdx + 1}"${hAttr}>${cellsXml.join("")}</row>`);
+
+    const widths = spec.colWidths && spec.colWidths.length > 0 ? spec.colWidths : autoWidths;
+    const colsXml =
+      widths.length > 0
+        ? `<cols>${widths
+            .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.max(6, w)}" customWidth="1"/>`)
+            .join("")}</cols>`
+        : "";
+
+    const merges = (spec.merges ?? []).filter(
+      (m) => m.eRow >= m.sRow && m.eCol >= m.sCol && (m.eRow > m.sRow || m.eCol > m.sCol),
+    );
+    const mergesXml =
+      merges.length > 0
+        ? `<mergeCells count="${merges.length}">${merges
+            .map((m) => `<mergeCell ref="${cellRef(m.sRow, m.sCol)}:${cellRef(m.eRow, m.eCol)}"/>`)
+            .join("")}</mergeCells>`
+        : "";
+
+    const sheetXml =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      colsXml +
+      `<sheetData>${rowXmlList.join("")}</sheetData>` +
+      mergesXml +
+      `</worksheet>`;
+
+    return { title: sheetTitle, xml: sheetXml, idx: sIdx + 1 };
   });
-
-  const widths = spec.colWidths && spec.colWidths.length > 0 ? spec.colWidths : autoWidths;
-  const colsXml =
-    widths.length > 0
-      ? `<cols>${widths
-          .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.max(6, w)}" customWidth="1"/>`)
-          .join("")}</cols>`
-      : "";
-
-  const merges = (spec.merges ?? []).filter(
-    (m) => m.eRow >= m.sRow && m.eCol >= m.sCol && (m.eRow > m.sRow || m.eCol > m.sCol),
-  );
-  const mergesXml =
-    merges.length > 0
-      ? `<mergeCells count="${merges.length}">${merges
-          .map((m) => `<mergeCell ref="${cellRef(m.sRow, m.sCol)}:${cellRef(m.eRow, m.eCol)}"/>`)
-          .join("")}</mergeCells>`
-      : "";
 
   const stylesXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
@@ -255,25 +278,25 @@ export function buildStyledXlsxBytes(spec: StyledExcelSpec): Uint8Array {
     `<cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs>` +
     `</styleSheet>`;
 
-  const sheetXml =
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-    colsXml +
-    `<sheetData>${rowXmlList.join("")}</sheetData>` +
-    mergesXml +
-    `</worksheet>`;
-
   const workbookXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-    `<sheets><sheet name="${xmlEsc(sheetTitle)}" sheetId="1" r:id="rId1"/></sheets>` +
+    `<sheets>${sheetEntries
+      .map((se) => `<sheet name="${xmlEsc(se.title)}" sheetId="${se.idx}" r:id="rId${se.idx}"/>`)
+      .join("")}</sheets>` +
     `</workbook>`;
 
+  const stylesRelId = `rId${sheetEntries.length + 1}`;
   const wbRelsXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
-    `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    sheetEntries
+      .map(
+        (se) =>
+          `<Relationship Id="rId${se.idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${se.idx}.xml"/>`,
+      )
+      .join("") +
+    `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
     `</Relationships>`;
 
   const rootRelsXml =
@@ -288,7 +311,12 @@ export function buildStyledXlsxBytes(spec: StyledExcelSpec): Uint8Array {
     `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
     `<Default Extension="xml" ContentType="application/xml"/>` +
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
-    `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+    sheetEntries
+      .map(
+        (se) =>
+          `<Override PartName="/xl/worksheets/sheet${se.idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+      )
+      .join("") +
     `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
     `</Types>`;
 
@@ -298,7 +326,10 @@ export function buildStyledXlsxBytes(spec: StyledExcelSpec): Uint8Array {
     { path: "xl/workbook.xml", data: enc.encode(workbookXml) },
     { path: "xl/_rels/workbook.xml.rels", data: enc.encode(wbRelsXml) },
     { path: "xl/styles.xml", data: enc.encode(stylesXml) },
-    { path: "xl/worksheets/sheet1.xml", data: enc.encode(sheetXml) },
+    ...sheetEntries.map((se) => ({
+      path: `xl/worksheets/sheet${se.idx}.xml`,
+      data: enc.encode(se.xml),
+    })),
   ]);
 }
 
@@ -371,7 +402,11 @@ function buildZipBytesSync(entries: Array<{ path: string; data: Uint8Array }>): 
 }
 
 export function exportStyledXLSX(filename: string, spec: StyledExcelSpec): void {
-  const bytes = buildStyledXlsxBytes(spec);
+  exportMultiSheetStyledXLSX(filename, [spec]);
+}
+
+export function exportMultiSheetStyledXLSX(filename: string, sheets: StyledExcelSpec[]): void {
+  const bytes = buildMultiSheetStyledXlsxBytes(sheets);
   const base = filename.replace(/\.(csv|xlsx)$/i, "");
   const cleanName = `${base}.xlsx`;
   const blob = new Blob([bytes as BlobPart], {
