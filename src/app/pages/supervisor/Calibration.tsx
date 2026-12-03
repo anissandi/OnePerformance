@@ -8,6 +8,7 @@ import { canonicalizeCompanyUnitName, getActiveUser, getStrictSubordinateUsers }
 import { getApproverNotesHistory, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { loadAllIcfProjectsByEmployee } from "../../store/projectStore";
 import { loadMeasurementRCARecords } from "../employee/RCAPage";
+import { useLanguage } from "../../context/LangContext";
 
 // ─── Supporting data (live) ───────────────────────────────────────────────────
 // Kedisiplinan & pelanggaran bersumber dari HRIS yang belum terintegrasi → null (ditampilkan "—").
@@ -469,9 +470,43 @@ function FilterSelect({ label, options, value, onChange }: {
 
 const ALL_GRADES = ["A+","A","B","C","D","E"];
 
+// Teks tampilan saja; nilai dan filter tetap memakai data asli.
+const TEAM_TEXT = {
+  heading: { EN: "Team Performance Calibration", ID: "Team Performance Kalibrasi" },
+  period: { EN: "Performance Year 2026 · Pending HR Review", ID: "Tahun Kinerja 2026 · Menunggu Peninjauan HR" },
+  teamCount: { EN: "Total Team Members", ID: "Total Anggota Tim" },
+  teamScope: { EN: "Direct reports in your scope", ID: "Bawahan dalam wewenang" },
+  currentAverage: { EN: "Average Current Score", ID: "Rata-Rata Current Score" },
+  currentSubtitle: { EN: "Current score before calibration", ID: "Skor aktual sebelum kalibrasi" },
+  upgraded: { EN: "Upgraded", ID: "Ditingkatkan" },
+  unchanged: { EN: "members without changes", ID: "anggota tanpa perubahan" },
+  allUnits: { EN: "All Units", ID: "Semua Unit" },
+  allDivisions: { EN: "All Divisions", ID: "Semua Divisions" },
+  allDepartments: { EN: "All Departments", ID: "Semua Departments" },
+  allPositions: { EN: "All Positions", ID: "Semua Positions" },
+  currentGrade: { EN: "Current Grade", ID: "Peringkat Saat Ini" },
+  allStatus: { EN: "All Status", ID: "All Status" },
+  clear: { EN: "Clear filters", ID: "Hapus filters" },
+  teamCalibration: { EN: "Team Calibration", ID: "Kalibrasi Tim" },
+  members: { EN: "Members", ID: "Anggota" },
+  action: { EN: "Action", ID: "Tindakan" },
+  employee: { EN: "Employee", ID: "Karyawan" },
+  department: { EN: "Department", ID: "Departemen" },
+  position: { EN: "Position", ID: "Jabatan" },
+  currentScore: { EN: "Current Score", ID: "Nilai Saat Ini" },
+  notes: { EN: "Notes", ID: "Catatan" },
+  evidence: { EN: "Evidence", ID: "Bukti" },
+  empty: { EN: "No members match the selected filters.", ID: "Tidak ada anggota yang sesuai dengan filter yang dipilih." },
+  gradeSummary: { EN: "HC per Grade Summary", ID: "HC per Grade Ringkasan" },
+  review: { EN: "Calibration is currently in review. Grades are finalized by HR and management.", ID: "Kalibrasi sedang ditinjau. Peringkat ditetapkan oleh HR dan manajemen." },
+  deadline: { EN: "Deadline:", ID: "Tenggat:" },
+} as const;
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 export function SupervisorCalibration() {
+  const { lang, t } = useLanguage();
+  const text = (key: keyof typeof TEAM_TEXT) => TEAM_TEXT[key][lang];
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const onRefresh = () => setTick((t) => t + 1);
@@ -588,8 +623,8 @@ export function SupervisorCalibration() {
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="max-w-full mx-auto space-y-6">
         <div>
-          <h1 className="text-3xl font-bold text-[#1A284F]">Team Performance Calibration</h1>
-          <p className="mt-1 text-sm text-gray-500">Performance Year 2026 · Pending HR Review</p>
+          <h1 className="text-3xl font-bold text-[#1A284F]">{text("heading")}</h1>
+          <p className="mt-1 text-sm text-gray-500">{text("period")}</p>
         </div>
 
         {/* ── Summary Stat Cards ── */}
@@ -597,33 +632,33 @@ export function SupervisorCalibration() {
           <AnalyticsStatCard
             index={0}
             tone="navy"
-            title="Total Anggota Tim"
+            title={text("teamCount")}
             value={displayed.length}
-            subtitle={`Dari ${teamMembers.length} bawahan dalam wewenang`}
+            subtitle={`${teamMembers.length} ${text("teamScope")}`}
             icon={<Users className="w-4 h-4" />}
           />
           <AnalyticsStatCard
             index={1}
             tone="teal"
-            title="Rata-Rata Current Score"
+            title={text("currentAverage")}
             value={`${avgCurrentScore}%`}
-            subtitle="Skor aktual sebelum kalibrasi"
+            subtitle={text("currentSubtitle")}
             icon={<TrendingUp className="w-4 h-4" />}
           />
           <AnalyticsStatCard
             index={2}
             tone="plum"
-            title="Rata-Rata Proposed Score"
+            title={t("Average Final Score")}
             value={`${avgProposedScore}%`}
-            subtitle="Skor usulan setelah kalibrasi"
+            subtitle={t("Final score after calibration")}
             icon={<Award className="w-4 h-4" />}
           />
           <AnalyticsStatCard
             index={3}
             tone="emerald"
-            title="Upgraded"
+            title={text("upgraded")}
             value={upgradedCount}
-            subtitle={`${displayed.length - upgradedCount} anggota tanpa perubahan`}
+            subtitle={`${displayed.length - upgradedCount} ${text("unchanged")}`}
             icon={<Sparkles className="w-4 h-4" />}
           />
         </div>
@@ -632,7 +667,7 @@ export function SupervisorCalibration() {
         <div className="flex flex-wrap items-center gap-2">
           {unitOptions.length > 1 && (
             <FilterSelect
-              label="All Units"
+              label={text("allUnits")}
               options={unitOptions}
               value={fUnit}
               onChange={(v) => { setFUnit(v); setFDiv(""); setFDept(""); setFPosition(""); }}
@@ -640,23 +675,23 @@ export function SupervisorCalibration() {
           )}
           {divOptions.length > 1 && (
             <FilterSelect
-              label="All Divisions"
+              label={text("allDivisions")}
               options={divOptions}
               value={fDiv}
               onChange={(v) => { setFDiv(v); setFDept(""); setFPosition(""); }}
             />
           )}
-          <FilterSelect label="All Departments"   options={deptOptions}     value={fDept}      onChange={setFDept} />
-          <FilterSelect label="All Positions"     options={positionOptions} value={fPosition}  onChange={setFPosition} />
-          <FilterSelect label="Current Grade"     options={gradeOptions}    value={fCurrGrade} onChange={setFCurrGrade} />
-          <FilterSelect label="Proposed Grade"    options={gradeOptions}    value={fPropGrade} onChange={setFPropGrade} />
-          <FilterSelect label="All Status"        options={statusOptions}   value={fStatus}    onChange={setFStatus} />
+          <FilterSelect label={text("allDepartments")} options={deptOptions} value={fDept} onChange={setFDept} />
+          <FilterSelect label={text("allPositions")} options={positionOptions} value={fPosition} onChange={setFPosition} />
+          <FilterSelect label={text("currentGrade")} options={gradeOptions} value={fCurrGrade} onChange={setFCurrGrade} />
+          <FilterSelect label={t("Final Grade")} options={gradeOptions}    value={fPropGrade} onChange={setFPropGrade} />
+          <FilterSelect label={text("allStatus")} options={statusOptions} value={fStatus} onChange={setFStatus} />
           {hasFilter && (
             <button
               onClick={() => { setFUnit(""); setFDiv(""); setFDept(""); setFPosition(""); setFCurrGrade(""); setFPropGrade(""); setFStatus(""); }}
               className="text-xs text-gray-400 hover:text-gray-600 underline underline-offset-2 ml-1"
             >
-              Clear filters
+              {text("clear")}
             </button>
           )}
         </div>
@@ -665,7 +700,7 @@ export function SupervisorCalibration() {
         <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-semibold text-[#1A284F]">
-              Team Calibration — {displayed.length}/{teamMembers.length} Members
+              {text("teamCalibration")} — {displayed.length}/{teamMembers.length} {text("members")}
             </h2>
           </div>
 
@@ -673,33 +708,33 @@ export function SupervisorCalibration() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-100">
-                  <th className="text-center text-xs text-gray-500 font-medium pb-2 pr-2 w-8">Action</th>
+                  <th className="text-center text-xs text-gray-500 font-medium pb-2 pr-2 w-8">{text("action")}</th>
                   <th className="text-center text-xs text-gray-500 font-medium pb-2 pr-3 w-8">No.</th>
                   <th className="text-left text-xs text-gray-500 font-medium pb-2 pr-3">ID</th>
-                  <th className="text-left text-xs text-gray-500 font-medium pb-2 pr-4">Employee</th>
-                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">Department</th>
-                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">Position</th>
+                  <th className="text-left text-xs text-gray-500 font-medium pb-2 pr-4">{text("employee")}</th>
+                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">{text("department")}</th>
+                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">{text("position")}</th>
                   <th className="text-right text-xs text-gray-500 font-medium pb-2 px-3">
                     <button onClick={cycleSortCurr} className="inline-flex items-center gap-1 hover:text-[#1A284F] transition-colors">
-                      Current Score <SortIcon dir={sortCurr} />
+                      {text("currentScore")} <SortIcon dir={sortCurr} />
                     </button>
                   </th>
-                  <th className="text-center text-xs text-gray-500 font-medium pb-2 px-3">Current Grade</th>
+                  <th className="text-center text-xs text-gray-500 font-medium pb-2 px-3">{text("currentGrade")}</th>
                   <th className="text-right text-xs text-gray-500 font-medium pb-2 px-3">
                     <button onClick={cycleSortProp} className="inline-flex items-center gap-1 hover:text-[#1A284F] transition-colors">
-                      Proposed Score <SortIcon dir={sortProp} />
+                      {t("Final Score")} <SortIcon dir={sortProp} />
                     </button>
                   </th>
-                  <th className="text-center text-xs text-gray-500 font-medium pb-2 px-3">Proposed Grade</th>
+                  <th className="text-center text-xs text-gray-500 font-medium pb-2 px-3">{t("Final Grade")}</th>
                   <th className="text-center text-xs text-gray-500 font-medium pb-2 px-3">Status</th>
-                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">Notes</th>
-                  <th className="text-left text-xs text-gray-500 font-medium pb-2 pl-3">Evidence</th>
+                  <th className="text-left text-xs text-gray-500 font-medium pb-2 px-3">{text("notes")}</th>
+                  <th className="text-left text-xs text-gray-500 font-medium pb-2 pl-3">{text("evidence")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50">
                 {displayed.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="py-12 text-center text-sm text-gray-400">No members match the selected filters.</td>
+                    <td colSpan={13} className="py-12 text-center text-sm text-gray-400">{text("empty")}</td>
                   </tr>
                 ) : displayed.map((member) => {
                   const cg = gradeFromScore(member.currentScore);
@@ -756,7 +791,7 @@ export function SupervisorCalibration() {
 
           {/* ── HC per Grade Summary ── */}
           <div className="mt-5 pt-5 border-t border-gray-100">
-            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">HC per Grade Summary</p>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">{text("gradeSummary")}</p>
             <table className="text-xs w-full">
               <thead>
                 <tr className="border-b border-gray-100">
@@ -803,8 +838,8 @@ export function SupervisorCalibration() {
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
           <p className="text-sm text-amber-800">
-            Calibration is currently in review. Grades are finalized by HR and management.
-            Deadline: <span className="font-semibold">25 January 2027.</span>
+            {text("review")}{" "}
+            {text("deadline")} <span className="font-semibold">25 January 2027.</span>
           </p>
         </div>
       </div>

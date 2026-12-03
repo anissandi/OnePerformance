@@ -22,6 +22,7 @@ import {
 } from "../store/loginManagementStore";
 import { TrialUserPicker } from "./TrialUserPicker";
 import { CancelTransactionModal } from "./CancelTransactionModal";
+import { useLanguage } from "../context/LangContext";
 
 // ─── Search data ──────────────────────────────────────────────────────────────
 
@@ -359,7 +360,7 @@ export function Topbar({
     markAllAsRead,
     clearOne,
   } = useNotificationStore(activeUser);
-  const [lang, setLang] = useState<"EN" | "ID">("EN");
+  const { lang, setLang } = useLanguage();
   const [dropOpen, setDropOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [notifToast, setNotifToast] = useState("");
@@ -724,7 +725,8 @@ export function Topbar({
 
         {/* Language toggle */}
         <button
-          onClick={() => setLang((l) => (l === "EN" ? "ID" : "EN"))}
+          onClick={() => setLang(lang === "EN" ? "ID" : "EN")}
+          aria-label={lang === "EN" ? "Switch to Indonesian" : "Beralih ke bahasa Inggris"}
           className="flex items-center gap-1.5 bg-[#1A284F] text-white text-xs font-semibold px-2.5 py-1.5 rounded-full transition-opacity hover:opacity-80"
         >
           {lang}

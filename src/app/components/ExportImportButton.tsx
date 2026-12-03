@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Download, Upload, ChevronDown, FileSpreadsheet } from "lucide-react";
+import { useLanguage } from "../context/LangContext";
 
 interface Props {
   onExport: () => void;
@@ -10,10 +11,11 @@ interface Props {
 }
 
 export default function ExportImportButton({ onExport, onImport, onDownloadTemplate, label, size = "md" }: Props) {
+  const { t } = useLanguage();
   const normalizedCustomLabel = label
     ? label.replace(/\bExport\b/gi, "Download").replace(/\bImport\b/gi, "Upload")
     : undefined;
-  const effectiveLabel = normalizedCustomLabel ?? (onImport ? "Download / Upload" : "Download");
+  const effectiveLabel = normalizedCustomLabel ?? t(onImport ? "Download / Upload" : "Download");
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -55,7 +57,7 @@ export default function ExportImportButton({ onExport, onImport, onDownloadTempl
             className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700 transition-colors"
           >
             <Download className="w-4 h-4 shrink-0" />
-            Download (.xlsx)
+            {t("Download (.xlsx)")}
           </button>
           {onDownloadTemplate && (
             <button
@@ -63,7 +65,7 @@ export default function ExportImportButton({ onExport, onImport, onDownloadTempl
               className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-gray-700 hover:bg-amber-50 hover:text-amber-700 transition-colors"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              Template (.xlsx)
+              {t("Template (.xlsx)")}
             </button>
           )}
           {onImport && (
@@ -72,7 +74,7 @@ export default function ExportImportButton({ onExport, onImport, onDownloadTempl
               className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-gray-700 hover:bg-green-50 hover:text-green-700 transition-colors"
             >
               <Upload className="w-4 h-4 shrink-0" />
-              Upload (.xlsx)
+              {t("Upload (.xlsx)")}
             </button>
           )}
         </div>

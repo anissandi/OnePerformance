@@ -48,6 +48,8 @@ import {
 } from "../store/authStore";
 import { useAccessManagement } from "../pages/hr/settings/AccessManagement";
 import { isMenuVisibleInMenuManagement, MENU_UPDATED_EVENT } from "../pages/hr/settings/MenuManagement";
+import { useLanguage } from "../context/LangContext";
+import { translateSidebarLabel } from "../context/sidebarTranslations";
 
 type Role = "hr" | "employee" | "supervisor" | "bod";
 
@@ -309,6 +311,8 @@ const employeeLinks = [
 ];
 
 export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean }) {
+  const { lang } = useLanguage();
+  const menuLabel = (label: string) => translateSidebarLabel(label, lang);
   const { activeUser, allowedModules } = useAuthStore();
   const { getRolePermissions } = useAccessManagement();
   const [, setMenuTick] = useState(0);
@@ -996,7 +1000,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                 >
                   <div className="flex items-center gap-3">
                     <link.icon className="w-5 h-5" />
-                    {link.label}
+                    {menuLabel(link.label)}
                   </div>
                   <ChevronDown className={`w-4 h-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
                 </button>
@@ -1021,7 +1025,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                             >
                               <div className="flex items-center gap-2">
                                 {SubIcon && <SubIcon className="w-4 h-4" />}
-                                {sub.label}
+                                {menuLabel(sub.label)}
                               </div>
                               <ChevronDown className={`w-3 h-3 transition-transform ${isSubExpanded ? "rotate-180" : ""}`} />
                             </button>
@@ -1038,7 +1042,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                                     }
                                   >
                                     {child.icon && <child.icon className="w-3.5 h-3.5" />}
-                                    {child.label}
+                                    {menuLabel(child.label)}
                                   </NavLink>
                                 ))}
                               </div>
@@ -1058,7 +1062,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                           }
                         >
                           {sub.icon && <sub.icon className="w-4 h-4" />}
-                          {sub.label}
+                          {menuLabel(sub.label)}
                         </NavLink>
                       );
                     })}
@@ -1120,7 +1124,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
               }}
             >
               {link.icon && <link.icon className="w-5 h-5 shrink-0" />}
-              {!collapsed && link.label}
+              {!collapsed && menuLabel(link.label)}
             </NavLink>
           );
         })}
@@ -1134,7 +1138,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
         >
           <div className="w-2 h-2 -mr-1 rotate-45 bg-[#1A284F] rounded-[1px]" />
           <div className="whitespace-nowrap rounded-lg bg-[#1A284F] px-3 py-1.5 text-xs font-medium text-white shadow-lg">
-            {collapsedTooltip.label}
+            {menuLabel(collapsedTooltip.label)}
           </div>
         </div>
       )}
@@ -1155,7 +1159,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
               return ActiveGroupIcon ? <ActiveGroupIcon className="w-4 h-4 text-[#1A284F] shrink-0" /> : null;
             })()}
             <span className="text-xs font-bold text-[#1A284F] truncate">
-              {links[collapsedFlyout.idx].label}
+              {menuLabel(links[collapsedFlyout.idx].label)}
             </span>
           </div>
           <div className="flex flex-col gap-1">
@@ -1166,7 +1170,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                   <div key={sIdx} className="py-1">
                     <div className="px-3 py-1 text-[11px] font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
                       {SubIcon && <SubIcon className="w-3.5 h-3.5" />}
-                      <span>{sub.label}</span>
+                      <span>{menuLabel(sub.label)}</span>
                     </div>
                     <div className="flex flex-col gap-0.5 mt-0.5 pl-2">
                       {(sub as any).children.map((child: any, cIdx: number) => (
@@ -1183,7 +1187,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                           }
                         >
                           {child.icon && <child.icon className="w-3.5 h-3.5 shrink-0" />}
-                          <span className="truncate">{child.label}</span>
+                          <span className="truncate">{menuLabel(child.label)}</span>
                         </NavLink>
                       ))}
                     </div>
@@ -1204,7 +1208,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
                   }
                 >
                   {sub.icon && <sub.icon className="w-4 h-4 shrink-0" />}
-                  <span className="truncate">{sub.label}</span>
+                  <span className="truncate">{menuLabel(sub.label)}</span>
                 </NavLink>
               );
             })}
