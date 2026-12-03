@@ -126,6 +126,29 @@ export function formatSmartGoalMeasurableVertical(points: SmartGoalMeasurablePoi
     .join("\n");
 }
 
+const LEGACY_TARGET_LABEL = "Target (data lama): ";
+
+/** Tampilkan target naratif lama di Measurable tanpa mengubah data yang tersimpan. */
+export function formatSmartGoalMeasurableForDisplay(goal: Pick<SmartGoal, "id" | "measurable" | "measurablePoints" | "target">): string {
+  const points = parseSmartGoalMeasurablePoints(goal);
+  if (points.length > 0) return formatSmartGoalMeasurableVertical(points);
+  const measurable = String(goal.measurable ?? "");
+  const target = String(goal.target ?? "");
+  return target.trim() ? `${measurable}${measurable ? "\n" : ""}${LEGACY_TARGET_LABEL}${target}` : measurable;
+}
+
+/** Baca kembali format ekspor data lama tanpa menebak tipe atau mengubah target naratif. */
+export function splitSmartGoalLegacyMeasurable(value: string): { measurable: string; target?: string } {
+  const marker = `\n${LEGACY_TARGET_LABEL}`;
+  if (value.startsWith(LEGACY_TARGET_LABEL)) {
+    return { measurable: "", target: value.slice(LEGACY_TARGET_LABEL.length) };
+  }
+  const index = value.lastIndexOf(marker);
+  return index < 0
+    ? { measurable: value }
+    : { measurable: value.slice(0, index), target: value.slice(index + marker.length) };
+}
+
 export function formatSmartGoalTargetSummaryFromPoints(points: SmartGoalMeasurablePoint[]): string {
   const filled = points.filter((pt) => String(pt.targetValue ?? "").trim() !== "");
   if (filled.length === 0) return "";

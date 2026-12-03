@@ -2,7 +2,7 @@
 const INDONESIAN_LABELS: Record<string, string> = {
   "Appraisal Analytics": "Analitik Penilaian Kinerja",
   "My Profile": "Profil Saya",
-  "Approvals": "Persetujuans",
+  "Approvals": "Persetujuan",
   "KPI Business": "KPI Bisnis",
   "Performance Appraisal Measurement": "Pengukuran Penilaian Kinerja",
   "Performance Appraisal Setting": "Performance Appraisal Pengaturan",

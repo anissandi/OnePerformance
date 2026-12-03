@@ -11,6 +11,7 @@ import { ROWS, SAMPLE_GOALS } from "../employee/SMARTGoals";
 import {
   SMART_GOAL_COLORS,
   evaluateGoalTargetVsActual,
+  formatSmartGoalMeasurableForDisplay,
   formatSmartGoalMeasurablePointLine,
   loadApprovalDecisions,
   loadCheckInEntries,
@@ -760,7 +761,7 @@ function GoalSection({
                               ))}
                             </div>
                           ) : (
-                            <span className="whitespace-pre-line">{goal.measurable || <span className="italic text-gray-300">—</span>}</span>
+                            <span className="whitespace-pre-line">{formatSmartGoalMeasurableForDisplay(goal) || <span className="italic text-gray-300">—</span>}</span>
                           );
                         })()
                       ) : row.key === "attainable" ? (

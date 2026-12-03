@@ -6,6 +6,7 @@ import {
   SMART_GOAL_COLORS,
   formatSmartGoalAttainableVertical,
   formatSmartGoalBuktiVertical,
+  formatSmartGoalMeasurableForDisplay,
   formatSmartGoalMeasurableVertical,
   formatSmartGoalTargetSummaryFromPoints,
   formatSmartGoalTimely,
@@ -18,6 +19,7 @@ import {
   parseSmartGoalMeasurablePoints,
   parseSmartGoalTimely,
   sanitizeSmartGoalNumericString,
+  splitSmartGoalLegacyMeasurable,
   saveSubmittedGoals,
   type SmartGoalMeasurablePoint,
   type SmartGoalPolaritas,
@@ -112,11 +114,6 @@ export const ROWS: RowDef[] = [
     key: "bukti",
     title: "Bukti",
     desc: "Apa saja bukti yang dapat menyatakan bahwa smart goal tersebut tercapai/tidak tercapai berdasarkan hasil yang dituliskan?",
-  },
-  {
-    key: "target",
-    title: "Target",
-    desc: "Apa target kuantitatif/kualitatif yang ingin dicapai? Tuliskan secara spesifik nilai atau kondisi yang menjadi ukuran keberhasilan.",
   },
 ];
 
@@ -654,7 +651,7 @@ function SmartTable({
                       }
                       return (
                         <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-wrap min-h-[96px]">
-                          {g.measurable || ""}
+                          {formatSmartGoalMeasurableForDisplay(g)}
                         </p>
                       );
                     })()
@@ -1604,7 +1601,7 @@ function SMARTGoalsWorkspace({
       })),
     ]);
 
-    // Baris kriteria S, M, A, R, T, Bukti, Target (persis tabel sistem + garis border penuh + Attainable poin bernomor vertikal ke bawah)
+    // Baris kriteria S, M, A, R, T dan Bukti, dengan target di dalam Measurable.
     ROWS.forEach((rowDef) => {
       const isTargetRow = rowDef.key === "target";
       const labelBg = isTargetRow ? "EFF6FF" : "FFFFFF";
@@ -1616,7 +1613,7 @@ function SMARTGoalsWorkspace({
           rowDef.key === "measurable"
             ? (() => {
                 const mPts = parseSmartGoalMeasurablePoints(g);
-                return mPts.length > 0 ? formatSmartGoalMeasurableVertical(mPts) : String(g.measurable ?? "");
+                return mPts.length > 0 ? formatSmartGoalMeasurableVertical(mPts) : formatSmartGoalMeasurableForDisplay(g);
               })()
             : rowDef.key === "attainable"
             ? formatSmartGoalAttainableVertical(parseSmartGoalAttainablePoints(g))
@@ -1763,6 +1760,12 @@ function SMARTGoalsWorkspace({
               imported.forEach((gObj, gi) => {
                 const rawCell = String(r[gi + 1] ?? "").trim();
                 if (fieldKey === "measurable") {
+                  const legacy = splitSmartGoalLegacyMeasurable(rawCell);
+                  if (legacy.target !== undefined) {
+                    gObj.measurable = legacy.measurable;
+                    gObj.target = legacy.target;
+                    return;
+                  }
                   const mPts = parseSmartGoalMeasurablePoints({ id: gObj.id, measurable: rawCell });
                   if (mPts.length > 0) {
                     gObj.measurablePoints = mPts;
@@ -1842,18 +1845,6 @@ function SMARTGoalsWorkspace({
               gObj.measurablePoints = mPts;
               gObj.measurable = formatSmartGoalMeasurableVertical(mPts);
               gObj.target = formatSmartGoalTargetSummaryFromPoints(mPts) || gObj.target;
-            } else {
-              const colMatch = normalizeSmartGoalColor(gObj.target);
-              gObj.measurablePoints = [
-                {
-                  id: Date.now() + gi * 100 + 201,
-                  prefixText: gObj.measurable,
-                  targetFormat: colMatch ? "color" : "numeric",
-                  targetValue: colMatch || sanitizeSmartGoalNumericString(gObj.target),
-                  suffixText: "",
-                  polaritas: colMatch ? undefined : "Maximize",
-                },
-              ];
             }
           }
           if (!gObj.buktiPoints || gObj.buktiPoints.length === 0) {

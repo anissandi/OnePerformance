@@ -17,6 +17,7 @@ import { KPI_ITEMS, loadKPITracking, resolveEmployeeTrackingKpiItems, type KPIIt
 import { SAMPLE_GOALS, ROWS } from "../pages/employee/SMARTGoals";
 import {
   computeSmartGoalApproverScoreBounds,
+  formatSmartGoalMeasurableForDisplay,
   loadCheckInEntries,
   loadSubmittedGoals,
   saveGoalEvidenceInappropriateFlag,
@@ -933,7 +934,9 @@ function SG_GoalCard({
                       <span className="font-semibold text-[11px] text-gray-700">{row.title}</span>
                     </td>
                     <td className="border-t border-gray-100 px-3 py-2 text-[11px] text-gray-700 leading-relaxed">
-                      {row.key === "attainable" ? (
+                      {row.key === "measurable" ? (
+                        <span className="whitespace-pre-line">{formatSmartGoalMeasurableForDisplay(goal) || <span className="italic text-gray-300">—</span>}</span>
+                      ) : row.key === "attainable" ? (
                         goal.actionPlans && goal.actionPlans.some((ap) => ap.description?.trim()) ? (
                           <div className="flex flex-col gap-1">
                             {goal.actionPlans

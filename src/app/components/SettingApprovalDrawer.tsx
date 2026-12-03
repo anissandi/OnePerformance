@@ -5,6 +5,7 @@ import { type ApprovalRow } from "./ReviewDrawer";
 import { ROWS, SAMPLE_GOALS, type SmartGoal } from "../pages/employee/SMARTGoals";
 import {
   formatSmartGoalMeasurablePointLine,
+  formatSmartGoalMeasurableForDisplay,
   loadSubmittedGoals,
   normalizeSmartGoalsList,
   parseSmartGoalAttainablePoints,
@@ -615,7 +616,7 @@ function SmartGoalsSettingContent({ employeeId }: { employeeId: string }) {
                           </div>
                         ) : (
                           <p className="text-[11px] text-gray-700 leading-relaxed whitespace-pre-wrap min-h-[60px]">
-                            {g.measurable || <span className="text-gray-300 italic">—</span>}
+                            {formatSmartGoalMeasurableForDisplay(g) || <span className="text-gray-300 italic">—</span>}
                           </p>
                         );
                       })()
