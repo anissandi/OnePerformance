@@ -491,7 +491,7 @@ export function buildApprovalCtaRouteForKpiBusiness(
 ): string {
   const tab = scopeType === "group" ? "group" : "gm";
   const qs = new URLSearchParams();
-  if (phase === "tracking" || phase === "measurement") {
+  if (phase === "measurement") {
     qs.set("phase", "tracking");
   }
   if (scopeType === "group") {
@@ -925,7 +925,7 @@ export function saveBusinessKpiTrackingSnapshot<TMonth = { id: string; label: st
   cellsMap: Record<string, Record<string, string>>;
   actorId: string;
   actorLabel: string;
-  monthlyNotes?: Record<string, string>;
+  monthlyNotes?: Record<string, unknown>;
   comments?: Record<string, unknown>;
 }): void {
   const { trackingScopeKey, months, cellsMap, actorId, actorLabel, monthlyNotes, comments } = params;

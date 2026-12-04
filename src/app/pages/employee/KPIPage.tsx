@@ -6387,6 +6387,7 @@ function KPIWorkspace({
         const kpiTitleNorm = kpi.kpi.split("\n")[0].trim().toLowerCase();
         let sumActual = 0;
         let foundUnitVal = false;
+        const unitRawInputs: string[] = [];
         for (const uName of groupUnits) {
           const uSnap = loadBusinessKpiTrackingSnapshot<MonthEntry>(`unit:${uName}`);
           const uMonth = uSnap.months.find((um) => um.label === m.label);
@@ -6408,17 +6409,23 @@ function KPIWorkspace({
           const uCells = uSnap.cellsMap[uMonth.id] ?? uMonth.cells ?? {};
           const actIdx = matchedUnitKpi.subRows.findIndex((s) => !s.compute && !s.label.toLowerCase().startsWith("target"));
           if (actIdx >= 0) {
-            const num = parseFlexibleKpiNumber(uCells[ck(matchedUnitKpi.no, actIdx)] ?? "");
+            const rawVal = uCells[ck(matchedUnitKpi.no, actIdx)] ?? "";
+            const num = parseFlexibleKpiNumber(rawVal);
             if (num !== null) {
               sumActual += num;
               foundUnitVal = true;
+              if (rawVal) unitRawInputs.push(rawVal);
             }
           }
         }
         if (foundUnitVal) {
           const grpActIdx = kpi.subRows.findIndex((s) => !s.compute && !s.label.toLowerCase().startsWith("target"));
           if (grpActIdx >= 0) {
-            curM[ck(kpi.no, grpActIdx)] = formatComputedKpiNumber(sumActual, isPercentSatuan(kpi.satuan));
+            curM[ck(kpi.no, grpActIdx)] = formatComputedKpiNumber(
+              sumActual,
+              unitRawInputs.length > 0 ? unitRawInputs : [kpi.target2026],
+              { forcePercent: isPercentSatuan(kpi.satuan) },
+            );
             pulledCount++;
           }
         }
