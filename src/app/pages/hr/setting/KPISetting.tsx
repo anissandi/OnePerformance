@@ -55,7 +55,11 @@ import {
   type KpiBusinessPhase,
   type KpiBusinessStatusRecord,
 } from "../../../store/kpiBusinessWorkflowStore";
-import type { KPIItem, MonthEntry } from "../../employee/KPIPage";
+import {
+  mapStoredSettingRowsToTrackingItems,
+  type KPIItem,
+  type MonthEntry,
+} from "../../employee/KPIPage";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1429,7 +1433,7 @@ export function HRSettingKPIPage() {
                 ))}
               </div>
               <KPITableView
-                kpiItems={submittedItems as unknown as KPIItem[]}
+                kpiItems={mapStoredSettingRowsToTrackingItems(submittedItems as unknown as Array<Record<string, unknown>>)}
                 months={trackingSnapshot.months}
                 cells={trackingSnapshot.cellsMap}
                 ownerEmployeeId={trackingScopeKey}

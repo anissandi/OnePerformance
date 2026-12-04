@@ -4,8 +4,8 @@ const INDONESIAN_LABELS: Record<string, string> = {
   "My Profile": "Profil Saya",
   "Approvals": "Persetujuan",
   "KPI Business": "KPI Bisnis",
-  "Performance Appraisal Measurement": "Pengukuran Penilaian Kinerja",
-  "Performance Appraisal Setting": "Performance Appraisal Pengaturan",
+  "Performance Appraisal Measurement": "Performance Appraisal Measurement",
+  "Performance Appraisal Setting": "Performance Appraisal Setting",
   "Open Lock": "Terbuka Lock",
   "Performance Appraisal Monitoring": "Pemantauan Penilaian Kinerja",
   "KPI": "KPI",
@@ -14,7 +14,7 @@ const INDONESIAN_LABELS: Record<string, string> = {
   "Managerial Skill": "Kompetensi Manajerial",
   "Project Outside Job Scope": "Proyek di Luar Lingkup Pekerjaan",
   "Management Interview": "Wawancara Manajemen",
-  "Performance Appraisal Summary": "Performance Appraisal Ringkasan",
+  "Performance Appraisal Summary": "Ringkasan Penilaian Kinerja",
   "Calibration": "Kalibrasi",
   "Setting": "Pengaturan",
   "Verification": "Verifikasi",
@@ -46,12 +46,20 @@ const INDONESIAN_LABELS: Record<string, string> = {
   "Archive": "Arsip",
   "Setting (SOY)": "Pengaturan (Awal Tahun)",
   "Adjustment (EOY)": "Penyesuaian (Akhir Tahun)",
-  "Form Help & Feedback": "Form Help & Umpan Balik",
+  "Form Help & Feedback": "Form Bantuan & Umpan Balik",
   "Follow-Up Feedback": "Follow-Up Umpan Balik",
-  "Help & Feedback": "Help & Umpan Balik",
+  "Help & Feedback": "Bantuan & Umpan Balik",
   "Management Override": "Penyesuaian oleh Manajemen",
 };
 
-export function translateSidebarLabel(label: string, language: "EN" | "ID"): string {
-  return language === "ID" ? (INDONESIAN_LABELS[label] ?? label) : label;
+export function translateSidebarLabel(label: string, language: "EN" | "ID", toPath?: string): string {
+  if (language !== "ID") return label;
+  const cleanPath = String(toPath ?? "").trim();
+  if (cleanPath && /\/setting\/kpi(?:$|\/|\?)/i.test(cleanPath) && label === "KPI") {
+    return "Pengaturan KPI";
+  }
+  if (cleanPath && /\/(?:measurement|monitoring)\/managerial-skill(?:$|\/|\?)/i.test(cleanPath) && label === "Managerial Skill") {
+    return "Asesmen Kompetensi Manajerial";
+  }
+  return INDONESIAN_LABELS[label] ?? label;
 }

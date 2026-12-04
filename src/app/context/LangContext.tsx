@@ -40,10 +40,15 @@ const ID_DICT: Record<string, string> = {
   "Completion Status by Department":        "Status Penyelesaian per Departemen",
   "Overall Status Distribution":            "Distribusi Status Keseluruhan",
   "Division Breakdown":                     "Rincian per Divisi",
+  "PA Cycle Timeline":                      "Jadwal Pelaksanaan Penilaian Kinerja",
+  "Multi-Module Breakdown & Division Scores": "Rincian Multi-Modul & Skor Divisi",
+  "Approval Tracking & Bottleneck":         "Pelacakan Persetujuan & Hambatan",
+  "Score / Grade Distribution":             "Distribusi Skor / Nilai",
+  "Module Completion Overview":             "Gambaran Umum Penyelesaian Modul",
 
   // ── Common Status Labels ───────────────────────────────────────────────────
   "Completed":                              "Selesai",
-  "In Progress":                            "Sedang Berlangsung",
+  "In Progress":                            "Dalam Proses",
   "Pending":                                "Menunggu",
   "Approved":                               "Disetujui",
   "Revision":                               "Revisi",

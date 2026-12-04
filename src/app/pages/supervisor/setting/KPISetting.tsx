@@ -358,6 +358,20 @@ export interface KPISetting {
   copiedFromId?: string;
   /** Penanda bahwa baris berasal dari Upload Excel sehingga divalidasi kesesuaian format standarnya secara live */
   _uploadedCheck?: boolean;
+  /** Referensi nilai Target dari file Upload Excel sebelum disesuaikan ke Monthly Target */
+  uploadedExcelTargetRef?: string;
+  /** Penanda baris hasil Upload Excel yang wajib disesuaikan Monthly Target-nya sebelum Submit KPI */
+  needsUploadTargetAdjustment?: boolean;
+  /** Aktif apabila indikator memiliki beberapa KPI Sub (1–5 sub) dengan rata-rata pencapaian */
+  hasKpiSub?: boolean;
+  kpiSubCount?: number;
+  kpiSubs?: Array<{
+    id: string;
+    name: string;
+    monthlyTargets: Record<string, string>;
+    blockedMonths?: number[];
+    periodicTargetBlock?: boolean;
+  }>;
 }
 
 // ─── Personal KPI data (existing SettingKPIPage data) ─────────────────────────
@@ -1365,6 +1379,13 @@ function evaluateKpiSettingSubmitStatus(
   if (emptyTargetRows.length > 0) {
     reasons.push(
       `Target ${KPI_CYCLE_YEAR} belum dilengkapi pada KPI No. ${emptyTargetRows.map((r) => r.no || "—").join(", ")}.`,
+    );
+  }
+
+  const unadjustedUploadRows = items.filter((i) => Boolean(i.needsUploadTargetAdjustment));
+  if (unadjustedUploadRows.length > 0) {
+    reasons.push(
+      `Wajib penyesuaian target untuk tracking bulanan pada KPI hasil Upload Excel (No. ${unadjustedUploadRows.map((r) => r.no || "—").join(", ")} — ditandai kuning pada tabel). Klik ikon Edit di kolom Target.`,
     );
   }
 
@@ -3296,6 +3317,377 @@ function MonthlyTargetTable({
   );
 }
 
+type KpiSubItemDraft = NonNullable<KPISetting["kpiSubs"]>[number];
+
+function ensurePercentValueOrDefault(raw?: string | null, fallback = "100%"): string {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return fallback;
+  const numPart = clean.replace(/%/g, "").trim();
+  if (!numPart) return fallback;
+  return `${sanitizeKpiNumericInput(numPart) || "100"}%`;
+}
+
+function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "target2026" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths">): string[] {
+  if (!form.hasKpiSub) return [];
+  const errs: string[] = [];
+  const count = Number(form.kpiSubCount ?? 0);
+  if (!count || count < 1 || count > 5) {
+    errs.push("Jumlah KPI Sub (pilih 1–5)");
+    return errs;
+  }
+  const subs = (form.kpiSubs ?? []).slice(0, count);
+  if (subs.length < count) {
+    errs.push("Konfigurasi KPI Sub belum lengkap");
+    return errs;
+  }
+  subs.forEach((sub, idx) => {
+    const nm = String(sub.name ?? "").trim();
+    if (!nm) {
+      errs.push(`Nama KPI Sub ${idx + 1} (Target:)`);
+    }
+    const activeIdx = getActiveMonthIndicesForKpi({
+      trackingPeriod: form.trackingPeriod,
+      periodicTargetBlock: sub.periodicTargetBlock ?? form.periodicTargetBlock,
+      blockedMonths: sub.blockedMonths ?? form.blockedMonths,
+      monthlyTargets: sub.monthlyTargets,
+    });
+    const hasAnyTarget = activeIdx.some((mIdx) => Boolean(String(sub.monthlyTargets?.[MONTHS_LIST[mIdx]] ?? "").trim()));
+    if (!hasAnyTarget) {
+      errs.push(`Monthly Target untuk ${nm || `KPI Sub ${idx + 1}`}`);
+    }
+  });
+  const tgt = String(form.target2026 ?? "").trim();
+  if (!tgt || !tgt.endsWith("%") || parseFlexibleKpiNumber(tgt) === null) {
+    errs.push(`Target ${KPI_CYCLE_YEAR} (wajib persentase %)`);
+  }
+  return errs;
+}
+
+function hasFilledActiveMonthlyTargets(item: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "monthlyTargets" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths" | "target2026">): boolean {
+  if (item.hasKpiSub) {
+    return validateKpiSubDraftFields(item).length === 0;
+  }
+  const activeIdx = getActiveMonthIndicesForKpi({
+    trackingPeriod: item.trackingPeriod,
+    periodicTargetBlock: item.periodicTargetBlock,
+    blockedMonths: item.blockedMonths,
+    monthlyTargets: item.monthlyTargets,
+  });
+  return (
+    Boolean(String(item.target2026 ?? "").trim()) &&
+    activeIdx.some((mIdx) => Boolean(String(item.monthlyTargets?.[MONTHS_LIST[mIdx]] ?? "").trim()))
+  );
+}
+
+function PeriodeTrackingAndSubTargetBlock({
+  anchorRef,
+  trackingPeriod,
+  trackingPeriodOpts,
+  onTrackingPeriodChange,
+  colorMode,
+  ratioMode,
+  ratioType = "default",
+  formula,
+  periodicTargetBlock,
+  blockedMonths,
+  baseline2025,
+  satuan,
+  polaritas,
+  monthlyTargets,
+  target2026,
+  hasKpiSub = false,
+  kpiSubCount = 0,
+  kpiSubs = [],
+  softOrangeHighlight = false,
+  softYellowHighlight = false,
+  softYellowSourceLabel,
+  uploadedExcelTargetRef,
+  onUpdateFields,
+}: {
+  anchorRef?: React.RefObject<HTMLDivElement | null>;
+  trackingPeriod?: string;
+  trackingPeriodOpts: string[];
+  onTrackingPeriodChange: (nextPeriod: string) => void;
+  colorMode: boolean;
+  ratioMode: boolean;
+  ratioType?: RatioSubType;
+  formula: string;
+  periodicTargetBlock?: boolean;
+  blockedMonths?: number[];
+  baseline2025: string;
+  satuan: string;
+  polaritas: Polaritas | string;
+  monthlyTargets: Record<string, string>;
+  target2026: string;
+  hasKpiSub?: boolean;
+  kpiSubCount?: number;
+  kpiSubs?: KpiSubItemDraft[];
+  softOrangeHighlight?: boolean;
+  softYellowHighlight?: boolean;
+  softYellowSourceLabel?: string;
+  uploadedExcelTargetRef?: string;
+  onUpdateFields: (patch: Partial<KPISetting>) => void;
+}) {
+  const effectiveCount = hasKpiSub ? Math.min(5, Math.max(0, Number(kpiSubCount ?? 0))) : 0;
+  const visibleSubs = (kpiSubs ?? []).slice(0, effectiveCount);
+
+  const handleToggleHasKpiSub = (checked: boolean) => {
+    if (!checked) {
+      const recomputed = computeTarget2026(monthlyTargets, formula, {
+        trackingPeriod,
+        periodicTargetBlock,
+        blockedMonths,
+        baselineSample: baseline2025,
+        satuan,
+        polaritas,
+      });
+      onUpdateFields({
+        hasKpiSub: false,
+        target2026: recomputed,
+      });
+      return;
+    }
+    onUpdateFields({
+      hasKpiSub: true,
+      kpiSubCount: kpiSubCount && kpiSubCount >= 1 && kpiSubCount <= 5 ? kpiSubCount : 0,
+      kpiSubs: kpiSubs ?? [],
+      target2026: ensurePercentValueOrDefault(target2026, "100%"),
+    });
+  };
+
+  const handleSubCountChange = (nextCount: number) => {
+    const clamped = Math.min(5, Math.max(0, nextCount));
+    const nextSubs: KpiSubItemDraft[] = [];
+    for (let i = 0; i < clamped; i++) {
+      const prev = kpiSubs?.[i];
+      nextSubs.push(
+        prev
+          ? { ...prev, monthlyTargets: { ...(prev.monthlyTargets ?? {}) } }
+          : { id: `sub-${Date.now()}-${i + 1}`, name: "", monthlyTargets: {} },
+      );
+    }
+    onUpdateFields({
+      hasKpiSub: true,
+      kpiSubCount: clamped,
+      kpiSubs: nextSubs,
+      target2026: ensurePercentValueOrDefault(target2026, "100%"),
+    });
+  };
+
+  const updateSingleSub = (idx: number, patch: Partial<KpiSubItemDraft>) => {
+    const nextSubs = [...visibleSubs];
+    nextSubs[idx] = { ...nextSubs[idx], ...patch };
+    onUpdateFields({ kpiSubs: nextSubs });
+  };
+
+  return (
+    <div ref={anchorRef} className="flex flex-col gap-4 scroll-mt-6">
+      {uploadedExcelTargetRef && (
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-100/80 border border-amber-300 text-amber-950 text-xs">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div className="leading-relaxed">
+            <span className="font-bold">Referensi Target dari File Upload Excel:</span>{" "}
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-amber-300 font-extrabold text-[#1A284F] mx-1">
+              {uploadedExcelTargetRef}
+            </span>
+            — gunakan nilai ini sebagai acuan untuk menentukan <strong>Periode Tracking</strong> &amp; <strong>Monthly Target</strong> bulanan Anda.
+          </div>
+        </div>
+      )}
+
+      {/* 1 Line: Periode Tracking (diperkecil) + Ceklist KPI Sub */}
+      <div className="flex items-end gap-3 flex-wrap sm:flex-nowrap">
+        <div className="flex-1 min-w-[180px]">
+          <Field label="Periode Tracking *">
+            <select
+              value={normalizeTrackingPeriod(trackingPeriod)}
+              onChange={(e) => onTrackingPeriodChange(e.target.value)}
+              className={inputCls}
+            >
+              {trackingPeriodOpts.map((tp) => (
+                <option key={tp} value={tp}>{tp}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        {!colorMode && !ratioMode && (
+          <label
+            className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg border text-xs font-bold cursor-pointer select-none transition-colors shrink-0 h-[38px] ${
+              hasKpiSub
+                ? "bg-sky-50 border-sky-400 text-[#1A284F] ring-2 ring-sky-100"
+                : "bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(hasKpiSub)}
+              onChange={(e) => handleToggleHasKpiSub(e.target.checked)}
+              className="w-4 h-4 rounded accent-[#1A284F] cursor-pointer"
+            />
+            <span>KPI Sub</span>
+          </label>
+        )}
+      </div>
+
+      {hasKpiSub && !colorMode && !ratioMode ? (
+        <div className="flex flex-col gap-4 rounded-xl border border-sky-200 bg-sky-50/35 p-4">
+          <div className="max-w-xs">
+            <Field label="Jumlah KPI Sub *">
+              <select
+                value={effectiveCount > 0 ? String(effectiveCount) : ""}
+                onChange={(e) => handleSubCountChange(Number(e.target.value) || 0)}
+                className={inputCls}
+              >
+                <option value="">— Pilih Jumlah KPI Sub (1–5) —</option>
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>{n} KPI Sub</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          {effectiveCount > 0 && (
+            <div className="flex flex-col gap-4">
+              {visibleSubs.map((sub, idx) => (
+                <div key={sub.id || idx} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-[#1A284F]">
+                        KPI Sub {idx + 1} *
+                      </span>
+                      <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full">
+                        % Pencapaian {sub.name.trim() || `Sub ${idx + 1}`} (auto)
+                      </span>
+                    </div>
+                    <div className="flex items-center rounded-lg border border-gray-200 bg-white overflow-hidden focus-within:border-[#1A284F] focus-within:ring-2 focus-within:ring-[#1A284F]/15">
+                      <span className="px-3 py-2 bg-slate-100 text-[#1A284F] text-xs font-bold border-r border-gray-200 whitespace-nowrap select-none">
+                        Target:
+                      </span>
+                      <input
+                        type="text"
+                        value={sub.name}
+                        onChange={(e) => updateSingleSub(idx, { name: e.target.value })}
+                        placeholder={idx === 0 ? "Contoh: Biaya Listrik" : idx === 1 ? "Contoh: Biaya Steam" : `Nama KPI Sub ${idx + 1}`}
+                        className="flex-1 text-sm px-3 py-2 outline-none text-gray-800 bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <MonthlyTargetTable
+                    monthlyTargets={sub.monthlyTargets ?? {}}
+                    formula={formula}
+                    colorMode={false}
+                    ratioMode={false}
+                    trackingPeriod={trackingPeriod}
+                    periodicTargetBlock={Boolean(sub.periodicTargetBlock ?? periodicTargetBlock)}
+                    blockedMonths={sub.blockedMonths ?? blockedMonths}
+                    baselineSample={baseline2025}
+                    satuan=""
+                    polaritas={polaritas}
+                    softYellowHighlight={softYellowHighlight}
+                    softYellowSourceLabel={softYellowSourceLabel}
+                    onTogglePeriodicBlock={(nextBlocked, nextMt) =>
+                      updateSingleSub(idx, { periodicTargetBlock: nextBlocked, monthlyTargets: nextMt })
+                    }
+                    onBlockedMonthsChange={(nextBlockedMonths, nextPeriodicBlock, nextMt) =>
+                      updateSingleSub(idx, {
+                        blockedMonths: nextBlockedMonths,
+                        periodicTargetBlock: nextPeriodicBlock,
+                        monthlyTargets: nextMt,
+                      })
+                    }
+                    onChange={(mt) => updateSingleSub(idx, { monthlyTargets: mt })}
+                  />
+                </div>
+              ))}
+
+              {/* Target {{tahun}} bisa diedit (wajib persentase %) dengan default 100% */}
+              <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 border ${softYellowHighlight ? "border-yellow-300 bg-yellow-50/75" : "border-amber-200 bg-amber-50/40"}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                    Target {KPI_CYCLE_YEAR} * (Wajib Persentase %)
+                  </label>
+                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Formula Skor: Rata-rata % Pencapaian seluruh KPI Sub
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={target2026 || "100%"}
+                  onChange={(e) => {
+                    const el = e.currentTarget;
+                    const formatted = applyAutoPercentInput(el.value, target2026 || "100%");
+                    onUpdateFields({ target2026: formatted || "100%" });
+                    if (formatted.endsWith("%")) {
+                      const pos = Math.max(0, formatted.length - 1);
+                      window.requestAnimationFrame(() => {
+                        try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+                      });
+                    }
+                  }}
+                  onBlur={() => {
+                    onUpdateFields({ target2026: ensurePercentValueOrDefault(target2026, "100%") });
+                  }}
+                  placeholder="100%"
+                  className="text-sm rounded-lg px-3 py-2 outline-none w-full text-[#1A284F] font-bold border border-amber-300 bg-white focus:border-[#1A284F]"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          <MonthlyTargetTable
+            monthlyTargets={monthlyTargets}
+            formula={formula}
+            colorMode={colorMode}
+            ratioMode={ratioMode}
+            ratioType={ratioType}
+            trackingPeriod={trackingPeriod}
+            periodicTargetBlock={Boolean(periodicTargetBlock)}
+            blockedMonths={blockedMonths}
+            baselineSample={baseline2025}
+            satuan={satuan}
+            polaritas={polaritas}
+            onTogglePeriodicBlock={(nextBlocked, nextMt, computed) =>
+              onUpdateFields({
+                periodicTargetBlock: nextBlocked,
+                monthlyTargets: nextMt,
+                target2026: computed,
+              })
+            }
+            onBlockedMonthsChange={(nextBlockedMonths, nextPeriodicBlock, nextMt, computed) =>
+              onUpdateFields({
+                blockedMonths: nextBlockedMonths,
+                periodicTargetBlock: nextPeriodicBlock,
+                monthlyTargets: nextMt,
+                target2026: computed,
+              })
+            }
+            softOrangeHighlight={softOrangeHighlight}
+            softYellowHighlight={softYellowHighlight}
+            softYellowSourceLabel={softYellowSourceLabel}
+            onChange={(mt, computed) => onUpdateFields({ monthlyTargets: mt, target2026: computed })}
+          />
+
+          <Target2026Field
+            value={target2026}
+            colorMode={colorMode}
+            ratioMode={ratioMode}
+            monthlyTargets={monthlyTargets}
+            satuan={satuan}
+            onChange={(val) => onUpdateFields({ target2026: val })}
+            softOrangeHighlight={softOrangeHighlight}
+            softYellowHighlight={softYellowHighlight}
+            softYellowSourceLabel={softYellowSourceLabel}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
 
 // Section options for Division and Personal modals
 const DIVISION_SECTION_OPTIONS = [
@@ -4081,6 +4473,9 @@ export function AddKPIModal({
   hideCascading,
   onSectionCascade,
   ownerUser,
+  editingItem,
+  focusTargetAdjustment = false,
+  onSaveEdit,
 }: {
   existingItems: KPISetting[];
   onAdd: (item: KPISetting) => void;
@@ -4089,7 +4484,13 @@ export function AddKPIModal({
   hideCascading?: boolean;
   onSectionCascade?: (section: string, type: string) => void;
   ownerUser?: ManagedUser;
+  editingItem?: KPISetting | null;
+  focusTargetAdjustment?: boolean;
+  onSaveEdit?: (updated: KPISetting) => void;
 }) {
+  const isEditMode = Boolean(editingItem);
+  const isUploadTargetAdjustMode = Boolean(focusTargetAdjustment || editingItem?.needsUploadTargetAdjustment);
+  const periodeTrackingAnchorRef = useRef<HTMLDivElement | null>(null);
   const [showLihatAtasan, setShowLihatAtasan] = useState(false);
   const [showLihatBusinessSource, setShowLihatBusinessSource] = useState<"group" | "unit" | null>(null);
   const [atasanBobotWarning, setAtasanBobotWarning] = useState<string | null>(null);
@@ -4149,8 +4550,28 @@ export function AddKPIModal({
     const rem = Math.max(0, Math.round((100 - usedOthers) * 100) / 100);
     return rem > 0 ? `${formatPctNum(rem)}%` : defaultPersonalSectionOpt.bobot;
   })();
-  const [tab, setTab] = useState<"section" | "subsection">("section");
-  const [form, setForm] = useState<Omit<KPISetting, "id">>({
+  const [tab, setTab] = useState<"section" | "subsection">(() => (editingItem ? "subsection" : "section"));
+  const [form, setForm] = useState<Omit<KPISetting, "id">>(() =>
+    editingItem
+      ? {
+          ...editingItem,
+          sectionAlphabet: editingItem.sectionAlphabet || `${editingItem.section || "A"}.`,
+          sectionLabel:
+            editingItem.sectionLabel ||
+            (forDivision ? firstDivision.label : defaultPersonalSectionOpt.label).replace(/^[A-Z]+\s*—\s*/, ""),
+          sectionBobot: editingItem.sectionBobot || initialPersonalBobot,
+          monthlyTargets: { ...(editingItem.monthlyTargets ?? {}) },
+          hasKpiSub: Boolean(editingItem.hasKpiSub),
+          kpiSubCount: editingItem.kpiSubCount ?? (editingItem.kpiSubs?.length || 0),
+          kpiSubs: editingItem.kpiSubs ? editingItem.kpiSubs.map((s) => ({ ...s, monthlyTargets: { ...(s.monthlyTargets ?? {}) } })) : [],
+          target2026:
+            editingItem.hasKpiSub
+              ? ensurePercentValueOrDefault(editingItem.target2026, "100%")
+              : editingItem.needsUploadTargetAdjustment && Object.keys(editingItem.monthlyTargets ?? {}).length === 0
+              ? ""
+              : editingItem.target2026,
+        }
+      : {
     no: "",
     sectionAlphabet: `${forDivision ? firstDivision.value : defaultPersonalSectionOpt.value}.`,
     section: forDivision ? firstDivision.value : defaultPersonalSectionOpt.value,
@@ -4160,7 +4581,16 @@ export function AddKPIModal({
     bobot: "", definisi: "", source: "", baseline2025: "", target2026: "", polaritas: "Maximize",
     detailFormula: "", keterangan: "", monthlyTargets: {}, colorIndicator: false, indicatorMode: "numeric",
     trackingPeriod: "Bulan", periodicTargetBlock: false, blockedMonths: [] as number[],
+    hasKpiSub: false, kpiSubCount: 0, kpiSubs: [],
   });
+
+  useEffect(() => {
+    if (!isUploadTargetAdjustMode || tab !== "subsection") return;
+    const timer = window.setTimeout(() => {
+      periodeTrackingAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [isUploadTargetAdjustMode, tab]);
   const [bobotError, setBobotError] = useState<BobotViolation | null>(null);
   const [sectionCascadeType, setSectionCascadeType] = useState<string>("FC");
   const indicatorMode: IndicatorMode = form.indicatorMode ?? "numeric";
@@ -4171,7 +4601,7 @@ export function AddKPIModal({
 
   const set = (key: keyof typeof form, val: string) => setForm((p) => {
     const next = { ...p, [key]: val } as typeof form;
-    if (key === "formula" || key === "polaritas") {
+    if ((key === "formula" || key === "polaritas") && !p.hasKpiSub) {
       next.target2026 = computeTarget2026(p.monthlyTargets ?? {}, key === "formula" ? val : p.formula, {
         trackingPeriod: p.trackingPeriod,
         periodicTargetBlock: p.periodicTargetBlock,
@@ -4337,13 +4767,14 @@ export function AddKPIModal({
     ...(mode === "color" ? { formula: "Nilai Akhir" } : mode === "ratio" ? { formula: "Jumlah" } : {}),
   }));
 
-  const isExistingSection = existingItems.some((i) => i.section === form.section);
-  const usedOtherSectionsBobot = calcAllSectionsBobotSum(existingItems, Boolean(forDivision), undefined, form.section);
+  const peerItems = isEditMode && editingItem ? existingItems.filter((i) => i.id !== editingItem.id) : existingItems;
+  const isExistingSection = peerItems.some((i) => i.section === form.section) || Boolean(isEditMode && editingItem?.section === form.section);
+  const usedOtherSectionsBobot = calcAllSectionsBobotSum(peerItems, Boolean(forDivision), undefined, form.section);
   const remainingSectionFrom100 = Math.max(0, Math.round((100 - usedOtherSectionsBobot) * 100) / 100);
   const activeSectionLimitNum = isExistingSection
     ? resolveEffectiveSectionBobotNum(existingItems, form.section, Boolean(forDivision))
     : parsePctNum(form.sectionBobot);
-  const subUsedInSection = Math.round(calcSubSectionBobot(existingItems, form.section) * 100) / 100;
+  const subUsedInSection = Math.round(calcSubSectionBobot(peerItems, form.section) * 100) / 100;
   const subRemainingInSection = Math.max(0, Math.round((activeSectionLimitNum - subUsedInSection) * 100) / 100);
   const isSectionQuotaFull = activeSectionLimitNum > 0 && subRemainingInSection <= 1e-6;
   const isNewSectionBlockedBy100 = !isExistingSection && remainingSectionFrom100 <= 1e-6;
@@ -4394,7 +4825,13 @@ export function AddKPIModal({
     if (!form.source.trim()) miss.push("Source");
     if (!form.baseline2025.trim()) miss.push("Baseline 2025");
     if (!String(form.trackingPeriod ?? "").trim()) miss.push("Periode Tracking");
-    if (!fromBusinessKpiSource && !form.target2026.trim()) miss.push(`Target ${KPI_CYCLE_YEAR} (isi Target Bulanan)`);
+    if (form.hasKpiSub) {
+      miss.push(...validateKpiSubDraftFields(form));
+    } else if (!fromBusinessKpiSource && !form.target2026.trim()) {
+      miss.push(`Target ${KPI_CYCLE_YEAR} (isi Target Bulanan)`);
+    } else if (isUploadTargetAdjustMode && !hasFilledActiveMonthlyTargets(form)) {
+      miss.push("Monthly Target bulanan wajib dilengkapi");
+    }
     if (!form.detailFormula.trim()) miss.push("Detail Formula Pencapaian");
     return miss;
   })();
@@ -4407,14 +4844,14 @@ export function AddKPIModal({
     }
     const bobot = parsePctNum(form.bobot);
     const sectionLimit = activeSectionLimitNum;
-    const sectionUsed = calcSubSectionBobot(existingItems, form.section);
+    const sectionUsed = calcSubSectionBobot(peerItems, form.section);
     if (sectionLimit > 0 && sectionUsed >= sectionLimit - 1e-6) {
       setBobotError({
         kind: "sub_section_bobot",
         sectionLabel: form.sectionLabel || `Section ${form.section}`,
         sectionLimit,
         remaining: Math.max(0, sectionLimit - sectionUsed),
-        conflictItems: existingItems
+        conflictItems: peerItems
           .filter((i) => i.section === form.section)
           .map((i) => ({ no: i.no, label: i.kpi.split("\n")[0], bobot: i.bobot })),
       });
@@ -4426,16 +4863,16 @@ export function AddKPIModal({
         sectionLabel: form.sectionLabel || `Section ${form.section}`,
         sectionLimit,
         remaining: Math.max(0, sectionLimit - sectionUsed),
-        conflictItems: existingItems
+        conflictItems: peerItems
           .filter((i) => i.section === form.section)
           .map((i) => ({ no: i.no, label: i.kpi.split("\n")[0], bobot: i.bobot })),
       });
       return;
     }
-    const totalUsed = calcTotalBobot(existingItems);
+    const totalUsed = calcTotalBobot(peerItems);
     if (totalUsed + bobot > 100 + 1e-6) {
       setBobotError({ kind: "global", totalUsed, remaining: 100 - totalUsed,
-        conflictItems: existingItems.map((i) => ({ no: i.no, label: i.kpi.split("\n")[0], bobot: i.bobot })) });
+        conflictItems: peerItems.map((i) => ({ no: i.no, label: i.kpi.split("\n")[0], bobot: i.bobot })) });
       return;
     }
     if (!hideCascading && sectionCascadeType) onSectionCascade?.(form.section, sectionCascadeType);
@@ -4449,19 +4886,33 @@ export function AddKPIModal({
         monthlyTargets: form.monthlyTargets,
       }),
     ).sort((a, b) => a - b);
-    onAdd({
+    const normalizedSubs = form.hasKpiSub
+      ? (form.kpiSubs ?? []).slice(0, Math.min(5, Math.max(1, Number(form.kpiSubCount ?? 1))))
+      : undefined;
+    const finalItem: KPISetting = {
       ...form,
+      target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+      hasKpiSub: Boolean(form.hasKpiSub),
+      kpiSubCount: form.hasKpiSub ? normalizedSubs?.length : undefined,
+      kpiSubs: normalizedSubs,
+      needsUploadTargetAdjustment: false,
       sectionBobot: pinnedSectionBobot,
       trackingPeriod: derivedTracking,
       periodicTargetBlock: isPeriodicTrackingType(derivedTracking) ? Boolean(form.periodicTargetBlock) : false,
       blockedMonths: effectiveBlocked,
-      id: `kpi-${Date.now()}`,
-    });
+      id: editingItem?.id ?? `kpi-${Date.now()}`,
+    };
+    if (isEditMode && onSaveEdit) {
+      onSaveEdit(finalItem);
+    } else {
+      onAdd(finalItem);
+    }
     onClose();
   };
 
   // Sinkronkan section awal saat modal dibuka agar status read-only & sisa kuota langsung akurat
   useEffect(() => {
+    if (isEditMode) return;
     if (existingItems.length > 0) {
       const sortedSecs = Array.from(new Set(existingItems.map((i) => i.section)))
         .filter((sec) => !(isRsupPersonalLockA && sec === "A"))
@@ -4991,6 +5442,13 @@ export function AddKPIModal({
 
               <ColorIndicatorRadio value={indicatorMode} ratioType={form.ratioType ?? "default"} onChange={setIndicatorMode} />
 
+              <div
+                className={
+                  isUploadTargetAdjustMode
+                    ? "rounded-2xl border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90 p-4 flex flex-col gap-4"
+                    : "flex flex-col gap-4"
+                }
+              >
               {colorMode ? (
                 <BaselineColorField value={form.baseline2025} onChange={(v) => set("baseline2025", v)} />
               ) : ratioMode ? (
@@ -5031,69 +5489,45 @@ export function AddKPIModal({
                       }
                     }}
                     placeholder="Contoh: 10.000 / 10,5 / 10.00,01"
-                    className={inputCls}
+                    className={isUploadTargetAdjustMode ? `${inputCls} border-yellow-300 bg-white` : inputCls}
                   />
                 </Field>
               )}
 
-              <Field label="Periode Tracking *">
-                <select
-                  value={normalizeTrackingPeriod(form.trackingPeriod)}
-                  onChange={(e) => handlePersonalTrackingPeriodChange(e.target.value)}
-                  className={inputCls}
-                >
-                  {trackingPeriodOpts.map((tp) => (
-                    <option key={tp} value={tp}>{tp}</option>
-                  ))}
-                </select>
-              </Field>
-
-              <MonthlyTargetTable
-                monthlyTargets={form.monthlyTargets ?? {}}
-                formula={form.formula}
+              <PeriodeTrackingAndSubTargetBlock
+                anchorRef={periodeTrackingAnchorRef}
+                trackingPeriod={form.trackingPeriod}
+                trackingPeriodOpts={trackingPeriodOpts}
+                onTrackingPeriodChange={handlePersonalTrackingPeriodChange}
                 colorMode={colorMode}
                 ratioMode={ratioMode}
                 ratioType={form.ratioType ?? "default"}
-                trackingPeriod={form.trackingPeriod}
+                formula={form.formula}
                 periodicTargetBlock={Boolean(form.periodicTargetBlock)}
                 blockedMonths={form.blockedMonths}
-                baselineSample={form.baseline2025}
+                baseline2025={form.baseline2025}
                 satuan={form.satuan}
                 polaritas={form.polaritas}
-                onTogglePeriodicBlock={(nextBlocked, nextMt, computed) =>
-                  setForm((p) => ({
-                    ...p,
-                    periodicTargetBlock: nextBlocked,
-                    monthlyTargets: nextMt,
-                    target2026: computed,
-                  }))
-                }
-                onBlockedMonthsChange={(nextBlockedMonths, nextPeriodicBlock, nextMt, computed) =>
-                  setForm((p) => ({
-                    ...p,
-                    blockedMonths: nextBlockedMonths,
-                    periodicTargetBlock: nextPeriodicBlock,
-                    monthlyTargets: nextMt,
-                    target2026: computed,
-                  }))
-                }
+                monthlyTargets={form.monthlyTargets ?? {}}
+                target2026={form.target2026}
+                hasKpiSub={Boolean(form.hasKpiSub)}
+                kpiSubCount={form.kpiSubCount}
+                kpiSubs={form.kpiSubs}
                 softOrangeHighlight={fromAtasanKpi}
-                softYellowHighlight={Boolean(fromBusinessKpiSource)}
-                softYellowSourceLabel={fromBusinessKpiSource ?? undefined}
-                onChange={(mt, computed) => setForm((p) => ({ ...p, monthlyTargets: mt, target2026: computed }))}
+                softYellowHighlight={Boolean(fromBusinessKpiSource) || isUploadTargetAdjustMode}
+                softYellowSourceLabel={
+                  isUploadTargetAdjustMode
+                    ? "File Upload Excel"
+                    : (fromBusinessKpiSource ?? undefined)
+                }
+                uploadedExcelTargetRef={
+                  isUploadTargetAdjustMode
+                    ? (editingItem?.uploadedExcelTargetRef || editingItem?.target2026 || undefined)
+                    : undefined
+                }
+                onUpdateFields={(patch) => setForm((p) => ({ ...p, ...patch }))}
               />
-
-              <Target2026Field
-                value={form.target2026}
-                colorMode={colorMode}
-                ratioMode={ratioMode}
-                monthlyTargets={form.monthlyTargets}
-                satuan={form.satuan}
-                onChange={(val) => set("target2026", val)}
-                softOrangeHighlight={fromAtasanKpi}
-                softYellowHighlight={Boolean(fromBusinessKpiSource)}
-                softYellowSourceLabel={fromBusinessKpiSource ?? undefined}
-              />
+              </div>
 
               <Field label="Detail Formula Pencapaian"><textarea rows={4} value={form.detailFormula} onChange={(e) => set("detailFormula", e.target.value)} className={inputCls + " resize-none"} /></Field>
               <Field label="Keterangan"><textarea rows={3} value={form.keterangan} onChange={(e) => set("keterangan", e.target.value)} className={inputCls + " resize-none"} /></Field>
@@ -5119,7 +5553,7 @@ export function AddKPIModal({
                     disabled={!canClickAddPersonal}
                     className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#131d3b] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                   >
-                    <Plus className="w-4 h-4" /> Add KPI
+                    {isEditMode ? <><CheckCircle2 className="w-4 h-4" /> Simpan Perubahan</> : <><Plus className="w-4 h-4" /> Add KPI</>}
                   </button>
                 </span>
               </TooltipTrigger>
@@ -5555,7 +5989,30 @@ function CascadingDropdownRow({
   );
 }
 
-export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], sectionLabel = "Business", hideScope = false, hideCascading = false }: { onAdd: (item: KPISetting) => void; onClose: () => void; existingItems?: KPISetting[]; sectionLabel?: string; hideScope?: boolean; hideCascading?: boolean }) {
+export function AddCorporateKPIModal({
+  onAdd,
+  onClose,
+  existingItems = [],
+  sectionLabel = "Business",
+  hideScope = false,
+  hideCascading = false,
+  editingItem,
+  focusTargetAdjustment = false,
+  onSaveEdit,
+}: {
+  onAdd: (item: KPISetting) => void;
+  onClose: () => void;
+  existingItems?: KPISetting[];
+  sectionLabel?: string;
+  hideScope?: boolean;
+  hideCascading?: boolean;
+  editingItem?: KPISetting | null;
+  focusTargetAdjustment?: boolean;
+  onSaveEdit?: (updated: KPISetting) => void;
+}) {
+  const isEditMode = Boolean(editingItem);
+  const isUploadTargetAdjustMode = Boolean(focusTargetAdjustment || editingItem?.needsUploadTargetAdjustment);
+  const corpPeriodeTrackingRef = useRef<HTMLDivElement | null>(null);
   const master = useMasterKpi();
   const activeActor = getActiveUser();
   const corpFormulaOpts = master.formula?.length ? master.formula : FORMULA_OPTIONS;
@@ -5570,13 +6027,42 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
         { value: "PC", description: "Partial Cascading" },
         { value: "CC", description: "Contributing Cascading" },
       ];
-  const [tab, setTab] = useState<"section" | "subsection">("section");
+  const [tab, setTab] = useState<"section" | "subsection">(() => (editingItem ? "subsection" : "section"));
   const [manualCustomSection, setManualCustomSection] = useState(false);
   const [showLihatGroupInCorp, setShowLihatGroupInCorp] = useState(false);
   const [fromCopiedCorpKpi, setFromCopiedCorpKpi] = useState(false);
   const [copiedCorpBobotMismatch, setCopiedCorpBobotMismatch] = useState(false);
   const canLihatGroupFromCorpUnit = sectionLabel.toLowerCase().includes("unit");
-  const [form, setForm] = useState<CorporateKPIForm>({
+  const [form, setForm] = useState<CorporateKPIForm>(() =>
+    editingItem
+      ? {
+          ...editingItem,
+          sectionAlphabet: editingItem.sectionAlphabet || `${editingItem.section || "A"}.`,
+          sectionLabel: editingItem.sectionLabel || resolveKpiSectionLabel(editingItem),
+          sectionBobot:
+            editingItem.sectionBobot ||
+            `${formatPctNum(resolveEffectiveSectionBobotNum(existingItems, editingItem.section || "A", true))}%`,
+          scope: editingItem.scope ?? "",
+          trackingPeriod: editingItem.trackingPeriod || "Bulan",
+          coo: editingItem.coo ?? "",
+          gmVgmIndustry: editingItem.gmVgmIndustry ?? "",
+          gmVgmPerkebunan: editingItem.gmVgmPerkebunan ?? "",
+          gmAsd: editingItem.gmAsd ?? "",
+          gmRstm: editingItem.gmRstm ?? "",
+          gmGhs: editingItem.gmGhs ?? "",
+          cascadingMap: { ...(editingItem.cascadingMap ?? {}) },
+          monthlyTargets: { ...(editingItem.monthlyTargets ?? {}) },
+          hasKpiSub: Boolean(editingItem.hasKpiSub),
+          kpiSubCount: editingItem.kpiSubCount ?? (editingItem.kpiSubs?.length || 0),
+          kpiSubs: editingItem.kpiSubs ? editingItem.kpiSubs.map((s) => ({ ...s, monthlyTargets: { ...(s.monthlyTargets ?? {}) } })) : [],
+          target2026:
+            editingItem.hasKpiSub
+              ? ensurePercentValueOrDefault(editingItem.target2026, "100%")
+              : editingItem.needsUploadTargetAdjustment && Object.keys(editingItem.monthlyTargets ?? {}).length === 0
+              ? ""
+              : editingItem.target2026,
+        }
+      : {
     no: "", sectionAlphabet: "", sectionBobot: "", section: "",
     sectionLabel: "",
     perspektif: "", kpi: "", satuan: "", formula: "Jumlah",
@@ -5585,14 +6071,23 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
     scope: "", trackingPeriod: "Bulan", periodicTargetBlock: false, blockedMonths: [] as number[],
     coo: "", gmVgmIndustry: "", gmVgmPerkebunan: "", gmAsd: "", gmRstm: "", gmGhs: "",
     cascadingMap: {},
+    hasKpiSub: false, kpiSubCount: 0, kpiSubs: [],
   });
+
+  useEffect(() => {
+    if (!isUploadTargetAdjustMode || tab !== "subsection") return;
+    const timer = window.setTimeout(() => {
+      corpPeriodeTrackingRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [isUploadTargetAdjustMode, tab]);
   const indicatorMode: IndicatorMode = form.indicatorMode ?? "numeric";
   const colorMode = indicatorMode === "color";
   const ratioMode = indicatorMode === "ratio";
 
   const set = (key: keyof CorporateKPIForm, val: string) => setForm((p) => {
     const next = { ...p, [key]: val } as CorporateKPIForm;
-    if (key === "formula" || key === "polaritas") {
+    if ((key === "formula" || key === "polaritas") && !p.hasKpiSub) {
       next.target2026 = computeTarget2026(p.monthlyTargets ?? {}, key === "formula" ? val : p.formula, {
         trackingPeriod: p.trackingPeriod,
         periodicTargetBlock: p.periodicTargetBlock,
@@ -5762,13 +6257,14 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
 
   const [bobotError, setBobotError] = useState<BobotViolation | null>(null);
 
-  const isExistingSection = Boolean(form.section && existingItems.some((i) => i.section === form.section));
-  const usedOtherSectionsBobot = calcAllSectionsBobotSum(existingItems, true, undefined, form.section || undefined);
+  const corpPeerItems = isEditMode && editingItem ? existingItems.filter((i) => i.id !== editingItem.id) : existingItems;
+  const isExistingSection = Boolean(form.section && (corpPeerItems.some((i) => i.section === form.section) || (isEditMode && editingItem?.section === form.section)));
+  const usedOtherSectionsBobot = calcAllSectionsBobotSum(corpPeerItems, true, undefined, form.section || undefined);
   const remainingSectionFrom100 = Math.max(0, Math.round((100 - usedOtherSectionsBobot) * 100) / 100);
   const activeSectionLimitNum = isExistingSection
     ? resolveEffectiveSectionBobotNum(existingItems, form.section, true)
     : parsePctNum(form.sectionBobot);
-  const subUsedInSection = form.section ? Math.round(calcSubSectionBobot(existingItems, form.section) * 100) / 100 : 0;
+  const subUsedInSection = form.section ? Math.round(calcSubSectionBobot(corpPeerItems, form.section) * 100) / 100 : 0;
   const subRemainingInSection = Math.max(0, Math.round((activeSectionLimitNum - subUsedInSection) * 100) / 100);
   const isSectionQuotaFull = activeSectionLimitNum > 0 && subRemainingInSection <= 1e-6;
   const isNewSectionBlockedBy100 = !isExistingSection && remainingSectionFrom100 <= 1e-6;
@@ -5820,11 +6316,21 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
 
   const handleAdd = () => {
     if (!form.no.trim() || !form.kpi.trim() || !form.bobot) return;
+    if (form.hasKpiSub) {
+      const subErrs = validateKpiSubDraftFields(form);
+      if (subErrs.length > 0) {
+        toast.error(`Lengkapi konfigurasi KPI Sub: ${subErrs.join(", ")}`);
+        return;
+      }
+    } else if (isUploadTargetAdjustMode && !hasFilledActiveMonthlyTargets(form)) {
+      toast.error("Silakan lengkapi Monthly Target terlebih dahulu sebelum menyimpan.");
+      return;
+    }
     const kpiBobot = parsePctNum(form.bobot);
     const sectionLimit = activeSectionLimitNum;
-    const subUsed = calcSubSectionBobot(existingItems, form.section);
+    const subUsed = calcSubSectionBobot(corpPeerItems, form.section);
     if ((sectionLimit > 0 && subUsed >= sectionLimit - 1e-6) || subUsed + kpiBobot > sectionLimit + 1e-6) {
-      const conflictItems = existingItems
+      const conflictItems = corpPeerItems
         .filter(i => i.section === form.section)
         .map(i => ({ no: i.no, label: i.kpi.split("\n")[0], bobot: i.bobot }));
       setBobotError({ kind: "sub_section_bobot", sectionLabel: form.sectionLabel || `Section ${form.section}`, sectionLimit, remaining: Math.max(0, sectionLimit - subUsed), conflictItems });
@@ -5839,14 +6345,27 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
         monthlyTargets: form.monthlyTargets,
       }),
     ).sort((a, b) => a - b);
-    onAdd({
+    const normalizedSubs = form.hasKpiSub
+      ? (form.kpiSubs ?? []).slice(0, Math.min(5, Math.max(1, Number(form.kpiSubCount ?? 1))))
+      : undefined;
+    const finalCorpItem: KPISetting = {
       ...form,
+      target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+      hasKpiSub: Boolean(form.hasKpiSub),
+      kpiSubCount: form.hasKpiSub ? normalizedSubs?.length : undefined,
+      kpiSubs: normalizedSubs,
+      needsUploadTargetAdjustment: false,
       sectionBobot: `${formatPctNum(sectionLimit)}%`,
       trackingPeriod: derivedTracking,
       periodicTargetBlock: isPeriodicTrackingType(derivedTracking) ? Boolean(form.periodicTargetBlock) : false,
       blockedMonths: effectiveCorpBlocked,
-      id: `corp-kpi-${Date.now()}`,
-    });
+      id: editingItem?.id ?? `corp-kpi-${Date.now()}`,
+    };
+    if (isEditMode && onSaveEdit) {
+      onSaveEdit(finalCorpItem);
+    } else {
+      onAdd(finalCorpItem);
+    }
     onClose();
   };
 
@@ -6299,6 +6818,13 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
               {/* Indicator & targets */}
               <ColorIndicatorRadio value={indicatorMode} ratioType={form.ratioType ?? "default"} onChange={setIndicatorMode} />
 
+              <div
+                className={
+                  isUploadTargetAdjustMode
+                    ? "rounded-2xl border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90 p-4 flex flex-col gap-4"
+                    : "flex flex-col gap-4"
+                }
+              >
               {colorMode
                 ? <BaselineColorField value={form.baseline2025} onChange={(v) => set("baseline2025", v)} />
                 : ratioMode
@@ -6338,66 +6864,39 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
                         }
                       }}
                       placeholder="Contoh: 10.000 / 10,5 / 10.00,01"
-                      className={inputCls}
+                      className={isUploadTargetAdjustMode ? `${inputCls} border-yellow-300 bg-white` : inputCls}
                     />
                   </Field>}
 
-              <Field label="Periode Tracking *">
-                <select
-                  value={normalizeTrackingPeriod(form.trackingPeriod)}
-                  onChange={(e) => handleCorpTrackingPeriodChange(e.target.value)}
-                  className={inputCls}
-                >
-                  {corpTrackingPeriodOpts.map((tp) => (
-                    <option key={tp} value={tp}>{tp}</option>
-                  ))}
-                </select>
-              </Field>
-
-              <MonthlyTargetTable
-                monthlyTargets={form.monthlyTargets ?? {}}
-                formula={form.formula}
+              <PeriodeTrackingAndSubTargetBlock
+                anchorRef={corpPeriodeTrackingRef}
+                trackingPeriod={form.trackingPeriod}
+                trackingPeriodOpts={corpTrackingPeriodOpts}
+                onTrackingPeriodChange={handleCorpTrackingPeriodChange}
                 colorMode={colorMode}
                 ratioMode={ratioMode}
                 ratioType={form.ratioType ?? "default"}
-                trackingPeriod={form.trackingPeriod}
+                formula={form.formula}
                 periodicTargetBlock={Boolean(form.periodicTargetBlock)}
                 blockedMonths={form.blockedMonths}
-                baselineSample={form.baseline2025}
+                baseline2025={form.baseline2025}
                 satuan={form.satuan}
                 polaritas={form.polaritas}
-                onTogglePeriodicBlock={(nextBlocked, nextMt, computed) =>
-                  setForm((p) => ({
-                    ...p,
-                    periodicTargetBlock: nextBlocked,
-                    monthlyTargets: nextMt,
-                    target2026: computed,
-                  }))
+                monthlyTargets={form.monthlyTargets ?? {}}
+                target2026={form.target2026}
+                hasKpiSub={Boolean(form.hasKpiSub)}
+                kpiSubCount={form.kpiSubCount}
+                kpiSubs={form.kpiSubs}
+                softYellowHighlight={fromCopiedCorpKpi || isUploadTargetAdjustMode}
+                softYellowSourceLabel={isUploadTargetAdjustMode ? "File Upload Excel" : "KPI (Group)"}
+                uploadedExcelTargetRef={
+                  isUploadTargetAdjustMode
+                    ? (editingItem?.uploadedExcelTargetRef || editingItem?.target2026 || undefined)
+                    : undefined
                 }
-                onBlockedMonthsChange={(nextBlockedMonths, nextPeriodicBlock, nextMt, computed) =>
-                  setForm((p) => ({
-                    ...p,
-                    blockedMonths: nextBlockedMonths,
-                    periodicTargetBlock: nextPeriodicBlock,
-                    monthlyTargets: nextMt,
-                    target2026: computed,
-                  }))
-                }
-                softYellowHighlight={fromCopiedCorpKpi}
-                softYellowSourceLabel="KPI (Group)"
-                onChange={(mt, computed) => setForm((p) => ({ ...p, monthlyTargets: mt, target2026: computed }))}
+                onUpdateFields={(patch) => setForm((p) => ({ ...p, ...patch }))}
               />
-
-              <Target2026Field
-                value={form.target2026}
-                colorMode={colorMode}
-                ratioMode={ratioMode}
-                monthlyTargets={form.monthlyTargets}
-                satuan={form.satuan}
-                onChange={(val) => set("target2026", val)}
-                softYellowHighlight={fromCopiedCorpKpi}
-                softYellowSourceLabel="KPI (Group)"
-              />
+              </div>
 
               <Field label="Detail Formula Pencapaian">
                 <textarea rows={4} value={form.detailFormula} onChange={(e) => set("detailFormula", e.target.value)} className={inputCls + " resize-none"} />
@@ -6465,7 +6964,7 @@ export function AddCorporateKPIModal({ onAdd, onClose, existingItems = [], secti
               disabled={!form.no.trim() || !form.kpi.trim() || !form.bobot || isSectionQuotaFull || (subUsedInSection + parsePctNum(form.bobot) > activeSectionLimitNum + 1e-6)}
               className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#131d3b] disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Plus className="w-4 h-4" /> Add KPI
+              {isEditMode ? <><CheckCircle2 className="w-4 h-4" /> Simpan Perubahan</> : <><Plus className="w-4 h-4" /> Add KPI</>}
             </button>
           )}
         </div>
@@ -6980,6 +7479,7 @@ export function KPISettingTable({
   lockSectionADefault = false,
   directorSectionATargetOnly = false,
   maskConfidentialNetProfit = false,
+  onOpenSubSectionModal,
 }: {
   items: KPISetting[]; editable: boolean;
   onRenameSection?: (oldSec: string, newSec: string) => void;
@@ -6993,6 +7493,7 @@ export function KPISettingTable({
   lockSectionADefault?: boolean;
   directorSectionATargetOnly?: boolean;
   maskConfidentialNetProfit?: boolean;
+  onOpenSubSectionModal?: (item: KPISetting, focusTargetAdjustment?: boolean) => void;
 }) {
   const master = useMasterKpi();
   const tablePerspektifOpts = master.perspektif?.length ? master.perspektif : PERSPEKTIF_OPTIONS;
@@ -7288,6 +7789,10 @@ export function KPISettingTable({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (onOpenSubSectionModal && !isDirectorSecATargetOnly) {
+                          onOpenSubSectionModal(item, Boolean(item.needsUploadTargetAdjustment));
+                          return;
+                        }
                         if (editingId && editingId !== item.id && draft) {
                           const orig = items.find((i) => i.id === editingId);
                           if (isKpiDraftDirty(draft, orig)) {
@@ -7301,7 +7806,7 @@ export function KPISettingTable({
                         }
                       }}
                       className="p-1.5 rounded-lg hover:bg-[#1A284F]/10 text-[#1A284F]"
-                      title="Edit Baris"
+                      title="Edit KPI (Drawer Sub Section / KPI Sub)"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -7338,8 +7843,8 @@ export function KPISettingTable({
               : <span className={`text-xs font-bold ${PERSP_COLOR[item.perspektif] ?? "text-gray-700"}`}>{item.perspektif}</span>}
           </td>
           {/* KPI */}
-          <td className={`border py-3 px-3 ${isDuplicateKpi ? "border-rose-300 bg-rose-50/95" : "border-gray-200"}`}
-            style={{ position: "sticky", left: leftActionOffset + W_NO + W_PERSP, zIndex: 12, background: isDuplicateKpi ? "#ffe4e6" : stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
+          <td className={`border py-3 px-3 ${isDuplicateKpi ? "border-rose-300 bg-rose-50/95" : item.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/70" : "border-gray-200"}`}
+            style={{ position: "sticky", left: leftActionOffset + W_NO + W_PERSP, zIndex: 12, background: isDuplicateKpi ? "#ffe4e6" : item.needsUploadTargetAdjustment ? "#fefce8" : stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
             {isFullFieldEditing
               ? (item._cascadeType === "FC" || item._cascadeType === "PC")
                 ? <div className="flex flex-col gap-1">
@@ -7348,6 +7853,23 @@ export function KPISettingTable({
                   </div>
                 : <textarea rows={3} value={row.kpi} onChange={(e) => setD({ kpi: e.target.value })} className={ci} />
               : <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{item.kpi}</p>}
+            {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {item.kpiSubs!.map((sub, sIdx) => (
+                  <span
+                    key={sub.id || sIdx}
+                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                  >
+                    Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                  </span>
+                ))}
+              </div>
+            )}
+            {item.needsUploadTargetAdjustment && (
+              <div className="mt-1.5 px-2 py-1 rounded-md bg-yellow-100/90 border border-yellow-300 text-[10px] text-amber-900 font-semibold leading-snug">
+                Wajib penyesuaian target bulanan — klik ikon Edit di kolom Target
+              </div>
+            )}
             {isDuplicateKpi && (
               <div className="mt-1.5 px-2 py-1 rounded-md bg-rose-100/90 border border-rose-300 text-[10px] text-rose-800 font-semibold leading-snug">
                 judul KPI sama, pastikan tidak ada judul KPI yang sama
@@ -7459,7 +7981,7 @@ export function KPISettingTable({
           {/* Target 2026 */}
           <td
             className={`border py-3 px-2 text-xs font-bold text-[#1A284F] text-center ${
-              !isConfidentialNetProfit && !String((isEditing ? row.target2026 : item.target2026) ?? "").trim()
+              !isConfidentialNetProfit && (Boolean(item.needsUploadTargetAdjustment) || !String((isEditing ? row.target2026 : item.target2026) ?? "").trim())
                 ? "border-yellow-300 bg-yellow-50/85"
                 : "border-gray-200"
             }`}
@@ -7469,6 +7991,15 @@ export function KPISettingTable({
               <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold select-none">
                 confidential
               </span>
+            ) : item.needsUploadTargetAdjustment && editable && onOpenSubSectionModal ? (
+              <button
+                type="button"
+                onClick={() => onOpenSubSectionModal(item, true)}
+                title={`Sesuaikan Target Bulanan (Referensi Excel: ${item.uploadedExcelTargetRef || item.target2026 || "—"})`}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border-2 border-yellow-400 bg-yellow-100 hover:bg-yellow-200 text-amber-950 font-bold text-[11px] shadow-2xs transition-colors cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+              </button>
             ) : isEditing
               ? <button
                   onClick={() => setTargetEditItem({ ...row })}
@@ -7961,7 +8492,7 @@ function CascadingTypePanel({
   );
 }
 
-export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onDeleteItem, onAddClick, onSubmit, onExport, onImport, submitted = false, hideCascading = false, hideScope = false, kpiApproved = false, targetEditApproved = false, onEditTargetRequest, sectionCascadeMap, onSectionCascadeChange, parentSectionCascadeMap, editedSectionBobots, onSectionBobotChange, toolbarExtra, toolbarRightExtra, onRenameSection, onUpdateSectionMeta, canSubmitKpi, submitBlockReasons, displayControls }: {
+export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onDeleteItem, onAddClick, onSubmit, onExport, onImport, submitted = false, hideCascading = false, hideScope = false, kpiApproved = false, targetEditApproved = false, onEditTargetRequest, sectionCascadeMap, onSectionCascadeChange, parentSectionCascadeMap, editedSectionBobots, onSectionBobotChange, toolbarExtra, toolbarRightExtra, onRenameSection, onUpdateSectionMeta, canSubmitKpi, submitBlockReasons, displayControls, onOpenSubSectionModal }: {
   hideScope?: boolean;
   toolbarExtra?: React.ReactNode;
   toolbarRightExtra?: React.ReactNode;
@@ -7988,6 +8519,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
   parentSectionCascadeMap?: Record<string, string>;
   editedSectionBobots?: Record<string, string>;
   onSectionBobotChange?: (sec: string, val: string) => void;
+  onOpenSubSectionModal?: (item: KPISetting, focusTargetAdjustment?: boolean) => void;
 }) {
   const master = useMasterKpi();
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
@@ -8638,6 +9170,10 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    if (onOpenSubSectionModal && !ct) {
+                                      onOpenSubSectionModal(item, Boolean(item.needsUploadTargetAdjustment));
+                                      return;
+                                    }
                                     if (editingRowId && editingRowId !== item.id && draft) {
                                       const orig = items.find((i) => i.id === editingRowId);
                                       if (isKpiDraftDirty(draft, orig)) {
@@ -8701,11 +9237,28 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                           : <span className={`text-[11px] font-semibold ${PERSP_COLOR[row.perspektif] ?? "text-gray-700"}`}>{row.perspektif}</span>}
                       </td>
                       {/* KPI */}
-                      <td className={`border py-2 px-2 ${isCorpDuplicateKpi ? "border-rose-300 bg-rose-50/95" : "border-gray-200"}`}
-                        style={{ position: "sticky", left: leftOffsetBase + W_CORP_NO + W_CORP_PERSP, zIndex: 12, background: isCorpDuplicateKpi ? "#ffe4e6" : stickyBg, minWidth: W_CORP_KPI, maxWidth: W_CORP_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
+                      <td className={`border py-2 px-2 ${isCorpDuplicateKpi ? "border-rose-300 bg-rose-50/95" : row.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/70" : "border-gray-200"}`}
+                        style={{ position: "sticky", left: leftOffsetBase + W_CORP_NO + W_CORP_PERSP, zIndex: 12, background: isCorpDuplicateKpi ? "#ffe4e6" : row.needsUploadTargetAdjustment ? "#fefce8" : stickyBg, minWidth: W_CORP_KPI, maxWidth: W_CORP_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                         {isEditing && isFieldEditable("kpi")
                           ? <textarea rows={3} value={row.kpi} onChange={(e) => setDraftField({ kpi: e.target.value })} className={cellInput} />
                           : <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{row.kpi}</p>}
+                        {Boolean(row.hasKpiSub && row.kpiSubs && row.kpiSubs.length > 0) && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {row.kpiSubs!.map((sub, sIdx) => (
+                              <span
+                                key={sub.id || sIdx}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                              >
+                                Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {row.needsUploadTargetAdjustment && (
+                          <div className="mt-1.5 px-2 py-1 rounded-md bg-yellow-100/90 border border-yellow-300 text-[10px] text-amber-900 font-semibold leading-snug">
+                            Wajib penyesuaian target bulanan — klik ikon Edit di kolom Target
+                          </div>
+                        )}
                         {isCorpDuplicateKpi && (
                           <div className="mt-1.5 px-2 py-1 rounded-md bg-rose-100/90 border border-rose-300 text-[10px] text-rose-800 font-semibold leading-snug">
                             judul KPI sama, pastikan tidak ada judul KPI yang sama
@@ -8824,8 +9377,17 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                             : <span className="text-[11px] text-gray-700 font-medium">{row.baseline2025 || "—"}</span>}
                       </td>
                       {/* Target 2026 — button opens TargetEditMiniModal when editing */}
-                      <td className="border border-gray-200 py-2 px-1.5 text-center">
-                        {isEditing && isFieldEditable("target2026")
+                      <td className={`border py-2 px-1.5 text-center ${row.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/85" : "border-gray-200"}`}>
+                        {row.needsUploadTargetAdjustment && !submitted && !kpiApproved && onOpenSubSectionModal ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSubSectionModal(item, true)}
+                            title={`Sesuaikan Target Bulanan (Referensi Excel: ${row.uploadedExcelTargetRef || row.target2026 || "—"})`}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-yellow-400 bg-yellow-100 hover:bg-yellow-200 text-amber-950 font-bold text-[11px] shadow-2xs transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                          </button>
+                        ) : isEditing && isFieldEditable("target2026")
                           ? <button
                               onClick={() => setCorpTargetEdit({ ...row })}
                               className="w-full flex items-center justify-between gap-1 px-2 py-1.5 rounded border border-[#1A284F]/30 bg-[#1A284F]/5 hover:bg-[#1A284F]/10 transition-colors"
@@ -9600,6 +10162,10 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
   }, [items]);
   const [editingItem, setEditingItem] = useState<KPISetting | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingSubSectionModal, setEditingSubSectionModal] = useState<{
+    item: KPISetting;
+    focusTargetAdjustment: boolean;
+  } | null>(null);
   const [showCopyModal, setShowCopyModal] = useState(false);
   const [copySourceItems, setCopySourceItems] = useState<KPISetting[]>([]);
   const handleRenameSection = (oldSec: string, newSec: string) =>
@@ -10432,6 +10998,8 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           source: g(r, sourceI),
           baseline2025: g(r, baseI),
           target2026: g(r, targetI),
+          uploadedExcelTargetRef: g(r, targetI),
+          needsUploadTargetAdjustment: true,
           polaritas: g(r, polarI) as Polaritas,
           detailFormula: g(r, detailI),
           keterangan: g(r, ketI),
@@ -10474,7 +11042,10 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
             { duration: 7000 },
           );
         } else {
-          toast.success(`${imported.length} baris KPI berhasil di-upload dan seluruh format telah sesuai standar sistem.`);
+          toast.info(
+            `${imported.length} baris KPI berhasil di-upload. Klik tombol ikon Edit pada kolom Target di setiap baris bertanda kuning untuk menyesuaikan Monthly Target sebelum Submit KPI.`,
+            { duration: 6500 },
+          );
         }
       } else {
         toast.error("Tidak ada baris KPI berisi data pada file Excel yang dipilih.");
@@ -10877,6 +11448,11 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           onBatchUpdateItems={canEdit ? (next) => setItems(next) : undefined}
           onDeleteItem={canDelete ? (id) => setItems((prev) => prev.filter((i) => i.id !== id)) : undefined}
           onAddClick={canCreate ? () => setShowAddModal(true) : undefined}
+          onOpenSubSectionModal={
+            canEdit && !submitted && !kpiApproved && !isViewOnly
+              ? (item, focusTarget = false) => setEditingSubSectionModal({ item, focusTargetAdjustment: focusTarget })
+              : undefined
+          }
           onSubmit={canSubmit ? () => setShowConfirm(true) : undefined}
           canSubmitKpi={submitStatus.canSubmit}
           submitBlockReasons={submitStatus.reasons}
@@ -10955,6 +11531,11 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         <KPISettingTable
           items={items}
           editable={view === "input" && !submitted && !isViewOnly && (canEdit || canDelete)}
+          onOpenSubSectionModal={
+            canEdit && !submitted && !kpiApproved && !isViewOnly
+              ? (item, focusTarget = false) => setEditingSubSectionModal({ item, focusTargetAdjustment: focusTarget })
+              : undefined
+          }
           onDelete={
             canDelete
               ? (id) =>
@@ -11226,6 +11807,43 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           ownerUser={effectiveOwner}
           onAdd={(item) => setItems((p) => [...p, item])}
           onClose={() => setShowAddModal(false)}
+          hideCascading={
+            Boolean(hideCascading) ||
+            ["Ka./Wa.Ka.Dept", "Ka./Wa.Ka.Bagian", "Ka./Wa.Ka.Seksi", "Operasional"].includes(
+              String(resolveEffectiveUserGrouping(effectiveOwner) ?? "").trim(),
+            )
+          }
+          onSectionCascade={onSectionCascadeChange}
+        />
+      )}
+      {editingSubSectionModal && isCorporate && (
+        <AddCorporateKPIModal
+          existingItems={items}
+          editingItem={editingSubSectionModal.item}
+          focusTargetAdjustment={editingSubSectionModal.focusTargetAdjustment}
+          sectionLabel={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit") ? "KPI (Unit)" : "Business"}
+          hideScope={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
+          hideCascading={Boolean(hideCascading) || workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
+          onAdd={(item) => setItems((p) => [...p, item])}
+          onSaveEdit={(updated) => {
+            setItems((prev) => prev.map((it) => (it.id === updated.id ? { ...updated, _uploadedCheck: validateKpiRowStandard(updated, masterForSection).length > 0 } : it)));
+            toast.success(`KPI No. ${updated.no} berhasil diperbarui.`);
+          }}
+          onClose={() => setEditingSubSectionModal(null)}
+        />
+      )}
+      {editingSubSectionModal && !isCorporate && (
+        <AddKPIModal
+          existingItems={items}
+          ownerUser={effectiveOwner}
+          editingItem={editingSubSectionModal.item}
+          focusTargetAdjustment={editingSubSectionModal.focusTargetAdjustment}
+          onAdd={(item) => setItems((p) => [...p, item])}
+          onSaveEdit={(updated) => {
+            setItems((prev) => prev.map((it) => (it.id === updated.id ? { ...updated, _uploadedCheck: validateKpiRowStandard(updated, masterForSection).length > 0 } : it)));
+            toast.success(`KPI No. ${updated.no} berhasil diperbarui.`);
+          }}
+          onClose={() => setEditingSubSectionModal(null)}
           hideCascading={
             Boolean(hideCascading) ||
             ["Ka./Wa.Ka.Dept", "Ka./Wa.Ka.Bagian", "Ka./Wa.Ka.Seksi", "Operasional"].includes(

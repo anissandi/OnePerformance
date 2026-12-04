@@ -1,7 +1,9 @@
 import {
   fetchInterviewSchedulesLive,
   loadPersistedState,
+  safeSetLocalJson,
   savePersistedState,
+  syncToSupabase,
 } from "../../services/supabaseClient";
 import { loadManagedUsers, type ManagedUser } from "../../store/authStore";
 import { resolveApproverIdentities } from "../../store/delegationStore";
@@ -26,6 +28,8 @@ export interface ScheduleEntry {
   /** Employee ID Other Users yang diundang */
   otherUserIds?: string[];
   createdBy?: string;
+  /** Nama lengkap user yang membuat jadwal Management Interview */
+  createdByName?: string;
   status: "Scheduled" | "Cancelled" | "Done";
   createdAt: string;
 }
@@ -127,6 +131,48 @@ export function hasUserAppointedManagementInterview(
   return getEntries().some((e) => e.status !== "Cancelled" && isUserAppointedOnSchedule(viewer, e, allUsers));
 }
 
+export function formatInterviewerWithOrderList(interviewers?: string[] | null): string[] {
+  if (!Array.isArray(interviewers)) return [];
+  return interviewers
+    .map((raw) => String(raw ?? "").trim())
+    .filter(Boolean)
+    .map((name, idx) => `${name} (A${idx + 1})`);
+}
+
+export function formatInterviewerOrderText(interviewers?: string[] | null): string {
+  const list = formatInterviewerWithOrderList(interviewers);
+  return list.length > 0 ? list.join("; ") : "—";
+}
+
+export function formatScheduleCreatedAtDisplay(isoOrRaw?: string | null): string {
+  const raw = String(isoOrRaw ?? "").trim();
+  if (!raw) return "—";
+  if (/^\d{2}\/\d{2}\/\d{4}\s*\|\s*\d{2}:\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm}/${yyyy} | ${hh}:${min}`;
+}
+
+export function resolveScheduleCreatorName(
+  entry: Pick<ScheduleEntry, "createdBy" | "createdByName">,
+  allUsers: ManagedUser[] = loadManagedUsers(),
+): string {
+  const explicit = String(entry.createdByName ?? "").trim();
+  if (explicit) return explicit;
+  const creatorId = String(entry.createdBy ?? "").trim();
+  if (creatorId) {
+    const found = allUsers.find((u) => sameEmpKey(u.employeeId, creatorId) || sameEmpKey(u.regNo, creatorId));
+    if (found?.name) return found.name;
+    return creatorId;
+  }
+  return "HR / Administrator";
+}
+
 export function addEntry(e: Omit<ScheduleEntry, "id" | "createdAt" | "status">): ScheduleEntry {
   const entry: ScheduleEntry = {
     ...e,
@@ -149,6 +195,42 @@ export function addEntry(e: Omit<ScheduleEntry, "id" | "createdAt" | "status">):
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("appraisal-updated"));
   }
+  return entry;
+}
+
+export async function addEntryAsync(
+  e: Omit<ScheduleEntry, "id" | "createdAt" | "status">,
+): Promise<ScheduleEntry> {
+  const entry: ScheduleEntry = {
+    ...e,
+    id: `sch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    status: "Scheduled",
+    createdAt: new Date().toISOString(),
+  };
+  _entries = [entry, ...getEntries().filter((x) => x.id !== entry.id)];
+  safeSetLocalJson(SCHEDULES_STORAGE_KEY, _entries);
+  _listeners.forEach((fn) => fn());
+  await Promise.all([
+    syncToSupabase({
+      kind: "interview-schedule",
+      schedule: entry,
+      audit: {
+        action: "Schedule",
+        module: "Management Interview",
+        subModule: "Schedule",
+        description: `Scheduled Management Interview for ${entry.companyUnit} (${entry.addedUsers.join(", ")}) on ${entry.scheduledDate} ${entry.scheduledTime}`,
+      },
+    }),
+    syncToSupabase({
+      kind: "kv-state",
+      stateKey: SCHEDULES_STORAGE_KEY,
+      stateValue: _entries,
+    }),
+  ]);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("appraisal-updated"));
+  }
+  _listeners.forEach((fn) => fn());
   return entry;
 }
 
@@ -176,8 +258,46 @@ export function updateEntry(id: string, patch: Partial<ScheduleEntry>): void {
   }
 }
 
+export async function updateEntryAsync(id: string, patch: Partial<ScheduleEntry>): Promise<ScheduleEntry | undefined> {
+  _entries = getEntries().map((e) => (e.id === id ? { ...e, ...patch } : e));
+  safeSetLocalJson(SCHEDULES_STORAGE_KEY, _entries);
+  _listeners.forEach((fn) => fn());
+  const updated = _entries.find((e) => e.id === id);
+  if (updated) {
+    await Promise.all([
+      syncToSupabase({
+        kind: "interview-schedule",
+        schedule: updated,
+        audit: {
+          action: patch.status === "Cancelled" ? "Reject" : "Update",
+          module: "Management Interview",
+          subModule: "Schedule",
+          description:
+            patch.status === "Cancelled"
+              ? `Cancelled Management Interview schedule for ${updated.companyUnit} (${updated.scheduledDate} ${updated.scheduledTime})`
+              : `Updated Management Interview schedule for ${updated.companyUnit}`,
+        },
+      }),
+      syncToSupabase({
+        kind: "kv-state",
+        stateKey: SCHEDULES_STORAGE_KEY,
+        stateValue: _entries,
+      }),
+    ]);
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("appraisal-updated"));
+  }
+  _listeners.forEach((fn) => fn());
+  return updated;
+}
+
 export function cancelEntry(id: string): void {
   updateEntry(id, { status: "Cancelled" });
+}
+
+export async function cancelEntryAsync(id: string): Promise<void> {
+  await updateEntryAsync(id, { status: "Cancelled" });
 }
 
 export function subscribe(fn: () => void): () => void {

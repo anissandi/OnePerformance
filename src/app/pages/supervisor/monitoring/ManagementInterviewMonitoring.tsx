@@ -1,17 +1,29 @@
 import { useState, useEffect, useMemo } from "react";
-import { MessageSquare, CheckCircle2, Calendar, Users, X, Eye, Building2, ClipboardEdit, Save, AlertCircle, Info } from "lucide-react";
+import { MessageSquare, CheckCircle2, Calendar, Users, X, Eye, Building2, ClipboardEdit, Save, AlertCircle, Info, Clock, History } from "lucide-react";
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/AnalyticsStatCard";
 import {
+  formatInterviewerOrderText,
+  formatInterviewerWithOrderList,
+  formatScheduleCreatedAtDisplay,
   getEntries,
   isUserAppointedOnSchedule,
   refreshSchedulesLive,
+  resolveScheduleCreatorName,
   subscribe,
   updateEntry,
   type ScheduleEntry,
 } from "../interviewScheduleStore";
-import { NAME_TO_EMP_ID, setPenilai1Score } from "../managementInterviewScoreStore";
-import { setMIPenilaiResult } from "../managementInterviewResultStore";
-import { loadPersistedState, mergeKvMapRecord, savePersistedState } from "../../../services/supabaseClient";
+import {
+  NAME_TO_EMP_ID,
+  computeAggregatedScheduleScores,
+  getScheduleInterviewerSubmissions,
+  resolveViewerInterviewerTurn,
+  saveInterviewerScheduleSubmission,
+  subscribeScores,
+  type MIInterviewerSubmission,
+} from "../managementInterviewScoreStore";
+import { pushEmployeeNotification } from "../../../store/notificationStore";
+import { loadPersistedState } from "../../../services/supabaseClient";
 import {
   doesUserMatchApproverRef,
   getAuthorizedSubordinates,
@@ -450,12 +462,18 @@ function ParticipantTable({
 // ── Assessment modal ───────────────────────────────────────────────────────────
 function AssessmentModal({
   entry,
+  activeUser,
   readOnly = false,
+  activeOrder,
+  waitingForText,
   onSubmitted,
   onClose,
 }: {
   entry: ScheduleEntry;
+  activeUser: ManagedUser;
   readOnly?: boolean;
+  activeOrder?: number | null;
+  waitingForText?: string | null;
   onSubmitted?: () => void;
   onClose: () => void;
 }) {
@@ -464,14 +482,20 @@ function AssessmentModal({
     Array.isArray(entry.addedUsers) && entry.addedUsers.length > 0
       ? [...entry.addedUsers]
       : [...(entry.otherUsers ?? [])];
-  const initialSavedMap = loadSavedAssessmentsMap();
+  const existingSubmissions = getScheduleInterviewerSubmissions(entry);
+  const totalInterviewers = Math.max(1, entry.interviewers?.length ?? 1);
+  const effectiveOrder = activeOrder ?? 1;
+  const myExistingSubmission = existingSubmissions.find((s) => s.order === effectiveOrder);
+  const priorSubmissions: MIInterviewerSubmission[] = readOnly
+    ? existingSubmissions
+    : existingSubmissions.filter((s) => s.order < effectiveOrder);
 
   const [scores, setScores] = useState<ParticipantScore[]>(() => {
-    const existing = initialSavedMap[entry.id];
+    const seedSource = myExistingSubmission?.scores ?? (readOnly ? computeAggregatedScheduleScores(entry, existingSubmissions) : undefined);
     return allParticipants.map((name, idx) => {
       const empIdHint = entry.addedUserIds?.[idx];
       const u = resolveParticipantUser(name, entry.companyUnit, empIdHint);
-      const prev = existing?.find((s) => s.name === name);
+      const prev = seedSource?.find((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
       return prev
         ? { ...prev, employeeId: prev.employeeId ?? u?.employeeId ?? empIdHint, aspectScores: [...prev.aspectScores] }
         : { name, employeeId: u?.employeeId ?? empIdHint, aspectScores: [null, null, null], comment: "" };
@@ -480,14 +504,14 @@ function AssessmentModal({
 
   // per-participant saved flags (saved ≠ submitted — saved means locally confirmed per tab)
   const [savedFlags, setSavedFlags] = useState<boolean[]>(() => {
-    const existing = initialSavedMap[entry.id];
+    const existing = myExistingSubmission?.scores;
     return allParticipants.map((name) =>
-      existing?.find((s) => s.name === name)?.aspectScores.every((v) => v !== null) ?? false
+      existing?.find((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase())?.aspectScores.every((v) => v !== null) ?? false
     );
   });
 
   const [activeTab, setActiveTab]   = useState(0);
-  const [isSubmitted, setIsSubmitted] = useState(() => Boolean(initialSavedMap[entry.id]));
+  const [isSubmitted, setIsSubmitted] = useState(() => Boolean(myExistingSubmission));
   const [showConfirm, setShowConfirm] = useState(false);
   const effectiveReadOnly = isSubmitted || readOnly;
 
@@ -525,34 +549,33 @@ function AssessmentModal({
       const resolvedId = matchedUser?.employeeId ?? s.employeeId ?? entry.addedUserIds?.[idx] ?? NAME_TO_EMP_ID[s.name];
       return { ...s, employeeId: resolvedId, aspectScores: [...s.aspectScores] };
     });
-    const latestMap = { ...loadSavedAssessmentsMap(), [entry.id]: normalizedScores };
-    savePersistedState(MI_SUP_ASSESSMENTS_KEY, latestMap, {
-      kind: "kv-state",
-      stateKey: MI_SUP_ASSESSMENTS_KEY,
-      stateValue: latestMap,
-      audit: {
-        action: "Update",
-        module: "Management Interview",
-        subModule: "Interview Assessment",
-        description: `Submitted Management Interview assessment for schedule ${entry.id}`,
-      },
+    const result = saveInterviewerScheduleSubmission(entry, {
+      order: effectiveOrder,
+      interviewerName: entry.interviewers?.[effectiveOrder - 1] || activeUser.name,
+      interviewerId: activeUser.employeeId,
+      scores: normalizedScores,
     });
-    void mergeKvMapRecord(MI_SUP_ASSESSMENTS_KEY, entry.id, normalizedScores);
-    // Write Score Penilai 1 to shared store for each participant
-    normalizedScores.forEach(ps => {
-      const empId = ps.employeeId ?? NAME_TO_EMP_ID[ps.name];
-      if (!empId) return;
-      const filled = ps.aspectScores.filter((s): s is number => s !== null);
-      if (filled.length === 0) return;
-      const avg = filled.reduce((a, b) => a + b, 0) / filled.length;
-      setPenilai1Score(empId, avg);
-      const criterionMap: Record<number, number> = {};
-      ps.aspectScores.forEach((sc, idx) => {
-        if (sc !== null) criterionMap[idx + 1] = sc;
-      });
-      setMIPenilaiResult(empId, 1, criterionMap, "", ps.comment);
-    });
-    updateEntry(entry.id, { status: "Done" });
+    if (result.isFullyAssessed) {
+      updateEntry(entry.id, { status: "Done" });
+    } else if (result.nextOrder !== null) {
+      const nextIvName = entry.interviewers?.[result.nextOrder - 1];
+      const nextIvId =
+        entry.interviewerIds?.[result.nextOrder - 1] ??
+        managedUsers.find((u) => u.name.trim().toLowerCase() === String(nextIvName ?? "").trim().toLowerCase())?.employeeId;
+      if (nextIvId) {
+        pushEmployeeNotification({
+          employeeIds: [nextIvId],
+          title: `Giliran Assess Management Interview (A${result.nextOrder})`,
+          summary: `Interviewer sebelumnya (A${effectiveOrder} - ${activeUser.name}) telah menyelesaikan penilaian Management Interview (${entry.companyUnit}). Silakan lanjutkan penilaian giliran A${result.nextOrder}.`,
+          category: "Approval",
+          moduleName: "Management Interview",
+          approvalStatus: "Pending",
+          ctaLabel: `Assess (A${result.nextOrder})`,
+          ctaRoute: "/approvals/management-interview",
+          senderName: activeUser.name,
+        });
+      }
+    }
     setIsSubmitted(true);
     setShowConfirm(false);
     onSubmitted?.();
@@ -578,9 +601,11 @@ function AssessmentModal({
               <h3 className="font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-300" />
                 <ClipboardEdit className="w-4 h-4" />
-                Penilaian Management Interview
+                Penilaian Management Interview {!readOnly ? `— Giliran A${effectiveOrder}` : ""}
               </h3>
-              <p className="text-xs text-blue-200 mt-0.5">{entry.companyUnit} · {entry.scheduledDate} · {entry.scheduledTime}</p>
+              <p className="text-xs text-blue-200 mt-0.5">
+                {entry.companyUnit} · {entry.scheduledDate} · {entry.scheduledTime} · Urutan: {formatInterviewerOrderText(entry.interviewers)}
+              </p>
             </div>
             <div className="flex items-center gap-2">
               {readOnly && (
@@ -603,7 +628,15 @@ function AssessmentModal({
             <div className="mx-6 mt-4 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 shrink-0">
               <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs text-amber-800 leading-relaxed">
-                <strong>Mode Read-Only:</strong> Role Anda diizinkan membuka menu Management Interview, namun penilaian hanya dapat diberikan oleh <strong>Interviewer yang ditunjuk</strong> pada jadwal ini (<strong>{entry.interviewers.join(", ") || "—"}</strong>).
+                {waitingForText ? (
+                  <>
+                    <strong>Menunggu Giliran Sebelumnya:</strong> Penilaian dilakukan secara berurutan (<strong>{formatInterviewerOrderText(entry.interviewers)}</strong>). Anda dapat melakukan Assess setelah <strong>{waitingForText}</strong> menyelesaikan penilaiannya.
+                  </>
+                ) : (
+                  <>
+                    <strong>Mode Read-Only:</strong> Penilaian hanya dapat diberikan sesuai urutan <strong>Interviewer yang ditunjuk</strong> pada jadwal ini (<strong>{formatInterviewerOrderText(entry.interviewers)}</strong>).
+                  </>
+                )}
               </p>
             </div>
           )}
@@ -662,7 +695,93 @@ function AssessmentModal({
               </div>
 
               {/* Active participant table */}
-              <div className="overflow-y-auto flex-1 px-6 py-5">
+              <div className="overflow-y-auto flex-1 px-6 py-5 space-y-4">
+                {ps && priorSubmissions.length > 0 && (() => {
+                  const pNameLow = ps.name.trim().toLowerCase();
+                  const participantHistory = priorSubmissions
+                    .map((sub) => ({
+                      sub,
+                      sc: sub.scores.find((x) => x.name.trim().toLowerCase() === pNameLow),
+                    }))
+                    .filter((item): item is { sub: MIInterviewerSubmission; sc: ParticipantScore } => Boolean(item.sc));
+                  if (participantHistory.length === 0) return null;
+                  const wFrac = getParticipantMIWeightFraction(ps.name, entry.companyUnit, ps.employeeId);
+                  const wPct = Math.round(wFrac * 100);
+                  const combinedPreviewList: MIInterviewerSubmission[] = !effectiveReadOnly
+                    ? [
+                        ...priorSubmissions,
+                        ...(ps.aspectScores.some((v) => v !== null)
+                          ? [{
+                              order: effectiveOrder,
+                              orderTag: `A${effectiveOrder}`,
+                              interviewerName: activeUser.name,
+                              submittedAt: "Sedang diisi",
+                              scores: scores,
+                            }]
+                          : []),
+                      ]
+                    : existingSubmissions;
+                  const aggScores = computeAggregatedScheduleScores(entry, combinedPreviewList);
+                  const aggForPs = aggScores.find((a) => a.name.trim().toLowerCase() === pNameLow);
+                  const aggValid = (aggForPs?.aspectScores ?? []).filter((v): v is number => typeof v === "number" && v > 0);
+                  const aggAvg = aggValid.length > 0 ? aggValid.reduce((a, b) => a + b, 0) / aggValid.length : null;
+                  const aggPct = aggAvg !== null ? (aggAvg / 5) * 100 : null;
+                  const aggWeighted = aggPct !== null ? aggPct * wFrac : null;
+                  return (
+                    <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <History className="w-4 h-4 text-sky-700" />
+                          <span className="text-xs font-bold text-[#1A284F] uppercase tracking-wide">
+                            History Assess Interviewer Sebelumnya ({participantHistory.length}/{totalInterviewers})
+                          </span>
+                        </div>
+                        {aggPct !== null && aggWeighted !== null && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1A284F] text-white text-[11px] font-bold">
+                            Rata-rata Gabungan: {aggPct.toFixed(2)}% × {wPct}% = {aggWeighted.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {participantHistory.map(({ sub, sc }) => {
+                          const vals = sc.aspectScores.filter((v): v is number => typeof v === "number" && v > 0);
+                          const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+                          const pct = avg !== null ? (avg / 5) * 100 : null;
+                          return (
+                            <div key={sub.order} className="rounded-lg border border-sky-200/80 bg-white p-3 text-xs space-y-1.5 shadow-2xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[#1A284F]">
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] mr-1.5">
+                                    {sub.orderTag}
+                                  </span>
+                                  {sub.interviewerName}
+                                </span>
+                                <span className="text-[10px] text-gray-400 tabular-nums">{sub.submittedAt}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {ASPECTS.map((asp, i) => (
+                                  <span key={asp.no} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10.5px] font-semibold">
+                                    Aspek {asp.no}: <strong>{sc.aspectScores[i] ?? "—"}</strong>
+                                  </span>
+                                ))}
+                                {avg !== null && pct !== null && (
+                                  <span className="ml-auto px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold">
+                                    Avg {avg.toFixed(2)} ({pct.toFixed(1)}%)
+                                  </span>
+                                )}
+                              </div>
+                              {sc.comment && (
+                                <p className="text-[11px] text-gray-600 italic bg-gray-50 rounded px-2.5 py-1.5 border border-gray-100">
+                                  &ldquo;{sc.comment}&rdquo;
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {ps && (
                   <ParticipantTable
                     key={ps.name}
@@ -741,12 +860,14 @@ function AssessmentModal({
 
 // ── Detail modal ──────────────────────────────────────────────────────────────
 function ScheduleDetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => void }) {
+  const creatorName = resolveScheduleCreatorName(entry);
+  const createdAtDisplay = formatScheduleCreatedAtDisplay(entry.createdAt);
   const rows: [string, string][] = [
     ["Company Unit",        entry.companyUnit],
     ["Interview Date",      entry.scheduledDate],
     ["Time",                entry.scheduledTime],
     ["Location / Platform", entry.location || "—"],
-    ["Interviewers",        entry.interviewers.join(", ") || "—"],
+    ["Interviewers",        formatInterviewerOrderText(entry.interviewers)],
     ["Added Users",         entry.addedUsers.join(", ") || "—"],
     ["Other Users",         entry.otherUsers.join(", ") || "—"],
     ["Notification Text",   entry.textNotifikasi || "—"],
@@ -778,6 +899,16 @@ function ScheduleDetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose
               <span className="text-gray-800 font-semibold">{val}</span>
             </div>
           ))}
+          <div className="pt-3 mt-1 border-t border-gray-100 flex flex-col gap-2">
+            <div className="grid grid-cols-[170px_1fr] gap-2 text-sm">
+              <span className="text-gray-400 font-medium">Schedule by</span>
+              <span className="text-[#1A284F] font-semibold">{creatorName}</span>
+            </div>
+            <div className="grid grid-cols-[170px_1fr] gap-2 text-sm">
+              <span className="text-gray-400 font-medium">Create date</span>
+              <span className="text-gray-700 font-semibold tabular-nums">{createdAtDisplay}</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -793,7 +924,12 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
   );
   const [authTick, setAuthTick] = useState(0);
   const [viewEntry, setViewEntry]       = useState<ScheduleEntry | null>(null);
-  const [assessEntry, setAssessEntry]   = useState<{ entry: ScheduleEntry; readOnly: boolean } | null>(null);
+  const [assessEntry, setAssessEntry] = useState<{
+    entry: ScheduleEntry;
+    readOnly: boolean;
+    activeOrder?: number | null;
+    waitingForText?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     void refreshSchedulesLive().then(() => {
@@ -806,12 +942,14 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
       setAuthTick((t) => t + 1);
     };
     const unsub = subscribe(refreshAll);
+    const unsubScores = subscribeScores(refreshAll);
     window.addEventListener("pa-db-hydrated", refreshAll);
     window.addEventListener("appraisal-updated", refreshAll);
     window.addEventListener("pa-auth-updated", refreshAll);
     window.addEventListener("storage", refreshAll);
     return () => {
       unsub();
+      unsubScores();
       window.removeEventListener("pa-db-hydrated", refreshAll);
       window.removeEventListener("appraisal-updated", refreshAll);
       window.removeEventListener("pa-auth-updated", refreshAll);
@@ -889,7 +1027,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
           0,
         );
         const assessedCount = activeSchedules.filter(
-          (e) => Boolean(assessmentsMap[e.id] && assessmentsMap[e.id].length > 0),
+          (e) => resolveViewerInterviewerTurn(activeUser, e).isFullyAssessed,
         ).length;
         const pendingCount = Math.max(0, activeSchedules.length - assessedCount);
         return (
@@ -941,24 +1079,61 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                   const ss = SCHED_STATUS_STYLE[entry.status] ?? SCHED_STATUS_STYLE.Scheduled;
                   const isCancelled = entry.status === "Cancelled";
                   const participants = [...entry.addedUsers, ...entry.otherUsers];
-                  const entryAssessments = assessmentsMap[entry.id];
-                  const isAssessed = Boolean(entryAssessments && entryAssessments.length > 0);
+                  const entrySubs = getScheduleInterviewerSubmissions(entry);
+                  const turn = resolveViewerInterviewerTurn(activeUser, entry, entrySubs);
+                  const entryAssessments =
+                    entrySubs.length > 0 ? computeAggregatedScheduleScores(entry, entrySubs) : assessmentsMap[entry.id];
+                  const isAssessed = turn.isFullyAssessed;
                   const isAppointedInterviewer = isUserAppointedInterviewer(activeUser, entry);
                   return (
                     <tr key={entry.id} className={`border-b border-gray-100 hover:bg-gray-50/50 transition-colors ${i % 2 !== 0 ? "bg-gray-50/30" : ""}`}>
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-1">
-                          {!hideAssess && !isCancelled && isAppointedInterviewer && (
+                          {!hideAssess && !isCancelled && turn.canAssessNow && (
                             <button
-                              onClick={() => setAssessEntry({ entry, readOnly: false })}
-                              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                isAssessed
-                                  ? "bg-green-100 text-green-700 hover:bg-green-200"
-                                  : "bg-[#1A284F] text-white hover:bg-[#243660]"
-                              }`}
+                              onClick={() =>
+                                setAssessEntry({
+                                  entry,
+                                  readOnly: false,
+                                  activeOrder: turn.activeOrder,
+                                })
+                              }
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#1A284F] text-white hover:bg-[#243660] transition-colors whitespace-nowrap"
                             >
-                              {isAssessed ? <CheckCircle2 className="w-3 h-3" /> : <ClipboardEdit className="w-3 h-3" />}
-                              {isAssessed ? "Assessed" : "Assess"}
+                              <ClipboardEdit className="w-3 h-3" />
+                              {turn.totalInterviewers > 1 ? `Assess (A${turn.activeOrder})` : "Assess"}
+                            </button>
+                          )}
+                          {!hideAssess && !isCancelled && !turn.canAssessNow && isAppointedInterviewer && Boolean(turn.mySubmittedRecord) && (
+                            <button
+                              onClick={() =>
+                                setAssessEntry({
+                                  entry,
+                                  readOnly: true,
+                                  activeOrder: turn.mySubmittedRecord?.order,
+                                })
+                              }
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              {turn.totalInterviewers > 1 ? `Assessed (${turn.mySubmittedRecord?.orderTag})` : "Assessed"}
+                            </button>
+                          )}
+                          {!hideAssess && !isCancelled && !turn.canAssessNow && isAppointedInterviewer && !turn.mySubmittedRecord && Boolean(turn.waitingForText) && (
+                            <button
+                              onClick={() =>
+                                setAssessEntry({
+                                  entry,
+                                  readOnly: true,
+                                  activeOrder: turn.activeOrder,
+                                  waitingForText: turn.waitingForText,
+                                })
+                              }
+                              title={`Menunggu giliran ${turn.waitingForText} menyelesaikan penilaian terlebih dahulu`}
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                            >
+                              <Clock className="w-3 h-3" />
+                              Menunggu A{turn.nextRequiredOrder}
                             </button>
                           )}
                           {!hideAssess && !isCancelled && !isAppointedInterviewer && (
@@ -984,8 +1159,8 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{entry.scheduledTime}</td>
                       <td className="px-4 py-3 text-gray-600">
                         <div className="flex flex-col gap-1">
-                          <span className="text-[10px] font-medium text-indigo-700">
-                            {entry.interviewers.join(", ")}
+                          <span className="text-[11px] font-semibold text-indigo-800">
+                            {formatInterviewerWithOrderList(entry.interviewers).join("; ")}
                           </span>
                           {!hideAssess && (
                             <span className={`inline-flex w-fit px-1.5 py-0.5 rounded text-[9px] font-bold ${
@@ -993,7 +1168,9 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                                 ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                                 : "bg-gray-100 text-gray-500"
                             }`}>
-                              {isAppointedInterviewer ? "Interviewer Terpilih" : "Read-Only"}
+                              {isAppointedInterviewer
+                                ? `Interviewer Terpilih (${turn.matchedOrders.map((o) => `A${o}`).join(", ")})`
+                                : "Read-Only"}
                             </span>
                           )}
                         </div>
@@ -1028,11 +1205,15 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                       <td className="px-4 py-3 text-center">
                         {isCancelled ? (
                           <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${ss.bg}`}>
-                            <ss.icon className="w-3 h-3" />Cancel
+                            <ss.icon className="w-3 h-3" />Cancelled
                           </span>
                         ) : isAssessed ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700">
-                            <CheckCircle2 className="w-3 h-3" />Assessed
+                            <CheckCircle2 className="w-3 h-3" />Assessed ({turn.totalInterviewers}/{turn.totalInterviewers})
+                          </span>
+                        ) : turn.completedCount > 0 ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
+                            <Clock className="w-3 h-3" />In Progress ({turn.completedCount}/{turn.totalInterviewers})
                           </span>
                         ) : (
                           <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${ss.bg}`}>
@@ -1053,7 +1234,10 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
       {assessEntry && (
         <AssessmentModal
           entry={assessEntry.entry}
+          activeUser={activeUser}
           readOnly={assessEntry.readOnly}
+          activeOrder={assessEntry.activeOrder}
+          waitingForText={assessEntry.waitingForText}
           onSubmitted={() => {
             setRawSchedEntries(getEntries());
             setAssessmentsMap(loadSavedAssessmentsMap());

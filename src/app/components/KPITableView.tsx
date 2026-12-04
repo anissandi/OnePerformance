@@ -7,6 +7,7 @@ import {
   doesKpiSubRowRequireRca,
   findMatchingRcaForSubItem,
   parseBobotDecimal,
+  resolveKpiSubRowMonthTarget,
   type KPIItem,
 } from "../pages/employee/KPIPage";
 import type { MonthEntry } from "../pages/employee/KPIPage";
@@ -102,8 +103,12 @@ export function KPITableView({
 
   const monthLabelById = new Map(months.map((m) => [m.id, m.label] as const));
 
-  const resolveFallbackTarget = (kpi: KPIItem, monthId: string): string => {
+  const resolveFallbackTarget = (kpi: KPIItem, monthId: string, subIdx?: number): string => {
     const mLabel = monthLabelById.get(monthId) ?? "";
+    if (typeof subIdx === "number") {
+      const subResolved = resolveKpiSubRowMonthTarget(kpi, subIdx, mLabel);
+      if (subResolved !== "") return subResolved;
+    }
     return kpi.monthlyTargets?.[mLabel] || kpi.target2026 || "";
   };
 
@@ -123,7 +128,7 @@ export function KPITableView({
           if (dirForLabel && dirForLabel[key] !== undefined) {
             base[key] = dirForLabel[key];
           } else if (sub.label.toLowerCase().startsWith("target")) {
-            base[key] = kObj.monthlyTargets?.[m.label] || kObj.target2026 || "";
+            base[key] = resolveKpiSubRowMonthTarget(kObj, si, m.label) || kObj.target2026 || "";
           } else {
             delete base[key];
           }
@@ -158,7 +163,7 @@ export function KPITableView({
     
     if (!sub.compute) {
       if (isTargetSub && !rawVal) {
-        return resolveFallbackTarget(kpi, monthId) || "—";
+        return resolveFallbackTarget(kpi, monthId, subIdx) || "—";
       }
       return rawVal || "—";
     }
@@ -168,7 +173,7 @@ export function KPITableView({
 
     if (spec.type === "color_band") {
       const actBand = (effectiveCells[monthId]?.[`${kpi.no}__${spec.actualIdx}`] ?? "").trim();
-      const tgtBand = (effectiveCells[monthId]?.[`${kpi.no}__${spec.targetIdx}`] || resolveFallbackTarget(kpi, monthId)).trim();
+      const tgtBand = (effectiveCells[monthId]?.[`${kpi.no}__${spec.targetIdx}`] || resolveFallbackTarget(kpi, monthId, spec.targetIdx)).trim();
       if (!actBand) return "—";
       const pct = computeKpiColorBandAchievementPct(actBand, tgtBand);
       return pct !== null ? `${pct.toFixed(1)}%` : "—";
@@ -177,7 +182,7 @@ export function KPITableView({
     if (spec.type === "ratio") {
       const actualKey = `${kpi.no}__${spec.actualIdx}`;
       const targetKey = `${kpi.no}__${spec.targetIdx}`;
-      const rawTarget = (effectiveCells[monthId]?.[targetKey] || resolveFallbackTarget(kpi, monthId)).trim();
+      const rawTarget = (effectiveCells[monthId]?.[targetKey] || resolveFallbackTarget(kpi, monthId, spec.targetIdx)).trim();
       const target = parseNum(rawTarget);
       const isRangeStabilize = kpi.polaritas === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
       if (target === null && !isRangeStabilize) return "—";

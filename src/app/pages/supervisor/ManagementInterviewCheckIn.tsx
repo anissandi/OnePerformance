@@ -3,12 +3,23 @@ import { DatePickerID } from "../../components/DatePickerID";
 import {
   MessageSquare, Calendar, Clock, Save, X, Plus, Edit2,
   ChevronDown, Eye, Ban, Info, Check, Building2, User, Users,
-  Paperclip, FileText, Image as ImageIcon, File,
+  Paperclip, FileText, Image as ImageIcon, File, Loader2,
 } from "lucide-react";
 import {
-  getEntries, addEntry, updateEntry, cancelEntry, subscribe, refreshSchedulesLive, isUserAppointedOnSchedule,
+  getEntries,
+  addEntryAsync,
+  updateEntryAsync,
+  cancelEntryAsync,
+  subscribe,
+  refreshSchedulesLive,
+  isUserAppointedOnSchedule,
+  formatInterviewerOrderText,
+  formatInterviewerWithOrderList,
+  formatScheduleCreatedAtDisplay,
+  resolveScheduleCreatorName,
   type ScheduleEntry,
 } from "./interviewScheduleStore";
+import { getScheduleInterviewerSubmissions } from "./managementInterviewScoreStore";
 import { uploadEvidenceFileToSupabase } from "../../services/supabaseClient";
 import { canonicalizeCompanyUnitName, isAdminOrHrIcfRole, isSameCompanyUnit, loadManagedUsers, useAuthStore } from "../../store/authStore";
 import { pushEmployeeNotification } from "../../store/notificationStore";
@@ -68,7 +79,7 @@ function fileIcon(name: string) {
 // ── Multi-select dropdown (name + position) ───────────────────────────────────
 
 function MultiSelect({
-  label, options, selected, onChange, placeholder, required,
+  label, options, selected, onChange, placeholder, required, showOrderBadge = false, helperText,
 }: {
   label: React.ReactNode;
   options: PersonOption[];
@@ -76,6 +87,8 @@ function MultiSelect({
   onChange: (v: string[]) => void;
   placeholder: string;
   required?: boolean;
+  showOrderBadge?: boolean;
+  helperText?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -95,12 +108,13 @@ function MultiSelect({
   const toggle = (val: string) =>
     onChange(selected.includes(val) ? selected.filter(s => s !== val) : [...selected, val]);
 
-  const selectedOpts = options.filter(o => selected.includes(o.value));
+  // Pertahankan urutan klik pemilihan (A1 -> A2 -> dst.)
+  const selectedOpts = selected.map((val) => options.find((o) => o.value === val) ?? { value: val, position: "" });
 
   const buttonLabel = selected.length === 0
     ? placeholder
     : selected.length === 1
-      ? `${selected[0]} — ${options.find(o => o.value === selected[0])?.position ?? ""}`
+      ? `${selected[0]}${showOrderBadge ? " (A1)" : ""} — ${options.find(o => o.value === selected[0])?.position ?? ""}`
       : `${selected.length} dipilih`;
 
   return (
@@ -136,7 +150,8 @@ function MultiSelect({
             </div>
             {shown.length === 0 && <p className="px-4 py-3 text-xs text-gray-400">Tidak ada hasil</p>}
             {shown.map(opt => {
-              const checked = selected.includes(opt.value);
+              const orderIdx = selected.indexOf(opt.value);
+              const checked = orderIdx >= 0;
               return (
                 <button
                   key={opt.value}
@@ -149,8 +164,15 @@ function MultiSelect({
                   }`}>
                     {checked && <Check className="w-2.5 h-2.5 text-white" />}
                   </span>
-                  <div className="min-w-0">
-                    <p className="text-sm text-gray-800 font-medium leading-tight">{opt.value}</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-gray-800 font-medium leading-tight flex items-center gap-1.5">
+                      <span>{opt.value}</span>
+                      {showOrderBadge && checked && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                          A{orderIdx + 1}
+                        </span>
+                      )}
+                    </p>
                     <p className="text-[11px] text-gray-400 leading-tight">{opt.position}</p>
                   </div>
                 </button>
@@ -162,10 +184,15 @@ function MultiSelect({
 
       {selectedOpts.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mt-0.5">
-          {selectedOpts.map(o => (
+          {selectedOpts.map((o, idx) => (
             <span key={o.value} className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 bg-indigo-50 border border-indigo-100 rounded-full text-xs text-indigo-700 font-medium">
+              {showOrderBadge && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#1A284F] text-white text-[10px] font-bold">
+                  A{idx + 1}
+                </span>
+              )}
               <span>{o.value}</span>
-              <span className="text-indigo-400 font-normal">· {o.position}</span>
+              {o.position && <span className="text-indigo-400 font-normal">· {o.position}</span>}
               <button type="button" onClick={() => toggle(o.value)} className="ml-0.5 hover:text-indigo-900 transition-colors">
                 <X className="w-3 h-3" />
               </button>
@@ -173,6 +200,7 @@ function MultiSelect({
           ))}
         </div>
       )}
+      {helperText && <p className="text-[11px] text-gray-500 leading-relaxed">{helperText}</p>}
     </div>
   );
 }
@@ -257,16 +285,37 @@ type FormState = typeof EMPTY_FORM;
 
 // ── Status badge ──────────────────────────────────────────────────────────────
 
-function StatusBadge({ status }: { status: ScheduleEntry["status"] }) {
-  const map = {
-    Scheduled: "bg-blue-100 text-blue-700",
-    Cancelled: "bg-red-100 text-red-600",
-    Done:      "bg-green-100 text-green-700",
-  };
-  const label = status === "Cancelled" ? "Cancel" : status;
+function StatusBadge({ entry }: { entry: ScheduleEntry }) {
+  if (entry.status === "Cancelled") {
+    return (
+      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-600 whitespace-nowrap">
+        Cancelled
+      </span>
+    );
+  }
+  const totalIv = Math.max(1, entry.interviewers?.length ?? 1);
+  const doneCount = new Set(
+    getScheduleInterviewerSubmissions(entry)
+      .filter((s) => s.order >= 1 && s.order <= totalIv)
+      .map((s) => s.order),
+  ).size;
+  if (entry.status === "Done" || doneCount >= totalIv) {
+    return (
+      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 whitespace-nowrap">
+        Done ({totalIv}/{totalIv})
+      </span>
+    );
+  }
+  if (doneCount > 0) {
+    return (
+      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">
+        In Progress ({doneCount}/{totalIv})
+      </span>
+    );
+  }
   return (
-    <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${map[status]}`}>
-      {label}
+    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-100 text-blue-700 whitespace-nowrap">
+      Scheduled
     </span>
   );
 }
@@ -291,12 +340,14 @@ function AttachmentLinks({ entry }: { entry: ScheduleEntry }) {
 // ── Detail modal ──────────────────────────────────────────────────────────────
 
 function DetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => void }) {
+  const creatorName = resolveScheduleCreatorName(entry);
+  const createdAtDisplay = formatScheduleCreatedAtDisplay(entry.createdAt);
   const rows: [string, string][] = [
     ["Company Unit",      entry.companyUnit],
     ["Tanggal",           isoToDMY(entry.scheduledDate)],
     ["Waktu",             entry.scheduledTime],
     ["Lokasi / Platform", entry.location || "—"],
-    ["Interviewer",       entry.interviewers.join(", ") || "—"],
+    ["Interviewer",       formatInterviewerOrderText(entry.interviewers)],
     ["Employee",          entry.addedUsers.join(", ") || "—"],
     ["Other User",        entry.otherUsers.join(", ") || "—"],
     ["Text Notifikasi",   entry.textNotifikasi || "—"],
@@ -316,7 +367,7 @@ function DetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => 
         </div>
         <div className="p-6 flex flex-col gap-3 max-h-[70vh] overflow-y-auto">
           <div className="flex items-center justify-end">
-            <StatusBadge status={entry.status} />
+            <StatusBadge entry={entry} />
           </div>
           {rows.map(([label, val]) => (
             <div key={label} className="grid grid-cols-[140px_1fr] gap-2 text-sm">
@@ -327,6 +378,16 @@ function DetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => 
           <div className="grid grid-cols-[140px_1fr] gap-2 text-sm">
             <span className="text-gray-400 font-medium">Lampiran</span>
             <AttachmentLinks entry={entry} />
+          </div>
+          <div className="pt-3 mt-1 border-t border-gray-100 flex flex-col gap-2">
+            <div className="grid grid-cols-[140px_1fr] gap-2 text-sm">
+              <span className="text-gray-400 font-medium">Schedule by</span>
+              <span className="text-[#1A284F] font-semibold">{creatorName}</span>
+            </div>
+            <div className="grid grid-cols-[140px_1fr] gap-2 text-sm">
+              <span className="text-gray-400 font-medium">Create date</span>
+              <span className="text-gray-700 font-semibold tabular-nums">{createdAtDisplay}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -341,6 +402,8 @@ export function SupervisorManagementInterviewCheckIn() {
   const [entries, setEntries]     = useState<ScheduleEntry[]>(getEntries);
   const [confirmSend, setConfirmSend] = useState(false);
   const [sending, setSending] = useState(false);
+  const [tableConfirming, setTableConfirming] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [showForm, setShowForm]   = useState(false);
   const [editId, setEditId]       = useState<string | null>(null);
   const [form, setForm]           = useState<FormState>(EMPTY_FORM);
@@ -406,13 +469,16 @@ export function SupervisorManagementInterviewCheckIn() {
   const handleSave = async () => {
     if (!valid || sending) return;
     setSending(true);
+    setTableConfirming(true);
+    try {
     // Upload lampiran ke storage backend agar bisa dilihat & di-download oleh peserta
     const uploaded: NonNullable<ScheduleEntry["attachments"]> = [];
     for (const f of lampiranFiles) {
       const rec = await uploadEvidenceFileToSupabase(f, { moduleType: "Management Interview", period: "2026", kpiName: "Lampiran Jadwal" });
       if (rec.url) uploaded.push({ name: f.name, url: rec.url, mimeType: f.type, size: f.size });
     }
-    const existing = editId ? entries.find((e) => e.id === editId)?.attachments ?? [] : [];
+    const existingEntry = editId ? entries.find((e) => e.id === editId) : undefined;
+    const existing = existingEntry?.attachments ?? [];
     const attachments = [...existing, ...uploaded];
     const users = loadManagedUsers();
     const idOf = (name: string) => users.find((u) => u.name.trim().toLowerCase() === name.trim().toLowerCase());
@@ -424,13 +490,15 @@ export function SupervisorManagementInterviewCheckIn() {
       addedUserIds: form.addedUsers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
       interviewerIds: form.interviewers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
       otherUserIds: form.otherUsers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
-      createdBy: activeUser.employeeId,
+      createdBy: existingEntry?.createdBy || activeUser.employeeId,
+      createdByName: existingEntry?.createdByName || activeUser.name,
     };
     if (editId) {
-      updateEntry(editId, payload);
+      await updateEntryAsync(editId, payload);
     } else {
-      addEntry(payload);
+      await addEntryAsync(payload);
     }
+    setEntries(getEntries());
     // Notifikasi sistem personal ke setiap karyawan dalam jadwal
     const interviewerNameSet = new Set(form.interviewers.map((n) => n.trim().toLowerCase()));
     const people = Array.from(new Set([...form.addedUsers, ...form.interviewers, ...form.otherUsers]));
@@ -438,21 +506,24 @@ export function SupervisorManagementInterviewCheckIn() {
       const u = idOf(name);
       if (!u) continue;
       const isInterviewerRecipient = interviewerNameSet.has(name.trim().toLowerCase());
+      const ivOrderIdx = form.interviewers.findIndex((iv) => iv.trim().toLowerCase() === name.trim().toLowerCase());
+      const ivOrderTag = ivOrderIdx >= 0 ? `A${ivOrderIdx + 1}` : "";
       const msg = `Yth. Bapak/Ibu ${u.name}, ${form.textNotifikasi.trim() || `Anda dijadwalkan mengikuti Management Interview pada ${isoToDMY(form.scheduledDate)} pukul ${form.scheduledTime}${form.location ? ` di ${form.location}` : ""}.`}`;
       pushEmployeeNotification({
         employeeIds: [u.employeeId],
-        title: editId ? "Perubahan Jadwal Management Interview" : "Jadwal Management Interview",
+        title: editId
+          ? `Perubahan Jadwal Management Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}`
+          : `Jadwal Management Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}`,
         summary: msg,
         body: [msg, `Tanggal: ${isoToDMY(form.scheduledDate)} · Waktu: ${form.scheduledTime} · Lokasi: ${form.location || "-"}`],
         category: isInterviewerRecipient ? "Approval" : "Reminder",
         moduleName: "Management Interview",
-        ctaLabel: isInterviewerRecipient ? "Assess Interview" : "Lihat Jadwal",
+        ctaLabel: isInterviewerRecipient ? `Assess Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}` : "Lihat Jadwal",
         ctaRoute: isInterviewerRecipient ? "/approvals/management-interview" : "/calibration/management-interview",
         senderName: activeUser.name,
         attachments: attachments.map((a, i) => ({ id: `att-${i}`, name: a.name, mimeType: a.mimeType, dataUrl: a.url, size: a.size, isImage: a.mimeType.startsWith("image/") })),
       });
     }
-    setSending(false);
     setConfirmSend(false);
     toast.success(`Jadwal terkirim & notifikasi dikirim ke ${people.length} peserta`);
     setShowForm(false);
@@ -460,11 +531,22 @@ export function SupervisorManagementInterviewCheckIn() {
     setLampiranFiles([]);
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 3000);
+    } finally {
+      setSending(false);
+      setTableConfirming(false);
+    }
   };
 
-  const handleCancel = (id: string) => {
-    cancelEntry(id);
-    setCancelConfirm(null);
+  const handleCancel = async (id: string) => {
+    setCancellingId(id);
+    try {
+      await cancelEntryAsync(id);
+      setEntries(getEntries());
+      toast.success("Jadwal interview berhasil dibatalkan (Cancelled).");
+    } finally {
+      setCancellingId(null);
+      setCancelConfirm(null);
+    }
   };
 
   // Hanya karyawan yang diundang (Employee / Interviewer / Other User) yang dapat melihat jadwal;
@@ -561,6 +643,12 @@ export function SupervisorManagementInterviewCheckIn() {
               onChange={v => setF("interviewers", v)}
               placeholder="— Pilih Interviewer —"
               required
+              showOrderBadge
+              helperText={
+                form.interviewers.length > 1
+                  ? `Urutan penilaian berurutan: ${formatInterviewerOrderText(form.interviewers)}. Skor akhir mengambil rata-rata seluruh Interviewer lalu dikalikan bobot modul.`
+                  : "Jika memilih lebih dari 1 Interviewer, penilaian dilakukan berurutan (A1 lalu A2 dst.) dan diambil skor rata-rata × bobot modul."
+              }
             />
 
             {/* Other User */}
@@ -657,6 +745,12 @@ export function SupervisorManagementInterviewCheckIn() {
             <p className="font-bold text-[#1A284F] text-sm">Daftar Jadwal Interview</p>
             <p className="text-xs text-gray-400 mt-0.5">{activeEntries.length} jadwal aktif</p>
           </div>
+          {tableConfirming && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Menyimpan &amp; mengonfirmasi jadwal...
+            </span>
+          )}
         </div>
 
         {visibleEntries.length === 0 ? (
@@ -698,9 +792,10 @@ export function SupervisorManagementInterviewCheckIn() {
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {entry.status === "Scheduled" && (
+                        {entry.status !== "Cancelled" && entry.status !== "Done" && (
                           <button onClick={() => setCancelConfirm(entry.id)}
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors" title="Cancel">
+                            disabled={cancellingId === entry.id}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors disabled:opacity-40" title="Cancel">
                             <Ban className="w-3.5 h-3.5" />
                           </button>
                         )}
@@ -710,17 +805,9 @@ export function SupervisorManagementInterviewCheckIn() {
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{isoToDMY(entry.scheduledDate)}</td>
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{entry.scheduledTime}</td>
                     <td className="px-4 py-3 text-gray-600">
-                      <div className="flex flex-wrap gap-1">
-                        {entry.interviewers.slice(0, 2).map(iv => {
-                          const pos = interviewerOptions.find(o => o.value === iv)?.position;
-                          return (
-                            <span key={iv} className="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 rounded text-[10px] font-medium whitespace-nowrap" title={pos}>{iv}</span>
-                          );
-                        })}
-                        {entry.interviewers.length > 2 && (
-                          <span className="px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded text-[10px]">+{entry.interviewers.length - 2}</span>
-                        )}
-                      </div>
+                      <span className="text-xs font-semibold text-indigo-800 leading-relaxed">
+                        {formatInterviewerWithOrderList(entry.interviewers).join("; ") || "—"}
+                      </span>
                     </td>
                     <td className="px-4 py-3 text-gray-600">
                       {entry.addedUsers.length > 0
@@ -735,7 +822,7 @@ export function SupervisorManagementInterviewCheckIn() {
                     <td className="px-4 py-3"><AttachmentLinks entry={entry} /></td>
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap max-w-[120px] truncate">{entry.location || "—"}</td>
                     <td className="px-4 py-3 text-center">
-                      <StatusBadge status={entry.status} />
+                      <StatusBadge entry={entry} />
                     </td>
                   </tr>
                 ))}
@@ -756,8 +843,9 @@ export function SupervisorManagementInterviewCheckIn() {
             </p>
             <div className="flex justify-end gap-2">
               <button disabled={sending} onClick={() => setConfirmSend(false)} className="px-4 py-2 border border-gray-200 rounded-xl text-sm">Batal</button>
-              <button disabled={sending} onClick={() => void handleSave()} className="px-4 py-2 bg-[#1A284F] text-white rounded-xl text-sm font-semibold disabled:opacity-50">
-                {sending ? "Mengirim…" : "Ya, Kirim Jadwal"}
+              <button disabled={sending} onClick={() => void handleSave()} className="inline-flex items-center gap-2 px-4 py-2 bg-[#1A284F] text-white rounded-xl text-sm font-semibold disabled:opacity-50">
+                {sending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {sending ? "Mengonfirmasi Jadwal…" : "Ya, Kirim Jadwal"}
               </button>
             </div>
           </div>

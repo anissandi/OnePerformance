@@ -1030,6 +1030,19 @@ function KPIContent({ employeeId }: { employeeId: string }) {
                         </td>
                         <td className="border border-gray-200 py-3 px-3" style={{ position: "sticky", left: 194, zIndex: 12, background: stickyBg, minWidth: 270, maxWidth: 270, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{kpi.kpi}</p>
+                          {Boolean((kpi as unknown as { hasKpiSub?: boolean }).hasKpiSub) &&
+                            Array.isArray((kpi as unknown as { kpiSubs?: Array<{ name?: string }> }).kpiSubs) && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {((kpi as unknown as { kpiSubs: Array<{ name?: string }> }).kpiSubs).map((sub, sIdx) => (
+                                  <span
+                                    key={sIdx}
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                                  >
+                                    Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                         </td>
                         <td className="border border-gray-200 py-3 px-3 text-xs text-gray-600">{kpi.satuan}</td>
                         <td className="border border-gray-200 py-3 px-3 text-xs text-gray-600 text-center">{kpi.formula}</td>

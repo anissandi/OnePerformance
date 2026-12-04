@@ -194,6 +194,14 @@ interface SubRow {
   compute?: ComputeSpec;
 }
 
+export interface KpiSubConfigItem {
+  id: string;
+  name: string;
+  monthlyTargets: Record<string, string>;
+  blockedMonths?: number[];
+  periodicTargetBlock?: boolean;
+}
+
 export interface KPIItem {
   no: string;
   perspektif: string;
@@ -219,6 +227,11 @@ export interface KPIItem {
   monthlyTargets?: Record<string, string>;
   /** Fixed target value per sub-row index for complex KPIs */
   subRowTargets?: Record<number, string>;
+  /** Per-month target map per sub-row index for dynamic "KPI Sub" (1–5 sub-indicators) */
+  subRowMonthlyTargets?: Record<number, Record<string, string>>;
+  hasKpiSub?: boolean;
+  kpiSubCount?: number;
+  kpiSubs?: KpiSubConfigItem[];
   /** When true, baseline/target/monthly cells use color bands instead of numbers */
   colorIndicator?: boolean;
   /** "ratio" enables the news-negative / news-positive ratio scoring mode */
@@ -580,7 +593,7 @@ export function computeTotal2026(
       // Only consider months that have a target configured
       const monthData = activeMonths
         .map((m) => {
-          const rawTarget = (allCells[m.id]?.[ck(kpi.no, spec.targetIdx)] ?? "") || resolveKpiMonthTarget(kpi, m.label);
+          const rawTarget = (allCells[m.id]?.[ck(kpi.no, spec.targetIdx)] ?? "") || resolveKpiSubRowMonthTarget(kpi, spec.targetIdx, m.label);
           const range = kpi.polaritas === "Stabilize" ? parseStabilizeRange(rawTarget) : null;
           const isRangeStabilize = range !== null;
           const target = parseNum(rawTarget);
@@ -660,7 +673,7 @@ export function computeTotal2026(
         if (!srcSub.compute || srcSub.compute.type !== "ratio") return false;
         const rs = srcSub.compute;
         return activeMonths.some((m) => {
-          const target = parseNum(allCells[m.id]?.[ck(kpi.no, rs.targetIdx)] ?? "");
+          const target = parseNum((allCells[m.id]?.[ck(kpi.no, rs.targetIdx)] ?? "") || resolveKpiSubRowMonthTarget(kpi, rs.targetIdx, m.label));
           if (target === null) return false; // month not configured → skip
           return parseNum(allCells[m.id]?.[ck(kpi.no, rs.actualIdx)] ?? "") === null;
         });
@@ -740,7 +753,7 @@ export function computeTotal2026(
   const rawSamples: string[] = [];
   const rawVals = activeMonths.map((m) => {
     const raw = isTargetRow
-      ? (allCells[m.id]?.[ck(kpi.no, subIdx)] ?? "") || resolveKpiMonthTarget(kpi, m.label)
+      ? (allCells[m.id]?.[ck(kpi.no, subIdx)] ?? "") || resolveKpiSubRowMonthTarget(kpi, subIdx, m.label)
       : (allCells[m.id]?.[ck(kpi.no, subIdx)] ?? "");
     if (String(raw ?? "").trim()) rawSamples.push(String(raw).trim());
     return parseNum(raw);
@@ -964,11 +977,56 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
       : isCustomRatio
       ? "Aktual Rasio Utama (Kiri)"
       : "News Positif";
-    const subRows: SubRow[] = isRatio
-      ? mkRatioScore(ratioMult ?? 6, negLabel, posLabel)
-      : isColor
-        ? mkColorBand()
-        : mkSimple(String(r.polaritas ?? "") === "Minimize");
+
+    const rawSubsList = Array.isArray(r.kpiSubs) ? (r.kpiSubs as Array<Record<string, unknown>>) : [];
+    const isMultiSubKpi = Boolean(r.hasKpiSub) && rawSubsList.length > 0 && !isRatio && !isColor;
+    const mappedKpiSubs: KpiSubConfigItem[] = isMultiSubKpi
+      ? rawSubsList.slice(0, 5).map((s, sIdx) => ({
+          id: String(s.id ?? `sub-${sIdx + 1}`),
+          name: String(s.name ?? "").trim() || `Sub ${sIdx + 1}`,
+          monthlyTargets:
+            s.monthlyTargets && typeof s.monthlyTargets === "object"
+              ? (s.monthlyTargets as Record<string, string>)
+              : {},
+          blockedMonths: Array.isArray(s.blockedMonths) ? normalizeBlockedMonths(s.blockedMonths) : undefined,
+          periodicTargetBlock: typeof s.periodicTargetBlock === "boolean" ? s.periodicTargetBlock : undefined,
+        }))
+      : [];
+    const subRowMonthlyTargets: Record<number, Record<string, string>> | undefined = isMultiSubKpi ? {} : undefined;
+    const isMinPol = String(r.polaritas ?? "") === "Minimize";
+    const subRows: SubRow[] = isMultiSubKpi
+      ? (() => {
+          const built: SubRow[] = [];
+          const pctIndices: number[] = [];
+          mappedKpiSubs.forEach((subCfg, sIdx) => {
+            const cleanName = subCfg.name;
+            const actualIdx = sIdx * 3;
+            const targetIdx = sIdx * 3 + 1;
+            const pctIdx = sIdx * 3 + 2;
+            built.push({ label: cleanName });
+            built.push({ label: /^target\b/i.test(cleanName) ? cleanName : `Target ${cleanName}` });
+            built.push({
+              label: `% Pencapaian ${cleanName}`,
+              bold: true,
+              compute: { type: "ratio", actualIdx, targetIdx, minimize: isMinPol },
+            });
+            pctIndices.push(pctIdx);
+            if (subRowMonthlyTargets) {
+              subRowMonthlyTargets[targetIdx] = subCfg.monthlyTargets;
+            }
+          });
+          built.push({
+            label: "% Pencapaian Total",
+            bold: true,
+            compute: { type: "avg", sourceIdxs: pctIndices },
+          });
+          return built;
+        })()
+      : isRatio
+        ? mkRatioScore(ratioMult ?? 6, negLabel, posLabel)
+        : isColor
+          ? mkColorBand()
+          : mkSimple(isMinPol);
     return {
       no: String(r.no ?? idx + 1),
       section: String(r.section ?? "A").toUpperCase() || "A",
@@ -985,12 +1043,16 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
       definisi: String(r.definisi ?? ""),
       source: String(r.source ?? ""),
       baseline2025: String(r.baseline2025 ?? ""),
-      target2026: String(r.target2026 ?? ""),
+      target2026: isMultiSubKpi ? String(r.target2026 || "100%") : String(r.target2026 ?? ""),
       polaritas: (String(r.polaritas ?? "Maximize") as Polaritas),
       detailFormula: String(r.detailFormula ?? ""),
       keterangan: String(r.keterangan ?? ""),
       subRows,
       monthlyTargets: mt,
+      subRowMonthlyTargets,
+      hasKpiSub: isMultiSubKpi || undefined,
+      kpiSubCount: isMultiSubKpi ? mappedKpiSubs.length : undefined,
+      kpiSubs: isMultiSubKpi ? mappedKpiSubs : undefined,
       colorIndicator: isColor,
       indicatorMode: isColor ? "color" : rawMode,
       ratioMultiplier: ratioMult,
@@ -1543,14 +1605,56 @@ export function resolveKpiMonthTarget(kpi: KPIItem, monthLabel: string): string 
   return "";
 }
 
+export function resolveKpiSubRowMonthTarget(kpi: KPIItem, subIdx: number, monthLabel: string): string {
+  if (isMonthBlockedForKpi(kpi, monthLabel)) {
+    return "";
+  }
+  const subMt = kpi.subRowMonthlyTargets?.[subIdx];
+  if (subMt && typeof subMt === "object") {
+    if (subMt[monthLabel] !== undefined && String(subMt[monthLabel]).trim() !== "") {
+      return String(subMt[monthLabel]);
+    }
+    const shortEn = displayMonth(monthLabel);
+    if (subMt[shortEn] !== undefined && String(subMt[shortEn]).trim() !== "") {
+      return String(subMt[shortEn]);
+    }
+    const lowerFull = monthLabel.toLowerCase();
+    const lowerShort = shortEn.toLowerCase();
+    for (const [k, v] of Object.entries(subMt)) {
+      const kl = k.trim().toLowerCase();
+      if ((kl === lowerFull || kl === lowerShort) && String(v ?? "").trim() !== "") {
+        return String(v);
+      }
+    }
+    return "";
+  }
+  if (kpi.subRowTargets && kpi.subRowTargets[subIdx] !== undefined) {
+    return String(kpi.subRowTargets[subIdx]);
+  }
+  return resolveKpiMonthTarget(kpi, monthLabel);
+}
+
 function getPrefilledCells(monthLabel: string, itemsList: KPIItem[] = KPI_ITEMS): Record<CellKey, string> {
   const cells: Record<CellKey, string> = {};
   itemsList.forEach((kpi) => {
+    if (isMonthBlockedForKpi(kpi, monthLabel)) return;
+    // 1. Dynamic per-month per-sub targets ("KPI Sub")
+    if (kpi.subRowMonthlyTargets) {
+      Object.keys(kpi.subRowMonthlyTargets).forEach((siStr) => {
+        const si = Number(siStr);
+        const subVal = resolveKpiSubRowMonthTarget(kpi, si, monthLabel);
+        if (subVal !== "") {
+          cells[ck(kpi.no, si)] = subVal;
+        }
+      });
+      return;
+    }
     // Fill specific sub-row targets (complex KPIs)
     if (kpi.subRowTargets) {
       Object.entries(kpi.subRowTargets).forEach(([si, val]) => {
         cells[ck(kpi.no, Number(si))] = val;
       });
+      return;
     }
     // Fill simple "Target" sub-rows from monthlyTargets
     const monthVal = resolveKpiMonthTarget(kpi, monthLabel);
@@ -5234,7 +5338,7 @@ function KPIWorkspace({
       return changed ? next : prev;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [months.map((m) => m.id).join("|"), JSON.stringify(trackingKpiItems.map((k) => ({ no: k.no, mt: k.monthlyTargets, t: k.target2026, tp: k.trackingPeriod, pb: k.periodicTargetBlock, bm: k.blockedMonths })))]);
+  }, [months.map((m) => m.id).join("|"), JSON.stringify(trackingKpiItems.map((k) => ({ no: k.no, mt: k.monthlyTargets, smt: k.subRowMonthlyTargets, t: k.target2026, tp: k.trackingPeriod, pb: k.periodicTargetBlock, bm: k.blockedMonths })))]);
 
   // Persist submitted state per owner employee
   React.useEffect(() => {
@@ -5291,7 +5395,7 @@ function KPIWorkspace({
       if (achievementPct >= 100) return;
 
       if (spec?.type === "ratio") {
-        target = getRaw(spec.targetIdx) || kpi.monthlyTargets?.[month?.label ?? ""] || kpi.target2026;
+        target = getRaw(spec.targetIdx) || resolveKpiSubRowMonthTarget(kpi, spec.targetIdx, month?.label ?? "") || kpi.target2026;
         actual = getRaw(spec.actualIdx);
       } else if (spec?.type === "inverse_ratio") {
         target = getRaw(spec.denomIdx) || kpi.monthlyTargets?.[month?.label ?? ""] || kpi.target2026;
@@ -6189,7 +6293,7 @@ function KPIWorkspace({
       return changed ? next : prev;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [months.map((m) => m.id).join("|"), JSON.stringify(businessTrackingItems.map((k) => ({ no: k.no, mt: k.monthlyTargets, t: k.target2026, tp: k.trackingPeriod, pb: k.periodicTargetBlock, bm: k.blockedMonths })))]);
+  }, [months.map((m) => m.id).join("|"), JSON.stringify(businessTrackingItems.map((k) => ({ no: k.no, mt: k.monthlyTargets, smt: k.subRowMonthlyTargets, t: k.target2026, tp: k.trackingPeriod, pb: k.periodicTargetBlock, bm: k.blockedMonths })))]);
 
   const kpiMonthStatuses = isBusinessWorkspace
     ? getBusinessKpiMonthStatuses(businessSettingScopeKey, months)

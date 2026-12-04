@@ -608,6 +608,7 @@ function ModuleCompletionOverview({
 }) {
   const isAllUnits = companyUnitLabel === "All Units";
   const [collapsed, setCollapsed] = useState(false);
+  const { t } = useLanguage();
   const [detailPopup, setDetailPopup] = useState<{
     mod: string;
     initialStatus: "ALL" | ModuleUserStatus;
@@ -642,7 +643,7 @@ function ModuleCompletionOverview({
           <Layers className="w-4 h-4" />
         </div>
         <div className="flex-1">
-          <h3 className="font-bold text-gray-900 text-base">Module Completion Overview</h3>
+          <h3 className="font-bold text-gray-900 text-base">{t("Module Completion Overview")}</h3>
           <p className="text-xs text-gray-500">
             {isFiltered
               ? `Showing: ${filteredBadgeText} — other modules dimmed`
@@ -819,7 +820,7 @@ function ModuleCompletionOverview({
                       <div className="flex items-center justify-between text-[11px] mb-1">
                         <span className="flex items-center gap-1.5 text-gray-500">
                           <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                          In Progress
+                          {t("In Progress")}
                         </span>
                         <span className="font-bold text-amber-600 tabular-nums">{inProgress}</span>
                       </div>
@@ -1073,6 +1074,7 @@ function MultiModuleDivisionSection({
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
+  const { t } = useLanguage();
   const [selectedModule, setSelectedModule] = useState<string | null>(null);
   const radarData = useMemo(() => {
     return DIVISION_MODULES.map(({ key, label, shortLabel }) => {
@@ -1147,7 +1149,7 @@ function MultiModuleDivisionSection({
         </div>
         <div className="min-w-0 flex-1">
           <h3 className="font-bold text-gray-900 text-sm leading-snug">
-            Multi-Module Breakdown &amp; Division Scores
+            {t("Multi-Module Breakdown & Division Scores")}
           </h3>
           <p className="text-[11px] text-gray-500 mt-0.5">
             Completion health and average performance by division
@@ -1495,6 +1497,7 @@ function ApprovalTrackingBottleneckSection({
   expanded: boolean;
   onToggleExpand: () => void;
 }) {
+  const { t } = useLanguage();
   const [bottleneckPopup, setBottleneckPopup] = useState<{
     stage: string;
     status: "waiting" | "revision";
@@ -1855,7 +1858,7 @@ function ApprovalTrackingBottleneckSection({
           </div>
           <div className="min-w-0">
             <h3 className="font-bold text-gray-900 text-sm leading-snug">
-              Approval Tracking &amp; Bottleneck
+              {t("Approval Tracking & Bottleneck")}
             </h3>
             <p className="text-[11px] text-gray-500 mt-0.5">
               {selectedModules.length === 0
@@ -2347,6 +2350,7 @@ function ScoreGradeDistributionDashboard({
   calibrationTargets: CalibrationTarget[];
   selectedModules: string[];
 }) {
+  const { t: tr } = useLanguage();
   const [collapsed, setCollapsed] = useState(false);
   const [chartReady, setChartReady] = useState(false);
   const [selectedGradePopup, setSelectedGradePopup] = useState<string | null>(null);
@@ -2436,7 +2440,7 @@ function ScoreGradeDistributionDashboard({
           <Award className="w-4 h-4" />
         </div>
         <div className="flex-1">
-          <h3 className="font-bold text-gray-900 text-base">Score / Grade Distribution</h3>
+          <h3 className="font-bold text-gray-900 text-base">{tr("Score / Grade Distribution")}</h3>
           <p className="text-xs text-gray-500">
             Actual employee distribution vs Setting{moduleLabel}
           </p>
@@ -4176,7 +4180,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
               <Clock className="w-4 h-4" />
             </div>
             <div className="flex-1 min-w-0">
-              <h3 className="font-bold text-gray-900 text-sm leading-snug">PA Cycle Timeline</h3>
+              <h3 className="font-bold text-gray-900 text-sm leading-snug">{t("PA Cycle Timeline")}</h3>
               <p className="text-[11px] text-gray-500 mt-0.5 line-clamp-2">
                 {singleActiveTimelineInfo
                   ? `Showing: ${singleActiveTimelineInfo.mod} — ${PHASE_META[singleActiveTimelineInfo.phase].label}`
@@ -4296,7 +4300,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
                 <div className="flex items-center gap-3.5 mt-3 pt-2 border-t border-gray-100 text-[9.5px] text-gray-500 flex-wrap">
                   {[
                     { label: "Done", color: "#10b981" },
-                    { label: "In Progress", color: "#f97316" },
+                    { label: t("In Progress"), color: "#f97316" },
                     { label: "Not Started", color: "#9ca3af" },
                   ].map((p) => (
                     <span key={p.label} className="flex items-center gap-1">

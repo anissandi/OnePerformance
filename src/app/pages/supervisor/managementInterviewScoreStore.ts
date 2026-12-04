@@ -1,7 +1,10 @@
 // Shared store: scores submitted by BOD assessment → visible in HR & BOD monitoring
 
 import { loadPersistedState, mergeKvMapRecord, safeGetLocalRaw, savePersistedState } from "../../services/supabaseClient";
-import { finalScorePercent, getMIResult } from "./managementInterviewResultStore";
+import { finalScorePercent, getMIResult, setMIPenilaiResult } from "./managementInterviewResultStore";
+import { formatScheduleCreatedAtDisplay, getEntries, type ScheduleEntry } from "./interviewScheduleStore";
+import { loadManagedUsers, type ManagedUser } from "../../store/authStore";
+import { resolveApproverIdentities } from "../../store/delegationStore";
 
 export const NAME_TO_EMP_ID: Record<string, string> = {
   "Siti Rahayu":  "E002",
@@ -12,6 +15,23 @@ export const NAME_TO_EMP_ID: Record<string, string> = {
 
 const MI_SCORES_KEY = "pa_mi_penilai1_scores_v1";
 const MI_SUP_ASSESSMENTS_KEY = "pa_mi_supervisor_assessments_v1";
+export const MI_MULTI_ASSESSMENTS_KEY = "pa_mi_assessments_by_interviewer_v1";
+
+export interface MIIndividualParticipantScore {
+  name: string;
+  employeeId?: string;
+  aspectScores: (number | null)[];
+  comment: string;
+}
+
+export interface MIInterviewerSubmission {
+  order: number; // 1 = A1, 2 = A2, ...
+  orderTag: string; // "A1", "A2", ...
+  interviewerName: string;
+  interviewerId?: string;
+  submittedAt: string;
+  scores: MIIndividualParticipantScore[];
+}
 // penilai1Score per employeeId (average of aspect scores, scale 1–5)
 const _scores: Record<string, number> = loadPersistedState(MI_SCORES_KEY, {});
 const _listeners: (() => void)[] = [];
@@ -132,4 +152,279 @@ export function subscribeScores(fn: () => void): () => void {
     const i = _listeners.indexOf(fn);
     if (i >= 0) _listeners.splice(i, 1);
   };
+}
+
+function sameEmpLoose(a?: string | null, b?: string | null): boolean {
+  const ca = String(a ?? "").trim();
+  const cb = String(b ?? "").trim();
+  if (!ca || !cb) return false;
+  return normEmpKey(ca) === normEmpKey(cb);
+}
+
+export function loadAllMultiInterviewerSubmissionsMap(): Record<string, MIInterviewerSubmission[]> {
+  const raw = loadPersistedState<Record<string, MIInterviewerSubmission[]>>(MI_MULTI_ASSESSMENTS_KEY, {});
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
+export function getScheduleInterviewerSubmissions(
+  entry: Pick<ScheduleEntry, "id" | "interviewers" | "interviewerIds" | "createdAt">,
+): MIInterviewerSubmission[] {
+  const multiMap = loadAllMultiInterviewerSubmissionsMap();
+  const list = Array.isArray(multiMap[entry.id]) ? multiMap[entry.id] : [];
+  if (list.length > 0) {
+    return [...list].sort((a, b) => a.order - b.order);
+  }
+  // Backward-compatible: baca penilaian lama di pa_mi_supervisor_assessments_v1 sebagai A1 bila ada
+  const legacyMap = loadPersistedState<Record<string, MIIndividualParticipantScore[]>>(MI_SUP_ASSESSMENTS_KEY, {});
+  const legacy = legacyMap?.[entry.id];
+  if (Array.isArray(legacy) && legacy.length > 0) {
+    return [
+      {
+        order: 1,
+        orderTag: "A1",
+        interviewerName: entry.interviewers?.[0] || "Interviewer 1",
+        interviewerId: entry.interviewerIds?.[0],
+        submittedAt: formatScheduleCreatedAtDisplay(entry.createdAt),
+        scores: legacy,
+      },
+    ];
+  }
+  return [];
+}
+
+export function computeAggregatedScheduleScores(
+  entry: Pick<ScheduleEntry, "addedUsers" | "otherUsers" | "addedUserIds">,
+  submissions: MIInterviewerSubmission[],
+): MIIndividualParticipantScore[] {
+  const participants =
+    Array.isArray(entry.addedUsers) && entry.addedUsers.length > 0
+      ? entry.addedUsers
+      : (entry.otherUsers ?? []);
+  if (submissions.length === 0) return [];
+  return participants.map((pName, pIdx) => {
+    const pNameLow = pName.trim().toLowerCase();
+    const hintId = entry.addedUserIds?.[pIdx];
+    const matchedFromSubs = submissions
+      .map((sub) =>
+        sub.scores.find(
+          (sc) =>
+            sc.name.trim().toLowerCase() === pNameLow ||
+            (hintId && sc.employeeId && sameEmpLoose(sc.employeeId, hintId)),
+        ),
+      )
+      .filter((x): x is MIIndividualParticipantScore => Boolean(x));
+
+    const avgAspects: (number | null)[] = [0, 1, 2].map((aIdx) => {
+      const vals = matchedFromSubs
+        .map((m) => m.aspectScores?.[aIdx])
+        .filter((v): v is number => typeof v === "number" && v > 0);
+      if (vals.length === 0) return null;
+      return parseFloat((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(2));
+    });
+    const combinedComments = submissions
+      .map((sub) => {
+        const sc = sub.scores.find((x) => x.name.trim().toLowerCase() === pNameLow);
+        return sc?.comment?.trim() ? `[${sub.orderTag} - ${sub.interviewerName}]: ${sc.comment.trim()}` : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+
+    return {
+      name: pName,
+      employeeId: matchedFromSubs.find((m) => m.employeeId)?.employeeId ?? hintId,
+      aspectScores: avgAspects,
+      comment: combinedComments,
+    };
+  });
+}
+
+export function resolveViewerInterviewerTurn(
+  viewer: ManagedUser | null | undefined,
+  entry: ScheduleEntry,
+  submissions: MIInterviewerSubmission[] = getScheduleInterviewerSubmissions(entry),
+  allUsers: ManagedUser[] = loadManagedUsers(),
+): {
+  totalInterviewers: number;
+  completedCount: number;
+  isFullyAssessed: boolean;
+  nextRequiredOrder: number | null;
+  matchedOrders: number[];
+  activeOrder: number | null;
+  canAssessNow: boolean;
+  waitingForText: string | null;
+  mySubmittedRecord?: MIInterviewerSubmission;
+} {
+  const totalInterviewers = Math.max(1, entry.interviewers?.length ?? 0);
+  const completedByOrder = new Map<number, MIInterviewerSubmission>();
+  for (const s of submissions) {
+    if (s.order >= 1 && s.order <= totalInterviewers) {
+      completedByOrder.set(s.order, s);
+    }
+  }
+  const completedCount = completedByOrder.size;
+  let nextRequiredOrder: number | null = null;
+  for (let k = 1; k <= totalInterviewers; k++) {
+    if (!completedByOrder.has(k)) {
+      nextRequiredOrder = k;
+      break;
+    }
+  }
+  const isFullyAssessed = nextRequiredOrder === null && totalInterviewers > 0 && completedCount >= totalInterviewers;
+  if (!viewer) {
+    return {
+      totalInterviewers,
+      completedCount,
+      isFullyAssessed,
+      nextRequiredOrder,
+      matchedOrders: [],
+      activeOrder: null,
+      canAssessNow: false,
+      waitingForText: null,
+    };
+  }
+
+  const identities = resolveApproverIdentities(viewer, "KPI", "measurement", allUsers);
+  const cands = identities.length > 0 ? identities : [viewer];
+  const matchedOrders: number[] = [];
+  (entry.interviewers ?? []).forEach((ivName, idx) => {
+    const ivClean = String(ivName ?? "").trim().toLowerCase();
+    const ivId = entry.interviewerIds?.[idx];
+    const matched = cands.some((u) => {
+      if (ivId && (sameEmpLoose(ivId, u.employeeId) || sameEmpLoose(ivId, u.regNo))) return true;
+      const uName = (u.name ?? "").trim().toLowerCase();
+      const uEmp = (u.employeeId ?? "").trim().toLowerCase();
+      if (uName && ivClean && (ivClean === uName || ivClean.includes(uName) || uName.includes(ivClean))) return true;
+      if (uEmp && ivClean === uEmp) return true;
+      return false;
+    });
+    if (matched) matchedOrders.push(idx + 1);
+  });
+
+  const canAssessNow = Boolean(nextRequiredOrder !== null && matchedOrders.includes(nextRequiredOrder));
+  const activeOrder = canAssessNow
+    ? nextRequiredOrder
+    : matchedOrders.find((o) => !completedByOrder.has(o)) ?? matchedOrders[matchedOrders.length - 1] ?? null;
+  const mySubmittedRecord =
+    matchedOrders.map((o) => completedByOrder.get(o)).find((x): x is MIInterviewerSubmission => Boolean(x));
+
+  let waitingForText: string | null = null;
+  if (!canAssessNow && !isFullyAssessed && nextRequiredOrder !== null && matchedOrders.some((o) => o > nextRequiredOrder!)) {
+    const prevName = entry.interviewers?.[nextRequiredOrder - 1] ?? `Interviewer ${nextRequiredOrder}`;
+    waitingForText = `${prevName} (A${nextRequiredOrder})`;
+  }
+
+  return {
+    totalInterviewers,
+    completedCount,
+    isFullyAssessed,
+    nextRequiredOrder,
+    matchedOrders,
+    activeOrder,
+    canAssessNow,
+    waitingForText,
+    mySubmittedRecord,
+  };
+}
+
+export function saveInterviewerScheduleSubmission(
+  entry: ScheduleEntry,
+  params: {
+    order: number;
+    interviewerName: string;
+    interviewerId?: string;
+    scores: MIIndividualParticipantScore[];
+  },
+): {
+  submissions: MIInterviewerSubmission[];
+  aggregated: MIIndividualParticipantScore[];
+  isFullyAssessed: boolean;
+  nextOrder: number | null;
+} {
+  const existing = getScheduleInterviewerSubmissions(entry).filter((s) => s.order !== params.order);
+  const newRec: MIInterviewerSubmission = {
+    order: params.order,
+    orderTag: `A${params.order}`,
+    interviewerName: params.interviewerName,
+    interviewerId: params.interviewerId,
+    submittedAt: formatScheduleCreatedAtDisplay(new Date().toISOString()),
+    scores: params.scores,
+  };
+  const submissions = [...existing, newRec].sort((a, b) => a.order - b.order);
+  const allMulti = { ...loadAllMultiInterviewerSubmissionsMap(), [entry.id]: submissions };
+  savePersistedState(MI_MULTI_ASSESSMENTS_KEY, allMulti, {
+    kind: "kv-state",
+    stateKey: MI_MULTI_ASSESSMENTS_KEY,
+    stateValue: allMulti,
+    audit: {
+      action: "Approve",
+      module: "Management Interview",
+      subModule: `Assessment (${newRec.orderTag})`,
+      description: `${params.interviewerName} (${newRec.orderTag}) submitted Management Interview assessment for schedule ${entry.id}`,
+    },
+  });
+  void mergeKvMapRecord(MI_MULTI_ASSESSMENTS_KEY, entry.id, submissions, params.interviewerId);
+
+  // Hitung rata-rata seluruh interviewer yang telah submit dan sinkronkan ke store skor utama
+  const aggregated = computeAggregatedScheduleScores(entry, submissions);
+  const legacySupMap = {
+    ...loadPersistedState<Record<string, MIIndividualParticipantScore[]>>(MI_SUP_ASSESSMENTS_KEY, {}),
+    [entry.id]: aggregated,
+  };
+  savePersistedState(MI_SUP_ASSESSMENTS_KEY, legacySupMap);
+  void mergeKvMapRecord(MI_SUP_ASSESSMENTS_KEY, entry.id, aggregated, params.interviewerId);
+  _cachedSupAssessRaw = undefined;
+
+  const slotBounded = Math.min(4, Math.max(1, params.order)) as 1 | 2 | 3 | 4;
+  aggregated.forEach((aggPs) => {
+    const empId = aggPs.employeeId ?? NAME_TO_EMP_ID[aggPs.name];
+    if (!empId) return;
+    const validAvg = aggPs.aspectScores.filter((v): v is number => typeof v === "number" && v > 0);
+    if (validAvg.length > 0) {
+      const overallAvg1to5 = validAvg.reduce((a, b) => a + b, 0) / validAvg.length;
+      setPenilai1Score(empId, overallAvg1to5);
+    }
+    const ownScoreItem = params.scores.find((s) => s.name.trim().toLowerCase() === aggPs.name.trim().toLowerCase());
+    if (ownScoreItem) {
+      const critMap: Record<number, number> = {};
+      ownScoreItem.aspectScores.forEach((sc, i) => {
+        if (sc !== null) critMap[i + 1] = sc;
+      });
+      setMIPenilaiResult(empId, slotBounded, critMap, "", ownScoreItem.comment);
+    }
+  });
+
+  const totalInterviewers = Math.max(1, entry.interviewers?.length ?? 1);
+  const completedOrders = new Set(submissions.map((s) => s.order));
+  let nextOrder: number | null = null;
+  for (let k = 1; k <= totalInterviewers; k++) {
+    if (!completedOrders.has(k)) {
+      nextOrder = k;
+      break;
+    }
+  }
+  const isFullyAssessed = nextOrder === null;
+  _listeners.forEach((fn) => fn());
+  return { submissions, aggregated, isFullyAssessed, nextOrder };
+}
+
+/** Bernilai true apabila karyawan memiliki jadwal Management Interview yang sudah dinilai sebagian (mis. A1 selesai namun masih menunggu A2 dst.). */
+export function isEmployeeManagementInterviewInProgress(employeeId: string, employeeName?: string): boolean {
+  const targetNameLc = String(employeeName ?? "").trim().toLowerCase();
+  for (const entry of getEntries()) {
+    if (entry.status === "Cancelled") continue;
+    const inAddedById = (entry.addedUserIds ?? []).some((id) => sameEmpLoose(id, employeeId));
+    const inAddedByName =
+      Boolean(targetNameLc) &&
+      [...(entry.addedUsers ?? []), ...(entry.otherUsers ?? [])].some(
+        (n) => String(n ?? "").trim().toLowerCase() === targetNameLc,
+      );
+    if (!inAddedById && !inAddedByName) continue;
+    const totalIv = Math.max(1, entry.interviewers?.length ?? 1);
+    const subs = getScheduleInterviewerSubmissions(entry);
+    const doneCount = new Set(subs.filter((s) => s.order >= 1 && s.order <= totalIv).map((s) => s.order)).size;
+    if (doneCount > 0 && doneCount < totalIv) {
+      return true;
+    }
+  }
+  return false;
 }

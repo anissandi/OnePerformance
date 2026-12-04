@@ -3668,6 +3668,7 @@ export async function fetchInterviewSchedulesLive<TEntry = Record<string, unknow
       refreshKvKeysFromBackend([
         "pa_interview_schedules_v1",
         "pa_mi_supervisor_assessments_v1",
+        "pa_mi_assessments_by_interviewer_v1",
         "pa_mi_penilai1_scores_v1",
         "pa_mi_results_by_emp_v1",
       ]),

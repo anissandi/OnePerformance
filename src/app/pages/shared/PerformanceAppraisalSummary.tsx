@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { ANALYTICS_CARD_TONES, AnalyticsStatCard } from "../../components/AnalyticsStatCard";
 import { TablePaginationBar } from "../../components/TablePaginationBar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip";
 import { EXCEL_THEME, exportStyledXLSX, type StyledExcelCell, type StyledExcelMerge } from "../../utils/excelUtils";
 import type { Employee, CalibrationTarget, ScoreGrade } from "../../data/mockEmployees";
 import {
@@ -28,8 +29,15 @@ import {
   getLiveTransactionalEmployees, gradeColor, gradeFromScore, readCalibrationTargets, MI_EMPLOYEE_STORE_MAP,
 } from "../../data/mockEmployees";
 import {
-  getPenilai1ScoreAsPercent, subscribeScores,
+  getPenilai1ScoreAsPercent,
+  isEmployeeManagementInterviewInProgress,
+  subscribeScores,
 } from "../supervisor/managementInterviewScoreStore";
+import {
+  isFeedbackFollowUpComplete,
+  loadFeedbackSubmissions,
+  type FeedbackSubmission,
+} from "./interDepartmentFeedbackStore";
 import {
   canonicalizeCompanyUnitName,
   getActiveUser,
@@ -1253,12 +1261,14 @@ function ModuleCell({
   settingDraft,
   isYtd,
   hideWeighted,
+  pendingApprovalDot,
 }: {
   data: ScoreGrade | null;
   settingValidated?: boolean;
   settingDraft?: boolean;
   isYtd?: boolean;
   hideWeighted?: boolean;
+  pendingApprovalDot?: boolean;
 }) {
   if (!data || data.score <= 0) {
     if (settingValidated) {
@@ -1282,6 +1292,20 @@ function ModuleCell({
   }
   return (
     <div className="flex flex-col items-center gap-0.5">
+      {pendingApprovalDot && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              tabIndex={0}
+              aria-label="On Progress Approving/Assessing"
+              className="inline-block w-2 h-2 rounded-full bg-amber-300 border border-amber-400/80 ring-2 ring-amber-100/80 cursor-help mb-0.5"
+            />
+          </TooltipTrigger>
+          <TooltipContent side="top" className="bg-[#1A284F] text-white text-[11px] font-medium px-2.5 py-1.5 rounded-lg shadow-lg z-[70]">
+            On Progress Approving/Assessing
+          </TooltipContent>
+        </Tooltip>
+      )}
       <div className="inline-flex items-center gap-1">
         <span className="font-semibold text-gray-800 text-xs">{data.score}%</span>
         {isYtd && (
@@ -1352,6 +1376,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
     const onRefresh = () => setRefreshTick((t) => t + 1);
     window.addEventListener("pa-auth-updated", onRefresh);
     window.addEventListener("appraisal-updated", onRefresh);
+    window.addEventListener("feedback-updated", onRefresh);
     window.addEventListener("pa-db-hydrated", onRefresh);
     window.addEventListener("storage", onRefresh);
     void syncDraftSettingsLiveForSummary().then((didChange) => {
@@ -1360,6 +1385,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
     return () => {
       window.removeEventListener("pa-auth-updated", onRefresh);
       window.removeEventListener("appraisal-updated", onRefresh);
+      window.removeEventListener("feedback-updated", onRefresh);
       window.removeEventListener("pa-db-hydrated", onRefresh);
       window.removeEventListener("storage", onRefresh);
     };
@@ -1433,6 +1459,72 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
     }
     return set;
   }, [year, refreshTick]);
+
+  const allWorkflowRecordsMemo = useMemo(() => loadWorkflowRecords(), [refreshTick]);
+
+  const isMeasurementModuleFullyApproved = useCallback(
+    (
+      empId: string,
+      modName: "SMART Goals" | "Appraisal Form" | "Project" | "Managerial Skill",
+      owner?: ManagedUser,
+    ): boolean => {
+      const rec = findBestWorkflowRecordForEmployee(allWorkflowRecordsMemo, empId, modName, "measurement", year);
+      if (!rec) return false;
+      const val = rec.decisions.validator?.status ?? "";
+      const a2 = rec.decisions.approver2?.status ?? "";
+      const a1 = rec.decisions.approver1?.status ?? "";
+      if (modName === "SMART Goals") {
+        return val === "Validated" || a2 === "Validated";
+      }
+      if (val === "Validated" || a2 === "Validated" || a2 === "Approved" || a2.startsWith("Assessed")) {
+        return true;
+      }
+      const hasAp2 = Boolean(String(owner?.regNoAp2 ?? "").trim());
+      if (!hasAp2 && (a1 === "Approved" || a1 === "Validated" || a1.startsWith("Assessed"))) {
+        return true;
+      }
+      return false;
+    },
+    [allWorkflowRecordsMemo, year],
+  );
+
+  const feedbackStatusByEmpNorm = useMemo(() => {
+    const map = new Map<string, FeedbackSubmission>();
+    for (const sub of loadFeedbackSubmissions()) {
+      const rawEmp = String(sub.row?.employeeId ?? "").trim();
+      if (!rawEmp) continue;
+      map.set(normalizeEmployeeId(rawEmp).toLowerCase(), sub);
+      for (const cand of buildEmployeeIdMatchSet(rawEmp)) {
+        map.set(cand.toLowerCase(), sub);
+      }
+    }
+    return map;
+  }, [refreshTick]);
+
+  const resolveDeptFeedbackStatus = useCallback(
+    (empId: string): {
+      label: "Unsubmitted" | "Nominating" | "Evaluating" | "Summarize" | "Done";
+      cls: string;
+    } => {
+      const sub =
+        feedbackStatusByEmpNorm.get(normalizeEmployeeId(empId).toLowerCase()) ??
+        feedbackStatusByEmpNorm.get(empId.trim().toLowerCase());
+      if (sub && isFeedbackFollowUpComplete(sub)) {
+        return { label: "Done", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+      }
+      if (sub && Boolean(sub.summarySubmittedAt)) {
+        return { label: "Summarize", cls: "bg-sky-50 text-sky-700 border-sky-200" };
+      }
+      if (sub && (sub.feedbacks?.length ?? 0) > 0) {
+        return { label: "Evaluating", cls: "bg-amber-50 text-amber-700 border-amber-200" };
+      }
+      if (sub && (sub.nominations?.length ?? 0) > 0) {
+        return { label: "Nominating", cls: "bg-cyan-50 text-cyan-700 border-cyan-200" };
+      }
+      return { label: "Unsubmitted", cls: "bg-slate-100 text-slate-600 border-slate-200" };
+    },
+    [feedbackStatusByEmpNorm],
+  );
 
   const draftPresenceMaps = useMemo(() => {
     let kpiByEmp: Record<string, unknown[]> = {};
@@ -1692,9 +1784,10 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       { value: "", style: hdrBlue },
       { value: "", style: hdrBlue },
       { value: "Project", style: hdrBlue },
+      { value: "Dept Feedback", style: hdrBlue },
       { value: "Supervisor Level", style: hdrAmber },
       { value: "", style: hdrAmber },
-      { value: "Final Score", style: hdrEmerald },
+      { value: "Score & Grade", style: hdrEmerald },
       { value: "", style: hdrEmerald },
     ];
     const row1: StyledExcelCell[] = [
@@ -1705,6 +1798,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       { value: "Form B", style: hdrBlue },
       { value: "Form C", style: hdrBlue },
       { value: "Nilai Form", style: hdrBlue },
+      { value: "", style: hdrBlue },
       { value: "", style: hdrBlue },
       { value: "Managerial Skill", style: hdrAmber },
       { value: "Mgmt Interview", style: hdrAmber },
@@ -1718,8 +1812,9 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       { sRow: 0, sCol: 11, eRow: 1, eCol: 11 },
       { sRow: 0, sCol: 12, eRow: 0, eCol: 15 },
       { sRow: 0, sCol: 16, eRow: 1, eCol: 16 },
-      { sRow: 0, sCol: 17, eRow: 0, eCol: 18 },
-      { sRow: 0, sCol: 19, eRow: 0, eCol: 20 },
+      { sRow: 0, sCol: 17, eRow: 1, eCol: 17 },
+      { sRow: 0, sCol: 18, eRow: 0, eCol: 19 },
+      { sRow: 0, sCol: 20, eRow: 0, eCol: 21 },
     ];
 
     const modFmt = (m?: { score: number; grade: string } | null) =>
@@ -1738,6 +1833,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       const u = managedUsersById.get(emp.id.toLowerCase());
       const zebraBg = idx % 2 === 0 ? EXCEL_THEME.zebraEven : EXCEL_THEME.zebraOdd;
       const miData = liveMI[emp.id] ?? emp.managementInterview;
+      const deptFb = resolveDeptFeedbackStatus(emp.id);
       const vals = [
         String(idx + 1),
         u?.regNo || "-",
@@ -1756,6 +1852,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         modFmt(emp.formC),
         modFmt(emp.appraisalForm),
         modFmt(emp.project),
+        deptFb.label,
         modFmt(emp.managerialSkill),
         modFmt(miData),
         `${emp.totalScore.toFixed(1)}%`,
@@ -1765,9 +1862,9 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         vals.map((val, ci) => ({
           value: val,
           style: {
-            bg: ci >= 19 ? "ECFDF5" : ci >= 17 ? "FFFBEB" : ci === 15 ? "DBEAFE" : ci >= 10 ? "EFF6FF" : zebraBg,
+            bg: ci >= 20 ? "ECFDF5" : ci >= 18 ? "FFFBEB" : ci === 15 ? "DBEAFE" : ci >= 10 ? "EFF6FF" : zebraBg,
             fg: EXCEL_THEME.textDark,
-            bold: ci === 3 || ci === 15 || ci >= 19,
+            bold: ci === 3 || ci === 15 || ci >= 20,
             align: ci === 0 || ci >= 7 ? "center" : "left",
           },
         })),
@@ -1777,7 +1874,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
     exportStyledXLSX(`Performance_Appraisal_Summary_${year}.xlsx`, {
       sheetName: "PA Summary",
-      colWidths: [6, 14, 14, 26, 20, 20, 18, 13, 14, 15, 14, 14, 12, 12, 12, 22, 14, 16, 16, 12, 10],
+      colWidths: [6, 14, 14, 26, 20, 20, 18, 13, 14, 15, 14, 14, 12, 12, 12, 22, 14, 14, 16, 16, 12, 10],
       rowHeights,
       rows: rowsOut,
       merges,
@@ -1961,8 +2058,9 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                 <th rowSpan={2} className="px-3 py-2.5 text-center whitespace-nowrap border border-gray-200 bg-blue-50 text-blue-700">SMART Goals</th>
                 <th colSpan={4} className="px-3 py-2 text-center whitespace-nowrap border border-gray-200 bg-blue-100 text-blue-700 uppercase tracking-wide">Appraisal Form</th>
                 <th rowSpan={2} className="px-3 py-2.5 text-center whitespace-nowrap border border-gray-200 bg-blue-50 text-blue-700">Project</th>
+                <th rowSpan={2} className="px-2.5 py-2.5 text-center whitespace-nowrap border border-gray-200 bg-blue-50 text-blue-700">Dept Feedback</th>
                 <th colSpan={2} className="px-3 py-2 text-center whitespace-nowrap border border-gray-200 bg-amber-100 text-amber-700 uppercase tracking-wide">Supervisor Level</th>
-                <th colSpan={2} className="px-3 py-2 text-center whitespace-nowrap border border-gray-200 bg-emerald-100 text-emerald-700 uppercase tracking-wide">Final Score</th>
+                <th colSpan={2} className="px-3 py-2 text-center whitespace-nowrap border border-gray-200 bg-emerald-100 text-emerald-700 uppercase tracking-wide">Score &amp; Grade</th>
               </tr>
               <tr className="border-b border-gray-200">
                 <th className="px-3 py-2 text-center whitespace-nowrap border border-gray-200 bg-blue-50/60 text-blue-600">Form A</th>
@@ -1987,7 +2085,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
             <tbody className="divide-y divide-gray-50">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={22} className="px-4 py-12 text-center text-gray-400 text-sm">
+                  <td colSpan={23} className="px-4 py-12 text-center text-gray-400 text-sm">
                     No employees found matching the selected filters.
                   </td>
                 </tr>
@@ -1996,6 +2094,13 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                   const globalIdx = (safePage - 1) * pageSize + idx;
                   const isSelf = emp.id.toLowerCase() === activeUser.employeeId.toLowerCase();
                   const u = managedUsersById.get(emp.id.toLowerCase());
+                  const sgPending = Boolean(emp.smartGoals && emp.smartGoals.score > 0 && !isMeasurementModuleFullyApproved(emp.id, "SMART Goals", u));
+                  const afPending = Boolean(emp.appraisalForm && emp.appraisalForm.score > 0 && !isMeasurementModuleFullyApproved(emp.id, "Appraisal Form", u));
+                  const prjPending = Boolean(emp.project && emp.project.score > 0 && !isMeasurementModuleFullyApproved(emp.id, "Project", u));
+                  const msPending = Boolean(emp.managerialSkill && emp.managerialSkill.score > 0 && !isMeasurementModuleFullyApproved(emp.id, "Managerial Skill", u));
+                  const miCellData = liveMI[emp.id] ?? emp.managementInterview;
+                  const miPending = Boolean(miCellData && miCellData.score > 0 && isEmployeeManagementInterviewInProgress(emp.id, emp.fullName));
+                  const deptFbStatus = resolveDeptFeedbackStatus(emp.id);
                   return (
                   <tr key={emp.id} className={isSelf ? "bg-indigo-50/70 hover:bg-indigo-100/60 transition-colors" : "hover:bg-gray-50/50 transition-colors"}>
                     <td className="px-3 py-2.5 border border-gray-100 text-center text-xs font-semibold text-gray-500">{globalIdx + 1}</td>
@@ -2039,17 +2144,29 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                         data={emp.smartGoals}
                         settingValidated={isSettingFullyApproved(emp.id, "SMART Goals")}
                         settingDraft={isSettingDraftUnsubmitted(emp.id, "SMART Goals")}
+                        pendingApprovalDot={sgPending}
                       />
                     </td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formA} hideWeighted /></td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formB} hideWeighted /></td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formC} hideWeighted /></td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formA} hideWeighted pendingApprovalDot={Boolean(emp.formA && emp.formA.score > 0 && afPending)} /></td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formB} hideWeighted pendingApprovalDot={Boolean(emp.formB && emp.formB.score > 0 && afPending)} /></td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.formC} hideWeighted pendingApprovalDot={Boolean(emp.formC && emp.formC.score > 0 && afPending)} /></td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-sky-50/60">
-                      <ModuleCell data={emp.appraisalForm} hideWeighted />
+                      <ModuleCell data={emp.appraisalForm} hideWeighted pendingApprovalDot={afPending} />
                     </td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20"><ModuleCell data={emp.project} /></td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-amber-50/20"><ModuleCell data={emp.managerialSkill} /></td>
-                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-amber-50/20"><ModuleCell data={liveMI[emp.id] ?? emp.managementInterview} hideWeighted /></td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-blue-50/20">
+                      <ModuleCell data={emp.project} pendingApprovalDot={prjPending} />
+                    </td>
+                    <td className="px-2.5 py-2.5 border border-gray-100 text-center bg-blue-50/15 whitespace-nowrap">
+                      <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded-full border text-[10px] font-semibold leading-tight ${deptFbStatus.cls}`}>
+                        {deptFbStatus.label}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-amber-50/20">
+                      <ModuleCell data={emp.managerialSkill} pendingApprovalDot={msPending} />
+                    </td>
+                    <td className="px-3 py-2.5 border border-gray-100 text-center bg-amber-50/20">
+                      <ModuleCell data={miCellData} pendingApprovalDot={miPending} />
+                    </td>
                     <td className="px-3 py-2.5 border border-gray-100 text-center bg-emerald-50/20">
                       <span className="font-bold text-gray-900 text-xs">{emp.totalScore.toFixed(1)}%</span>
                     </td>
