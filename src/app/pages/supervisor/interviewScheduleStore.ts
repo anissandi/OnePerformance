@@ -1,4 +1,10 @@
-import { loadPersistedState, safeGetLocalRaw, safeSetLocalJson, savePersistedState } from "../../services/supabaseClient";
+import {
+  fetchInterviewSchedulesLive,
+  loadPersistedState,
+  savePersistedState,
+} from "../../services/supabaseClient";
+import { loadManagedUsers, type ManagedUser } from "../../store/authStore";
+import { resolveApproverIdentities } from "../../store/delegationStore";
 
 export interface ScheduleEntry {
   id: string;
@@ -15,6 +21,10 @@ export interface ScheduleEntry {
   attachments?: Array<{ name: string; url: string; mimeType: string; size: number }>;
   /** Employee ID peserta (untuk notifikasi & filter akses) */
   addedUserIds?: string[];
+  /** Employee ID Interviewer yang ditunjuk (untuk pencocokan otorisasi tombol Assess yang akurat) */
+  interviewerIds?: string[];
+  /** Employee ID Other Users yang diundang */
+  otherUserIds?: string[];
   createdBy?: string;
   status: "Scheduled" | "Cancelled" | "Done";
   createdAt: string;
@@ -30,37 +40,19 @@ export interface InterviewSchedule {
 }
 
 const SCHEDULES_STORAGE_KEY = "pa_interview_schedules_v1";
-const MI_CLEARED_FLAG_KEY = "pa_mi_cleared_2026_v1";
 
 const SEED_ENTRIES: ScheduleEntry[] = [];
 
-function ensureMiInitialCleanState(): ScheduleEntry[] {
-  try {
-    if (!safeGetLocalRaw(MI_CLEARED_FLAG_KEY)) {
-      safeSetLocalJson(MI_CLEARED_FLAG_KEY, true);
-      safeSetLocalJson(SCHEDULES_STORAGE_KEY, []);
-      safeSetLocalJson("pa_mi_supervisor_assessments_v1", {});
-      safeSetLocalJson("pa_mi_penilai1_scores_v1", {});
-      safeSetLocalJson("pa_mi_results_by_emp_v1", {});
-      return [];
-    }
-  } catch {
-    // ignore
-  }
+function loadStoredSchedules(): ScheduleEntry[] {
   const loaded = loadPersistedState<ScheduleEntry[]>(SCHEDULES_STORAGE_KEY, SEED_ENTRIES);
   return Array.isArray(loaded) ? loaded : [];
 }
 
-let _entries: ScheduleEntry[] = ensureMiInitialCleanState();
+let _entries: ScheduleEntry[] = loadStoredSchedules();
 const _listeners: (() => void)[] = [];
 
 if (typeof window !== "undefined") {
   window.addEventListener("pa-db-hydrated", () => {
-    if (!safeGetLocalRaw(MI_CLEARED_FLAG_KEY)) {
-      _entries = ensureMiInitialCleanState();
-      _listeners.forEach((fn) => fn());
-      return;
-    }
     const hydrated = loadPersistedState<ScheduleEntry[]>(SCHEDULES_STORAGE_KEY, _entries);
     if (Array.isArray(hydrated)) {
       _entries = hydrated;
@@ -70,15 +62,69 @@ if (typeof window !== "undefined") {
 }
 
 export function getEntries(): ScheduleEntry[] {
-  if (!safeGetLocalRaw(MI_CLEARED_FLAG_KEY)) {
-    _entries = ensureMiInitialCleanState();
-    return [];
-  }
   const persisted = loadPersistedState<ScheduleEntry[]>(SCHEDULES_STORAGE_KEY, _entries);
   if (Array.isArray(persisted)) {
     _entries = persisted;
   }
   return [..._entries];
+}
+
+export async function refreshSchedulesLive(): Promise<ScheduleEntry[]> {
+  const live = await fetchInterviewSchedulesLive<ScheduleEntry>();
+  if (Array.isArray(live)) {
+    _entries = live;
+    _listeners.forEach((fn) => fn());
+  }
+  return getEntries();
+}
+
+function sameEmpKey(a?: string | null, b?: string | null): boolean {
+  const ca = String(a ?? "").trim().toUpperCase();
+  const cb = String(b ?? "").trim().toUpperCase();
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+  const na = ca.replace(/^(?:EMP-?|E)0*/i, "");
+  const nb = cb.replace(/^(?:EMP-?|E)0*/i, "");
+  return Boolean(na && nb && na === nb && /^\d+$/.test(na));
+}
+
+function doesIdentityMatchInterviewerEntry(user: ManagedUser, entry: ScheduleEntry): boolean {
+  if (!user || !entry) return false;
+  if (Array.isArray(entry.interviewerIds) && entry.interviewerIds.some((id) => sameEmpKey(id, user.employeeId) || sameEmpKey(id, user.regNo))) {
+    return true;
+  }
+  const uName = (user.name ?? "").trim().toLowerCase();
+  const uId = (user.employeeId ?? "").trim().toLowerCase();
+  const uReg = (user.regNo ?? "").trim().toLowerCase();
+  return (entry.interviewers ?? []).some((raw) => {
+    const item = String(raw ?? "").trim().toLowerCase();
+    if (!item) return false;
+    if (uName && (item === uName || item.includes(uName) || uName.includes(item))) return true;
+    if (uId && (item === uId || sameEmpKey(item, uId))) return true;
+    if (uReg && item === uReg) return true;
+    return false;
+  });
+}
+
+/** Mengecek apakah `viewer` (atau pemberi delegasi approve aktifnya) adalah Interviewer yang ditunjuk pada jadwal ini. */
+export function isUserAppointedOnSchedule(
+  viewer: ManagedUser | null | undefined,
+  entry: ScheduleEntry,
+  allUsers: ManagedUser[] = loadManagedUsers(),
+): boolean {
+  if (!viewer || !entry) return false;
+  const identities = resolveApproverIdentities(viewer, "KPI", "measurement", allUsers);
+  const candidates = identities.length > 0 ? identities : [viewer];
+  return candidates.some((u) => doesIdentityMatchInterviewerEntry(u, entry));
+}
+
+/** Mengecek apakah `viewer` memiliki minimal 1 jadwal Management Interview aktif sebagai Interviewer (untuk menampilkan menu Approvals). */
+export function hasUserAppointedManagementInterview(
+  viewer: ManagedUser | null | undefined,
+  allUsers: ManagedUser[] = loadManagedUsers(),
+): boolean {
+  if (!viewer) return false;
+  return getEntries().some((e) => e.status !== "Cancelled" && isUserAppointedOnSchedule(viewer, e, allUsers));
 }
 
 export function addEntry(e: Omit<ScheduleEntry, "id" | "createdAt" | "status">): ScheduleEntry {

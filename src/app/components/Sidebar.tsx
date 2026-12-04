@@ -37,6 +37,10 @@ import {
 } from "lucide-react";
 import { ImageWithFallback } from "@/app/components/figma/ImageWithFallback";
 import { getDelegatedModuleFlagsForUser } from "../store/delegationStore";
+import {
+  hasUserAppointedManagementInterview,
+  subscribe as subscribeInterviewSchedules,
+} from "../pages/supervisor/interviewScheduleStore";
 import logoSG from "@/imports/Logo_Sambu_Group_transparent.png";
 import {
   canKpiBusinessCheckerHandleScope,
@@ -318,11 +322,20 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
   const [, setMenuTick] = useState(0);
   useEffect(() => {
     const onMenuUpdate = () => setMenuTick((t) => t + 1);
+    const unsubSched = subscribeInterviewSchedules(onMenuUpdate);
     window.addEventListener(MENU_UPDATED_EVENT, onMenuUpdate);
-    return () => window.removeEventListener(MENU_UPDATED_EVENT, onMenuUpdate);
+    window.addEventListener("appraisal-updated", onMenuUpdate);
+    window.addEventListener("pa-db-hydrated", onMenuUpdate);
+    return () => {
+      unsubSched();
+      window.removeEventListener(MENU_UPDATED_EVENT, onMenuUpdate);
+      window.removeEventListener("appraisal-updated", onMenuUpdate);
+      window.removeEventListener("pa-db-hydrated", onMenuUpdate);
+    };
   }, []);
   const rolePerms = getRolePermissions(activeUser.role || "Employee");
   const delegFlags = getDelegatedModuleFlagsForUser(activeUser.employeeId);
+  const hasMiApproverAccess = hasUserAppointedManagementInterview(activeUser);
   const canView = (menuId: string) => {
     if (menuId === "pa_setting" && (delegFlags.kpiSetting || delegFlags.smartGoalsSetting)) return true;
     if (menuId === "pa_setting_kpi" && delegFlags.kpiSetting) return true;
@@ -330,9 +343,10 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
     if (menuId === "pa_measurement" && (delegFlags.kpiTracking || delegFlags.smartGoalsMeasurement)) return true;
     if (menuId === "pa_measurement_kpi" && delegFlags.kpiTracking) return true;
     if (menuId === "pa_measurement_smart" && delegFlags.smartGoalsMeasurement) return true;
-    if (menuId === "approvals" && (delegFlags.approveSetting || delegFlags.approveMeasurement)) return true;
+    if (menuId === "approvals" && (delegFlags.approveSetting || delegFlags.approveMeasurement || hasMiApproverAccess)) return true;
     if (menuId === "approvals_pa_setting" && delegFlags.approveSetting) return true;
     if (menuId === "approvals_pa_measurement" && delegFlags.approveMeasurement) return true;
+    if (menuId === "approvals_mgmt_interview" && hasMiApproverAccess) return true;
     return isMenuVisibleInMenuManagement(menuId) && Boolean(rolePerms[menuId]?.view);
   };
 

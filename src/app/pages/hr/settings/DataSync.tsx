@@ -23,6 +23,7 @@ import {
   loadManagedUsers,
   normalizeApproverPair,
   resolveGroupingForCompanyAndPosition,
+  resolveUniqueUserByApproverRef,
   saveManagedUsers,
   startOrRefreshAuthSession,
   type ManagedUser,
@@ -45,6 +46,30 @@ export const EMPLOYEE_IMPORT_HEADERS = [
   "Corporate Email",
   "Reg No AP1",
   "Reg No AP2",
+  "Role",
+  "Groupings",
+  "Status Karyawan",
+  "Keterangan Status Karyawan",
+  "Tgl Efektif",
+] as const;
+
+export const EMPLOYEE_EXPORT_HEADERS = [
+  "No",
+  "Reg No",
+  "ID Karyawan",
+  "Nama",
+  "Unit Usaha",
+  "Divisi",
+  "Departement",
+  "Bagian",
+  "Jabatan",
+  "Joindate",
+  "No Telegram",
+  "Corporate Email",
+  "Reg No AP1",
+  "Nama AP1",
+  "Reg No AP2",
+  "Nama AP2",
   "Role",
   "Groupings",
   "Status Karyawan",
@@ -298,12 +323,28 @@ export function DataSyncPage() {
   };
 
   const handleExportCurrentUsers = () => {
+    const allKnownUsers = loadManagedUsers();
+    const poolForLookup = allKnownUsers.length >= users.length ? allKnownUsers : users;
+    const resolveApproverDisplayName = (ownerCompany: string, refVal?: string | null): string => {
+      const cleanRef = String(refVal ?? "").trim();
+      if (!cleanRef) return "";
+      const refLow = cleanRef.toLowerCase();
+      const sameUnitMatch = poolForLookup.find(
+        (cand) =>
+          isSameCompanyUnit(cand.company, ownerCompany) &&
+          ((cand.regNo ?? "").trim().toLowerCase() === refLow ||
+            cand.employeeId.trim().toLowerCase() === refLow),
+      );
+      if (sameUnitMatch) return sameUnitMatch.name;
+      return resolveUniqueUserByApproverRef(poolForLookup, cleanRef, false)?.name ?? "";
+    };
     const unitFiltered = selectedUnit === "ALL" ? users : users.filter((u) => u.company === selectedUnit);
     const rows = unitFiltered.map((u, idx) => ({
       "No": u.no ?? String(idx + 1),
       "Reg No": u.regNo || u.employeeId,
       "ID Karyawan": u.employeeId,
       "Nama": u.name,
+      "Unit Usaha": canonicalizeCompanyUnitName(u.company) || u.company,
       "Divisi": u.division,
       "Departement": u.department,
       "Bagian": u.bagian ?? "",
@@ -312,14 +353,16 @@ export function DataSyncPage() {
       "No Telegram": u.telegramNo ?? "",
       "Corporate Email": u.email,
       "Reg No AP1": u.regNoAp1 ?? "",
+      "Nama AP1": resolveApproverDisplayName(u.company, u.regNoAp1),
       "Reg No AP2": u.regNoAp2 ?? "",
+      "Nama AP2": resolveApproverDisplayName(u.company, u.regNoAp2),
       "Role": u.role || "Employee",
       "Groupings": u.groupings,
       "Status Karyawan": u.employeeStatus ?? "",
       "Keterangan Status Karyawan": u.employeeStatusNote ?? "",
       "Tgl Efektif": u.effectiveDate ? normalizeDateDDMMYYYY(u.effectiveDate) : "",
     }));
-    const ws = XLSX.utils.json_to_sheet(rows, { header: [...EMPLOYEE_IMPORT_HEADERS] });
+    const ws = XLSX.utils.json_to_sheet(rows, { header: [...EMPLOYEE_EXPORT_HEADERS] });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Data_Karyawan");
     XLSX.writeFile(wb, `Data_Karyawan_${selectedUnit.replace(/[^a-zA-Z0-9]/g, "_")}.xlsx`);
@@ -440,7 +483,9 @@ export function DataSyncPage() {
           const rowCompany =
             importMode === "replace_all_trial"
               ? canonicalizeCompanyUnitName(targetCompany)
-              : canonicalizeCompanyUnitName(String(r["Company"] ?? r["Unit"] ?? targetCompany).trim());
+              : canonicalizeCompanyUnitName(
+                  String(r["Unit Usaha"] ?? r["Company Unit"] ?? r["Company"] ?? r["Unit"] ?? targetCompany).trim(),
+                );
 
           if (importMode !== "replace_all_trial") {
             const fileKey = `${rowCompany.toLowerCase()}::${regNo.toLowerCase()}`;

@@ -634,12 +634,14 @@ export default async function handler(req, res) {
       const mwRes = keysParam ? null : await pgRest(cfg, "pa_module_windows?select=*");
       const catRes = keysParam ? null : await pgRest(cfg, "pa_master_catalogs?select=*");
       const calSetRes = keysParam ? null : await pgRest(cfg, "pa_calibration_settings?select=*");
+      const schedRes = keysParam ? null : await pgRest(cfg, "pa_interview_schedules?select=*&order=updated_at.desc");
 
       const kvRows = kvRes.ok ? await kvRes.json() : [];
       const users = usersRes.ok ? await usersRes.json() : [];
       const moduleWindows = mwRes && mwRes.ok ? await mwRes.json() : [];
       const masterCatalogs = catRes && catRes.ok ? await catRes.json() : [];
       const calibrationSettings = calSetRes && calSetRes.ok ? await calSetRes.json() : [];
+      const interviewSchedules = schedRes && schedRes.ok ? await schedRes.json() : [];
       // Auto-migrate baris pa_users di database yang masih bernama "ASD" / "RSUP ASD" -> "PT RSUP ASD"
       if (Array.isArray(users) && users.some((u) => u && (u.company === "ASD" || u.company === "RSUP ASD"))) {
         const nowIso = new Date().toISOString();
@@ -687,6 +689,7 @@ export default async function handler(req, res) {
         moduleWindows: Array.isArray(moduleWindows) ? moduleWindows : [],
         masterCatalogs: Array.isArray(masterCatalogs) ? masterCatalogs : [],
         calibrationSettings: Array.isArray(calibrationSettings) ? calibrationSettings : [],
+        interviewSchedules: Array.isArray(interviewSchedules) ? interviewSchedules : [],
       });
     }
 
@@ -1120,12 +1123,14 @@ export default async function handler(req, res) {
 
       if (kind === "interview-schedule" && body.schedule) {
         const s = body.schedule;
+        const schedId = String(s.id ?? "").trim();
+        const canonUnit = canonicalizeUnitName(s.companyUnit || "PT RSUP (Industry)");
         const up = await pgRest(cfg, "pa_interview_schedules?on_conflict=id", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
           body: JSON.stringify({
-            id: String(s.id ?? ""),
-            company_unit: canonicalizeUnitName(s.companyUnit || "PT RSUP (Industry)"),
+            id: schedId,
+            company_unit: canonUnit,
             added_users: Array.isArray(s.addedUsers) ? s.addedUsers : [],
             interviewers: Array.isArray(s.interviewers) ? s.interviewers : [],
             other_users: Array.isArray(s.otherUsers) ? s.otherUsers : [],
@@ -1138,7 +1143,29 @@ export default async function handler(req, res) {
             updated_at: now,
           }),
         });
-        return res.status(200).json({ ok: up.ok, status: up.status });
+        // Gabungkan atomik berdasarkan id ke pa_interview_schedules_v1 di pa_kv_state agar metadata (attachments, addedUserIds, interviewerIds) utuh lintas perangkat
+        let kvOk = false;
+        if (schedId) {
+          try {
+            const prevRes = await pgRest(cfg, "pa_kv_state?select=state_value&state_key=eq.pa_interview_schedules_v1&limit=1");
+            const prevRows = prevRes.ok ? await prevRes.json() : [];
+            const prevList = Array.isArray(prevRows?.[0]?.state_value) ? prevRows[0].state_value : [];
+            const normEntry = { ...s, id: schedId, companyUnit: canonUnit };
+            const exists = prevList.some((x) => x && String(x.id) === schedId);
+            const nextList = exists
+              ? prevList.map((x) => (x && String(x.id) === schedId ? { ...x, ...normEntry } : x))
+              : [normEntry, ...prevList];
+            const kvUp = await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+              method: "POST",
+              headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+              body: JSON.stringify({ state_key: "pa_interview_schedules_v1", state_value: nextList, updated_at: now }),
+            });
+            kvOk = kvUp.ok;
+          } catch {
+            kvOk = false;
+          }
+        }
+        return res.status(200).json({ ok: up.ok || kvOk, status: up.status });
       }
 
       if (kind === "mi-clear-all") {

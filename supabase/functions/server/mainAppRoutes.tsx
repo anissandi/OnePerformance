@@ -1010,9 +1010,11 @@ mainAppRoutes.post("/sync", async (c) => {
       });
     } else if (kind === "interview-schedule" && body.schedule) {
       const s = body.schedule;
+      const schedId = String(s.id ?? "").trim();
+      const canonUnit = canonicalizeUnitName(s.companyUnit || "PT RSUP (Industry)");
       await client.from("pa_interview_schedules").upsert({
-        id: s.id,
-        company_unit: s.companyUnit,
+        id: schedId,
+        company_unit: canonUnit,
         added_users: s.addedUsers ?? [],
         interviewers: s.interviewers ?? [],
         other_users: s.otherUsers ?? [],
@@ -1024,6 +1026,16 @@ mainAppRoutes.post("/sync", async (c) => {
         status: s.status ?? "Scheduled",
         updated_at: now,
       });
+      if (schedId) {
+        const prevRaw = await readSingleBackendKv(client, "pa_interview_schedules_v1");
+        const prevList = Array.isArray(prevRaw) ? (prevRaw as Array<Record<string, unknown>>) : [];
+        const normEntry = { ...(s as Record<string, unknown>), id: schedId, companyUnit: canonUnit };
+        const exists = prevList.some((x) => String(x?.id ?? "") === schedId);
+        const nextList = exists
+          ? prevList.map((x) => (String(x?.id ?? "") === schedId ? { ...x, ...normEntry } : x))
+          : [normEntry, ...prevList];
+        await writeBackendKv(client, "pa_interview_schedules_v1", nextList, now);
+      }
     } else if (kind === "mi-clear-all") {
       await client.from("pa_interview_schedules").delete().neq("id", "__NONE__");
       await client.from("pa_interview_assessments").delete().neq("employee_id", "__NONE__");

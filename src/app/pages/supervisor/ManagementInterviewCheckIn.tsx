@@ -6,11 +6,11 @@ import {
   Paperclip, FileText, Image as ImageIcon, File,
 } from "lucide-react";
 import {
-  getEntries, addEntry, updateEntry, cancelEntry, subscribe,
+  getEntries, addEntry, updateEntry, cancelEntry, subscribe, refreshSchedulesLive, isUserAppointedOnSchedule,
   type ScheduleEntry,
 } from "./interviewScheduleStore";
 import { uploadEvidenceFileToSupabase } from "../../services/supabaseClient";
-import { isAdminOrHrIcfRole, isSameCompanyUnit, loadManagedUsers, useAuthStore } from "../../store/authStore";
+import { canonicalizeCompanyUnitName, isAdminOrHrIcfRole, isSameCompanyUnit, loadManagedUsers, useAuthStore } from "../../store/authStore";
 import { pushEmployeeNotification } from "../../store/notificationStore";
 import { getMasterCompanyLocations } from "../hr/settings/masterCompanyStore";
 import { toast } from "sonner";
@@ -358,6 +358,7 @@ export function SupervisorManagementInterviewCheckIn() {
   const [cancelConfirm, setCancelConfirm] = useState<string | null>(null);
 
   useEffect(() => {
+    void refreshSchedulesLive();
     const sync = () => setEntries(getEntries());
     const unsub = subscribe(sync);
     window.addEventListener("appraisal-updated", sync);
@@ -374,7 +375,13 @@ export function SupervisorManagementInterviewCheckIn() {
   const setF = <K extends keyof FormState>(k: K, v: FormState[K]) =>
     setForm(p => ({ ...p, [k]: v }));
 
-  const valid = !!(form.companyUnit && form.interviewers.length && form.scheduledDate && form.scheduledTime);
+  const valid = !!(
+    form.companyUnit &&
+    form.addedUsers.length > 0 &&
+    form.interviewers.length > 0 &&
+    form.scheduledDate &&
+    form.scheduledTime
+  );
 
   const handleOpenCreate = () => {
     setForm(EMPTY_FORM);
@@ -411,9 +418,12 @@ export function SupervisorManagementInterviewCheckIn() {
     const idOf = (name: string) => users.find((u) => u.name.trim().toLowerCase() === name.trim().toLowerCase());
     const payload = {
       ...form,
+      companyUnit: canonicalizeCompanyUnitName(form.companyUnit) || form.companyUnit,
       textLampiran: attachments.map((a) => a.name).join(", "),
       attachments,
       addedUserIds: form.addedUsers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
+      interviewerIds: form.interviewers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
+      otherUserIds: form.otherUsers.map((n) => idOf(n)?.employeeId ?? "").filter(Boolean),
       createdBy: activeUser.employeeId,
     };
     if (editId) {
@@ -422,20 +432,22 @@ export function SupervisorManagementInterviewCheckIn() {
       addEntry(payload);
     }
     // Notifikasi sistem personal ke setiap karyawan dalam jadwal
+    const interviewerNameSet = new Set(form.interviewers.map((n) => n.trim().toLowerCase()));
     const people = Array.from(new Set([...form.addedUsers, ...form.interviewers, ...form.otherUsers]));
     for (const name of people) {
       const u = idOf(name);
       if (!u) continue;
+      const isInterviewerRecipient = interviewerNameSet.has(name.trim().toLowerCase());
       const msg = `Yth. Bapak/Ibu ${u.name}, ${form.textNotifikasi.trim() || `Anda dijadwalkan mengikuti Management Interview pada ${isoToDMY(form.scheduledDate)} pukul ${form.scheduledTime}${form.location ? ` di ${form.location}` : ""}.`}`;
       pushEmployeeNotification({
         employeeIds: [u.employeeId],
         title: editId ? "Perubahan Jadwal Management Interview" : "Jadwal Management Interview",
         summary: msg,
         body: [msg, `Tanggal: ${isoToDMY(form.scheduledDate)} · Waktu: ${form.scheduledTime} · Lokasi: ${form.location || "-"}`],
-        category: "Reminder",
+        category: isInterviewerRecipient ? "Approval" : "Reminder",
         moduleName: "Management Interview",
-        ctaLabel: "Lihat Jadwal",
-        ctaRoute: "/calibration/management-interview",
+        ctaLabel: isInterviewerRecipient ? "Assess Interview" : "Lihat Jadwal",
+        ctaRoute: isInterviewerRecipient ? "/approvals/management-interview" : "/calibration/management-interview",
         senderName: activeUser.name,
         attachments: attachments.map((a, i) => ({ id: `att-${i}`, name: a.name, mimeType: a.mimeType, dataUrl: a.url, size: a.size, isImage: a.mimeType.startsWith("image/") })),
       });
@@ -463,8 +475,11 @@ export function SupervisorManagementInterviewCheckIn() {
     (e) =>
       canManageAll ||
       e.createdBy === activeUser.employeeId ||
+      isUserAppointedOnSchedule(activeUser, e) ||
       [...e.addedUsers, ...e.interviewers, ...e.otherUsers].some((n) => n.trim().toLowerCase() === me) ||
-      (e.addedUserIds ?? []).includes(activeUser.employeeId),
+      (e.addedUserIds ?? []).includes(activeUser.employeeId) ||
+      (e.interviewerIds ?? []).includes(activeUser.employeeId) ||
+      (e.otherUserIds ?? []).includes(activeUser.employeeId),
   );
   const activeEntries = visibleEntries.filter(e => e.status !== "Cancelled");
 
@@ -535,6 +550,7 @@ export function SupervisorManagementInterviewCheckIn() {
               selected={form.addedUsers}
               onChange={v => setF("addedUsers", v)}
               placeholder="— Pilih Employee —"
+              required
             />
 
             {/* Interviewer */}

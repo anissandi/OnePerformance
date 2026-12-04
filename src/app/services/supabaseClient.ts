@@ -2688,7 +2688,7 @@ export async function fetchBootstrapFromSupabase(): Promise<Record<string, unkno
           edgeData?.yearEndVerification ??
           null,
         workflowDocs: pick(workflowDocs, edgeData?.workflowDocs ?? edgeData?.documents),
-        interviewSchedules: pick(interviewSchedules, edgeData?.interviewSchedules),
+        interviewSchedules: pick(interviewSchedules, vercelData?.interviewSchedules ?? edgeData?.interviewSchedules),
         groupRules: pick(groupRules, edgeData?.groupRules),
         scoreWeights: pick(scoreWeights, edgeData?.scoreWeights),
         projectRecords: pick(projectRecords, edgeData?.projectRecords),
@@ -3661,6 +3661,89 @@ export async function fetchYearEndVerificationLive(): Promise<Record<string, unk
   return null;
 }
 
+export async function fetchInterviewSchedulesLive<TEntry = Record<string, unknown>>(): Promise<TEntry[]> {
+  try {
+    const [sqlRows, kvMap, vercelResp] = await Promise.all([
+      restSelect<Record<string, unknown>>("pa_interview_schedules", "select=*&order=updated_at.desc"),
+      refreshKvKeysFromBackend([
+        "pa_interview_schedules_v1",
+        "pa_mi_supervisor_assessments_v1",
+        "pa_mi_penilai1_scores_v1",
+        "pa_mi_results_by_emp_v1",
+      ]),
+      callVercelSyncApi({ method: "GET" }),
+    ]);
+    const effectiveSqlRows =
+      sqlRows.length > 0
+        ? sqlRows
+        : Array.isArray(vercelResp?.interviewSchedules)
+          ? (vercelResp.interviewSchedules as Array<Record<string, unknown>>)
+          : [];
+    const kvList = Array.isArray(kvMap.pa_interview_schedules_v1)
+      ? (kvMap.pa_interview_schedules_v1 as Array<Record<string, unknown>>)
+      : (() => {
+          try {
+            const raw = safeGetLocalRaw("pa_interview_schedules_v1");
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        })();
+    let localCurrent: Array<Record<string, unknown>> = [];
+    try {
+      const rawLoc = safeGetLocalRaw("pa_interview_schedules_v1");
+      const parsedLoc = rawLoc ? JSON.parse(rawLoc) : [];
+      if (Array.isArray(parsedLoc)) localCurrent = parsedLoc;
+    } catch {
+      localCurrent = [];
+    }
+
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const item of localCurrent) {
+      if (item && item.id) byId.set(String(item.id), { ...item });
+    }
+    for (const item of kvList) {
+      if (item && item.id) {
+        const prev = byId.get(String(item.id)) ?? {};
+        byId.set(String(item.id), { ...prev, ...item });
+      }
+    }
+    for (const s of effectiveSqlRows) {
+      if (!s || !s.id) continue;
+      const sid = String(s.id);
+      const prev = byId.get(sid) ?? {};
+      byId.set(sid, {
+        ...prev,
+        id: sid,
+        companyUnit: canonicalizeDbCompanyUnit(s.company_unit ?? prev.companyUnit ?? "PT RSUP (Industry)"),
+        addedUsers: Array.isArray(s.added_users) ? s.added_users : (prev.addedUsers ?? []),
+        interviewers: Array.isArray(s.interviewers) ? s.interviewers : (prev.interviewers ?? []),
+        otherUsers: Array.isArray(s.other_users) ? s.other_users : (prev.otherUsers ?? []),
+        scheduledDate: String(s.scheduled_date ?? prev.scheduledDate ?? ""),
+        scheduledTime: String(s.scheduled_time ?? prev.scheduledTime ?? ""),
+        location: String(s.location ?? prev.location ?? ""),
+        textNotifikasi: String(s.text_notifikasi ?? prev.textNotifikasi ?? ""),
+        textLampiran: String(s.text_lampiran ?? prev.textLampiran ?? ""),
+        status: String(s.status ?? prev.status ?? "Scheduled"),
+        createdAt: String(prev.createdAt ?? s.created_at ?? s.updated_at ?? new Date().toISOString()),
+      });
+    }
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")),
+    );
+    if (merged.length > 0 || effectiveSqlRows.length > 0 || Array.isArray(kvMap.pa_interview_schedules_v1)) {
+      safeSetLocalJson("pa_interview_schedules_v1", merged);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("appraisal-updated"));
+      }
+    }
+    return merged as TEntry[];
+  } catch {
+    return [];
+  }
+}
+
 export async function hydrateAllStoresFromSupabase(): Promise<void> {
   const hydrateStartedAt = Date.now();
   // Bersihkan key ephemeral alias yang tidak perlu di localStorage sejak awal hidrasi agar kuota lega
@@ -3976,20 +4059,12 @@ export async function hydrateAllStoresFromSupabase(): Promise<void> {
       }
     }
 
-    // 8. Hydrate normalized interview schedules if present
+    // 8. Hydrate normalized interview schedules without ever wiping existing schedules (Zero-Data-Loss Rule #4)
     const schedules = data.interviewSchedules as Array<Record<string, unknown>> | undefined;
-    const miAlreadyCleared = seenBackendKvKeys.has("pa_mi_cleared_2026_v1");
-    if (!miAlreadyCleared) {
-      safeSetLocalJson("pa_mi_cleared_2026_v1", true);
-      safeSetLocalJson("pa_interview_schedules_v1", []);
-      safeSetLocalJson("pa_mi_supervisor_assessments_v1", {});
-      safeSetLocalJson("pa_mi_penilai1_scores_v1", {});
-      safeSetLocalJson("pa_mi_results_by_emp_v1", {});
-      void syncToSupabase({ kind: "mi-clear-all" });
-    } else if (Array.isArray(schedules) && schedules.length > 0) {
+    if (Array.isArray(schedules) && schedules.length > 0) {
       const mappedSchedules = schedules.map((s) => ({
         id: String(s.id),
-        companyUnit: String(s.company_unit ?? "PT. RSUP (Industri)"),
+        companyUnit: canonicalizeDbCompanyUnit(s.company_unit ?? "PT RSUP (Industry)"),
         addedUsers: Array.isArray(s.added_users) ? s.added_users : [],
         interviewers: Array.isArray(s.interviewers) ? s.interviewers : [],
         otherUsers: Array.isArray(s.other_users) ? s.other_users : [],
@@ -3999,7 +4074,7 @@ export async function hydrateAllStoresFromSupabase(): Promise<void> {
         textNotifikasi: String(s.text_notifikasi ?? ""),
         textLampiran: String(s.text_lampiran ?? ""),
         status: (s.status as "Scheduled" | "Cancelled" | "Done") ?? "Scheduled",
-        createdAt: String(s.updated_at ?? new Date().toISOString()),
+        createdAt: String(s.created_at ?? s.updated_at ?? new Date().toISOString()),
       }));
       // Gabungkan dengan data KV (lampiran, ID peserta) yang tidak tersimpan di kolom tabel
       let kvSchedules: Array<Record<string, unknown>> = [];

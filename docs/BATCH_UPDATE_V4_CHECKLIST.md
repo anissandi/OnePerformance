@@ -61,3 +61,18 @@ Dokumen pelacak eksekusi sebelum dan selama implementasi agar tidak ada poin yan
   - Fallback 4-lapis saat upsert `pa_users` (`full` -> `pre20261126` -> `legacy` -> `minimal`) dan sinkronisasi `pa_managed_users_v1` agar kolom existing tidak pernah terhapus meski migrasi SQL belum dieksekusi.
   - Validasi otorisasi & urutan stage KPI Business di server (`kpi-business-status`, `kv-map-merge`, `kpi-business`, `kpi-tracking` scope `business:*`): KPI Group wajib 2-step (`Submitted -> Validated`), KPI Unit wajib 4-step (`Submitted -> Checked -> AP1/AP2 -> Validated` sesuai `reg_no_ap1`/`reg_no_ap2` & delegasi aktif).
   - Endpoint append-only terdeduplikasi untuk `pa_master_kpi_biz_history_v1` + `pa_master_kpi_business_history` serta sanitasi `storagePath` bucket `pa-evidence` untuk scope `group:...` / `unit:...`.
+
+---
+
+## D. MANAGEMENT INTERVIEW & DOWNLOAD DATA USER (`/settings/data-sync`)
+
+- [x] **1. Penyimpanan Jadwal Management Interview (`/calibration/management-interview`) & Tampilan + Tombol `Assess` di Approver (`/approvals/management-interview`)** *(Verified with automated handler tests, TypeScript check & production build)*
+  - Hapus auto-reset destruktif `pa_mi_cleared_2026_v1` (`mi-clear-all`) saat hidrasi Supabase yang menghapus jadwal baru.
+  - Sinkronkan jadwal secara atomik per `id` ke `pa_interview_schedules` dan `pa_interview_schedules_v1` di `api/pa-sync.js`, `mainAppRoutes.tsx`, dan `supabaseClient.ts` (termasuk `GET /api/pa-sync` & live refresh saat halaman dibuka).
+  - Pastikan rute `/calibration/management-interview` dan `/approvals/management-interview` serta menu Sidebar `Approvals -> Management Interview` tampil bagi Interviewer/Approver terkait, menampilkan jadwal pada tabel beserta tombol **`Assess`** yang membuka modal form penilaian 3 aspek yang sudah tersedia.
+
+- [x] **2. Kolom Tambahan pada `Download Excel` di `/settings/data-sync`** *(Verified with automated header order check, TypeScript check & production build)*
+  - Tambahkan kolom **`Unit Usaha`** tepat setelah kolom **`Nama`**.
+  - Tambahkan kolom **`Nama AP1`** tepat setelah kolom **`Reg No AP1`**.
+  - Tambahkan kolom **`Nama AP2`** tepat setelah kolom **`Reg No AP2`**.
+  - Pastikan file hasil `Download Excel` tetap kompatibel bila diunggah kembali melalui `Upload Excel Karyawan` (`r["Unit Usaha"]`).

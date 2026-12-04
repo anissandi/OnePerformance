@@ -1,33 +1,35 @@
 import { useState, useEffect, useMemo } from "react";
 import { MessageSquare, CheckCircle2, Calendar, Users, X, Eye, Building2, ClipboardEdit, Save, AlertCircle, Info } from "lucide-react";
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/AnalyticsStatCard";
-import { getEntries, subscribe, updateEntry, type ScheduleEntry } from "../interviewScheduleStore";
+import {
+  getEntries,
+  isUserAppointedOnSchedule,
+  refreshSchedulesLive,
+  subscribe,
+  updateEntry,
+  type ScheduleEntry,
+} from "../interviewScheduleStore";
 import { NAME_TO_EMP_ID, setPenilai1Score } from "../managementInterviewScoreStore";
 import { setMIPenilaiResult } from "../managementInterviewResultStore";
 import { loadPersistedState, mergeKvMapRecord, savePersistedState } from "../../../services/supabaseClient";
 import {
-  getActiveUser,
+  doesUserMatchApproverRef,
   getAuthorizedSubordinates,
+  getGroupCompaniesForUnit,
   isAdminOrHrIcfRole,
+  isDirectorRoleOrGrouping,
+  isSameCompanyUnit,
   loadManagedUsers,
   resolveEffectiveUserGrouping,
+  useAuthStore,
   type ManagedUser,
 } from "../../../store/authStore";
 import { getModuleWeightFraction } from "../../shared/scoringWeightStore";
 import { getLiveTransactionalEmployees, type Employee } from "../../../data/mockEmployees";
 import { Award, Sparkles } from "lucide-react";
 
-function isUserAppointedInterviewer(user: ManagedUser, interviewers: string[]): boolean {
-  if (!user || !Array.isArray(interviewers) || interviewers.length === 0) return false;
-  const uName = (user.name ?? "").trim().toLowerCase();
-  const uId = (user.employeeId ?? "").trim().toLowerCase();
-  return interviewers.some((raw) => {
-    const item = (raw ?? "").trim().toLowerCase();
-    if (!item) return false;
-    if (uName && (item === uName || item.includes(uName) || uName.includes(item))) return true;
-    if (uId && (item === uId || item.includes(uId))) return true;
-    return false;
-  });
+function isUserAppointedInterviewer(user: ManagedUser, entry: ScheduleEntry): boolean {
+  return isUserAppointedOnSchedule(user, entry);
 }
 
 const TEAM_UNIT = "PT. RSUP (Industri)";
@@ -457,8 +459,11 @@ function AssessmentModal({
   onSubmitted?: () => void;
   onClose: () => void;
 }) {
-  // Peserta yang dinilai hanya karyawan pada field Employee (Other User bukan peserta assessment)
-  const allParticipants = [...entry.addedUsers];
+  // Peserta yang dinilai adalah karyawan pada field Employee (fallback ke Other User hanya bila jadwal lama mengosongkan Employee)
+  const allParticipants =
+    Array.isArray(entry.addedUsers) && entry.addedUsers.length > 0
+      ? [...entry.addedUsers]
+      : [...(entry.otherUsers ?? [])];
   const initialSavedMap = loadSavedAssessmentsMap();
 
   const [scores, setScores] = useState<ParticipantScore[]>(() => {
@@ -781,7 +786,7 @@ function ScheduleDetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose
 
 // ── Main component ────────────────────────────────────────────────────────────
 export function SupervisorMonitoringManagementInterview({ hideAssess = false }: { hideAssess?: boolean } = {}) {
-  const activeUser = getActiveUser();
+  const { activeUser } = useAuthStore();
   const [rawSchedEntries, setRawSchedEntries] = useState<ScheduleEntry[]>(getEntries);
   const [assessmentsMap, setAssessmentsMap] = useState<Record<string, ParticipantScore[]>>(() =>
     loadSavedAssessmentsMap(),
@@ -791,6 +796,10 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
   const [assessEntry, setAssessEntry]   = useState<{ entry: ScheduleEntry; readOnly: boolean } | null>(null);
 
   useEffect(() => {
+    void refreshSchedulesLive().then(() => {
+      setRawSchedEntries(getEntries());
+      setAssessmentsMap(loadSavedAssessmentsMap());
+    });
     const refreshAll = () => {
       setRawSchedEntries(getEntries());
       setAssessmentsMap(loadSavedAssessmentsMap());
@@ -800,11 +809,13 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
     window.addEventListener("pa-db-hydrated", refreshAll);
     window.addEventListener("appraisal-updated", refreshAll);
     window.addEventListener("pa-auth-updated", refreshAll);
+    window.addEventListener("storage", refreshAll);
     return () => {
       unsub();
       window.removeEventListener("pa-db-hydrated", refreshAll);
       window.removeEventListener("appraisal-updated", refreshAll);
       window.removeEventListener("pa-auth-updated", refreshAll);
+      window.removeEventListener("storage", refreshAll);
     };
   }, []);
 
@@ -812,11 +823,33 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
     if (isAdminOrHrIcfRole(activeUser.role) || activeUser.role === "BOD") {
       return rawSchedEntries;
     }
+    const allUsers = loadManagedUsers();
     const authorizedUsers = getAuthorizedSubordinates(activeUser);
     const allowedNames = new Set(authorizedUsers.map((u) => u.name.trim().toLowerCase()).filter(Boolean));
     const allowedIds = new Set(authorizedUsers.map((u) => u.employeeId.trim().toLowerCase()).filter(Boolean));
+    for (const u of allUsers) {
+      if (
+        doesUserMatchApproverRef(activeUser, u.regNoAp1, allUsers) ||
+        doesUserMatchApproverRef(activeUser, u.regNoAp2, allUsers)
+      ) {
+        if (u.name) allowedNames.add(u.name.trim().toLowerCase());
+        if (u.employeeId) allowedIds.add(u.employeeId.trim().toLowerCase());
+      }
+    }
+    const directorGroupUnits = isDirectorRoleOrGrouping(activeUser)
+      ? getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits)
+      : [];
     return rawSchedEntries.filter((entry) => {
-      if (isUserAppointedInterviewer(activeUser, entry.interviewers)) return true;
+      if (isUserAppointedInterviewer(activeUser, entry)) return true;
+      if (directorGroupUnits.length > 0 && directorGroupUnits.some((gu) => isSameCompanyUnit(gu, entry.companyUnit))) {
+        return true;
+      }
+      if ((activeUser.role === "GM" || activeUser.role === "VGM") && isSameCompanyUnit(activeUser.company, entry.companyUnit)) {
+        return true;
+      }
+      if ((entry.addedUserIds ?? []).some((id) => allowedIds.has(String(id ?? "").trim().toLowerCase()))) {
+        return true;
+      }
       const participants = [...(entry.addedUsers ?? []), ...(entry.otherUsers ?? [])];
       return participants.some((p) => {
         const clean = String(p ?? "").trim().toLowerCase();
@@ -910,7 +943,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                   const participants = [...entry.addedUsers, ...entry.otherUsers];
                   const entryAssessments = assessmentsMap[entry.id];
                   const isAssessed = Boolean(entryAssessments && entryAssessments.length > 0);
-                  const isAppointedInterviewer = isUserAppointedInterviewer(activeUser, entry.interviewers);
+                  const isAppointedInterviewer = isUserAppointedInterviewer(activeUser, entry);
                   return (
                     <tr key={entry.id} className={`border-b border-gray-100 hover:bg-gray-50/50 transition-colors ${i % 2 !== 0 ? "bg-gray-50/30" : ""}`}>
                       <td className="px-4 py-3 text-center">
