@@ -13,6 +13,7 @@ import {
   syncToSupabase,
 } from "../../../services/supabaseClient";
 import { EvidenceViewerModal } from "../../../components/EvidenceViewerModal";
+import { KPITableView } from "../../../components/KPITableView";
 import { pushEmployeeNotification } from "../../../store/notificationStore";
 import { DualScrollTableContainer } from "../../../components/DualScrollTableContainer";
 import {
@@ -43,6 +44,18 @@ import {
   getMasterCompanyLocations,
   getMasterUnitsByGroupUidOrName,
 } from "../settings/masterCompanyStore";
+import {
+  canViewerApproveKpiUnitStage,
+  canViewerCheckKpiUnit,
+  canViewerValidateKpiBusiness,
+  loadBusinessKpiTrackingSnapshot,
+  resolveEffectiveKpiBusinessStage,
+  resolveKpiUnitApproverChain,
+  transitionKpiBusinessWorkflow,
+  type KpiBusinessPhase,
+  type KpiBusinessStatusRecord,
+} from "../../../store/kpiBusinessWorkflowStore";
+import type { KPIItem, MonthEntry } from "../../employee/KPIPage";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -288,7 +301,7 @@ function RevisionModal({ onCancel, onConfirm }: { onCancel: () => void; onConfir
 // ─── KPI Table ────────────────────────────────────────────────────────────────
 
 
-type ApprovalStatus = "pending_checker" | "pending" | "director_approved" | "approved" | "revision";
+type ApprovalStatus = "pending_checker" | "pending_ap1" | "pending_ap2" | "pending_validator" | "approved" | "revision";
 
 // (KPISection preserved for reference — BusinessKPITable + HRSettingKPIPage handle the business tab)
 
@@ -627,6 +640,12 @@ const YEAR_OPTIONS = [2026];
 
 export function HRSettingKPIPage() {
   const { activeUser } = useAuthStore();
+  const [approvalPhase, setApprovalPhase] = useState<KpiBusinessPhase>(() => {
+    if (typeof window === "undefined") return "setting";
+    return new URLSearchParams(window.location.search).get("phase") === "tracking"
+      ? "measurement"
+      : "setting";
+  });
   const [masterTick, setMasterTick] = useState(0);
   const isDirector = isDirectorRoleOrGrouping(activeUser);
   const isValidator = canUserValidateHrIcf(activeUser);
@@ -711,7 +730,10 @@ export function HRSettingKPIPage() {
     void Promise.all([
       refreshKvKeysFromBackend([
         "pa_kpi_business_status_v1",
+        "pa_kpi_business_tracking_status_v1",
         "pa_kpi_business_by_scope_v1",
+        "kpi_business_tracking_months_v1",
+        "kpi_business_tracking_cells_v2",
         "pa_kpi_attachments_v1",
       ]),
       ...targetGroups.map((g) => fetchBusinessKpiLive(`corporate-${g}`)),
@@ -763,13 +785,16 @@ export function HRSettingKPIPage() {
     }
     if (autoSelectedGroupRef.current) return;
     autoSelectedGroupRef.current = true;
-    const bizStatus = loadPersistedState<Record<string, { submitted?: boolean }>>("pa_kpi_business_status_v1", {});
+    const bizStatus = loadPersistedState<Record<string, { submitted?: boolean }>>(
+      approvalPhase === "setting" ? "pa_kpi_business_status_v1" : "pa_kpi_business_tracking_status_v1",
+      {},
+    );
     if (bizStatus[`corporate-${selectedGroup}`]?.submitted) return;
     const firstSubGrp = allowedGroups.find((g) => Boolean(bizStatus[`corporate-${g}`]?.submitted));
     if (firstSubGrp && firstSubGrp !== selectedGroup) {
       setSelectedGroup(firstSubGrp);
     }
-  }, [kpiTab, allowedGroups, selectedGroup]);
+  }, [kpiTab, allowedGroups, selectedGroup, approvalPhase]);
 
   // Jika di tab KPI (Unit) unit terpilih belum memiliki pengajuan tetapi unit lain sudah submit, arahkan otomatis ke unit tsb
   const autoSelectedUnitRef = React.useRef(false);
@@ -780,13 +805,16 @@ export function HRSettingKPIPage() {
     }
     if (autoSelectedUnitRef.current) return;
     autoSelectedUnitRef.current = true;
-    const bizStatus = loadPersistedState<Record<string, { submitted?: boolean }>>("pa_kpi_business_status_v1", {});
+    const bizStatus = loadPersistedState<Record<string, { submitted?: boolean }>>(
+      approvalPhase === "setting" ? "pa_kpi_business_status_v1" : "pa_kpi_business_tracking_status_v1",
+      {},
+    );
     if (bizStatus[`unit-${companyUnit}`]?.submitted) return;
     const firstSubmittedUnit = allowedUnits.find((u) => Boolean(bizStatus[`unit-${u}`]?.submitted));
     if (firstSubmittedUnit && firstSubmittedUnit !== companyUnit) {
       setCompanyUnit(firstSubmittedUnit);
     }
-  }, [routeKpiTab, allowedUnits]);
+  }, [routeKpiTab, allowedUnits, approvalPhase]);
 
   const handleCompanyUnitChange = (unit: string) => {
     setCompanyUnit(unit);
@@ -794,49 +822,48 @@ export function HRSettingKPIPage() {
   };
   const currentKey = `${kpiTab}::${kpiTab === "group" ? selectedGroup : companyUnit}`;
   const scopeKey = kpiTab === "group" ? `corporate-${selectedGroup}` : `unit-${companyUnit}`;
-  const bizStatusMapLive = loadPersistedState<Record<string, {
-    submitted?: boolean;
-    checked?: boolean;
-    checkedBy?: string;
-    checkedDate?: string;
-    directorApproved?: boolean;
-    directorApprovedBy?: string;
-    approved?: boolean;
-    validatedBy?: string;
-    stage?: string;
-    submittedBy?: string;
-    submittedById?: string;
-  }>>("pa_kpi_business_status_v1", {});
+  const statusStateKey =
+    approvalPhase === "setting"
+      ? "pa_kpi_business_status_v1"
+      : "pa_kpi_business_tracking_status_v1";
+  const bizStatusMapLive = loadPersistedState<Record<string, KpiBusinessStatusRecord>>(statusStateKey, {});
   const bizItemsMapLive = loadPersistedState<Record<string, KPISetting[]>>("pa_kpi_business_by_scope_v1", {});
   const currentScopeStatus = bizStatusMapLive[scopeKey];
   const submittedItems = bizItemsMapLive[scopeKey] ?? [];
+  const trackingScopeKey = kpiTab === "group" ? `group:${selectedGroup}` : `unit:${companyUnit}`;
+  const trackingSnapshot = loadBusinessKpiTrackingSnapshot<MonthEntry>(trackingScopeKey);
   const allAttachmentsMap = loadPersistedState<Record<string, Array<{ id: string; name: string; size: number; mimeType?: string; url: string; uploadedAt?: string }>>>("pa_kpi_attachments_v1", {});
   const scopeAttachments = allAttachmentsMap[scopeKey] ?? [];
-  const hasSubmittedData = Boolean(currentScopeStatus?.submitted && submittedItems.length > 0);
+  const hasSubmittedData = Boolean(
+    currentScopeStatus?.submitted &&
+      (approvalPhase === "setting"
+        ? submittedItems.length > 0
+        : trackingSnapshot.months.length > 0 && submittedItems.length > 0),
+  );
   const totalSubmittedBobot = submittedItems.reduce((sum, item) => sum + (parseFloat(String(item.bobot ?? "").replace("%", "")) || 0), 0);
   const formattedSubmittedBobot = Number.isInteger(totalSubmittedBobot) ? String(totalSubmittedBobot) : totalSubmittedBobot.toFixed(1);
-  const canCheckCurrentScope = canKpiBusinessCheckerHandleScope(
-    activeUser,
-    kpiTab === "group" ? "group" : "unit",
-    kpiTab === "gm" ? companyUnit : undefined,
-  );
-
-  const isPendingCheckerStage =
-    Boolean(currentScopeStatus?.submitted) &&
-    !currentScopeStatus?.approved &&
-    !currentScopeStatus?.directorApproved &&
-    (currentScopeStatus?.stage === "pending_checker" ||
-      (currentScopeStatus?.checked === false && currentScopeStatus?.stage !== "revision"));
-
-  const approvalStatus: ApprovalStatus = currentScopeStatus?.approved
-    ? "approved"
-    : currentScopeStatus?.stage === "revision"
-    ? "revision"
-    : currentScopeStatus?.directorApproved || (kpiTab === "gm" && currentScopeStatus?.stage === "pending_validator")
-    ? "director_approved"
-    : isPendingCheckerStage
-    ? "pending_checker"
-    : validationMap[currentKey] ?? "pending";
+  const scopeType = kpiTab === "group" ? "group" : "unit";
+  const scopeName = kpiTab === "group" ? selectedGroup : companyUnit;
+  const workflowStage = resolveEffectiveKpiBusinessStage(scopeType, scopeName, currentScopeStatus);
+  const approvalStatus: ApprovalStatus =
+    workflowStage === "validated"
+      ? "approved"
+      : workflowStage === "unsubmitted"
+      ? validationMap[currentKey] ?? "pending_validator"
+      : workflowStage;
+  const canCheckCurrentScope =
+    workflowStage === "pending_checker" &&
+    scopeType === "unit" &&
+    canViewerCheckKpiUnit(activeUser, companyUnit, approvalPhase);
+  const canApproveCurrentStage =
+    scopeType === "unit" &&
+    ((workflowStage === "pending_ap1" &&
+      canViewerApproveKpiUnitStage(activeUser, companyUnit, "ap1", currentScopeStatus, approvalPhase)) ||
+      (workflowStage === "pending_ap2" &&
+        canViewerApproveKpiUnitStage(activeUser, companyUnit, "ap2", currentScopeStatus, approvalPhase)));
+  const canValidateCurrentScope =
+    workflowStage === "pending_validator" &&
+    canViewerValidateKpiBusiness(activeUser, approvalPhase);
 
   const persistScopeStatus = (patch: Record<string, unknown>, auditAction: string, auditDesc: string) => {
     const prevAll = loadPersistedState<Record<string, Record<string, unknown>>>("pa_kpi_business_status_v1", {});
@@ -916,148 +943,70 @@ export function HRSettingKPIPage() {
   };
 
   const handleCheckerChecked = () => {
-    const todayStr = formatTodayDDMMYYYY();
-    const nextStage = kpiTab === "group" ? "pending_validator" : "pending_director";
-    persistScopeStatus(
-      {
-        submitted: true,
-        checked: true,
-        checkedBy: activeUser.name,
-        checkedById: activeUser.employeeId,
-        checkedDate: todayStr,
-        directorApproved: false,
-        approved: false,
-        stage: nextStage,
-      },
-      "Approve",
-      `KPI Business Checker ${activeUser.name} checked ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`} -> forwarded to ${kpiTab === "group" ? "HR ICF Validate" : "Director Approve"}`,
-    );
-    const { ownerIds, dirIds, hrIcfIds } = findOwnerAndValidators();
-    if (ownerIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: ownerIds,
-        title: `${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) — ${companyUnit}`} Telah Diperiksa (Checked)`,
-        summary: `Pengajuan ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`} telah diperiksa oleh Checker (${activeUser.name}) dan otomatis diteruskan ke ${kpiTab === "group" ? "HR ICF untuk tahap Validate" : "Director untuk tahap Approve"}.`,
-        category: "Approval",
-        moduleName: "KPI",
-        approvalStatus: "Checked",
-        ctaLabel: "Lihat KPI Setting",
-        ctaRoute: kpiTab === "group" ? "/setting/kpi/corporate" : "/setting/kpi/corporate-unit",
-        senderName: activeUser.name,
-        senderRole: "Checker KPI Business",
+    try {
+      transitionKpiBusinessWorkflow({
+        phase: approvalPhase,
+        scopeType,
+        scopeName,
+        actor: activeUser,
+        action: "check",
+        settingItems: submittedItems,
       });
+      setBizRefreshTick((t) => t + 1);
+      setPendingAction(null);
+      setSuccessMessage(`KPI (Unit) ${companyUnit} berhasil berstatus Checked dan diteruskan ke rantai AP1/AP2.`);
+      setShowSuccess(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Gagal memproses Checked.");
     }
-    if (kpiTab === "gm") {
-      if (dirIds.length > 0) {
-        pushEmployeeNotification({
-          employeeIds: dirIds,
-          title: `KPI (Unit) ${companyUnit} Menunggu Approval Director`,
-          summary: `Checker (${activeUser.name}) telah memeriksa (Checked) KPI (Unit) ${companyUnit}. Silakan review & Approve di menu Approvals → KPI Business.`,
-          category: "Approval",
-          moduleName: "KPI Business",
-          approvalStatus: "Pending",
-          ctaLabel: "Approve KPI (Unit)",
-          ctaRoute: "/approvals/settings/kpi/gm",
-          senderName: activeUser.name,
-          senderRole: "Checker KPI Business",
-        });
-      }
-    } else if (hrIcfIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: hrIcfIds,
-        title: "KPI (Group) Menunggu Validasi HR ICF",
-        summary: `Checker (${activeUser.name}) telah memeriksa (Checked) KPI (Group). Silakan review & Validate di menu Approvals → KPI Business.`,
-        category: "Approval",
-        moduleName: "KPI Business",
-        approvalStatus: "Pending",
-        ctaLabel: "Validate KPI (Group)",
-        ctaRoute: "/approvals/settings/kpi/group",
-        senderName: activeUser.name,
-        senderRole: "Checker KPI Business",
-      });
-    }
-    setPendingAction(null);
-    setSuccessMessage(
-      kpiTab === "group"
-        ? "KPI (Group) berhasil berstatus Checked dan otomatis diteruskan ke HR ICF untuk tahap Validate."
-        : `KPI (Unit) ${companyUnit} berhasil berstatus Checked dan otomatis diteruskan ke Director untuk tahap Approve.`,
-    );
-    setShowSuccess(true);
   };
 
   const handleDirectorApprove = () => {
-    persistScopeStatus(
-      { submitted: true, checked: true, directorApproved: true, approved: false, stage: "pending_validator", directorApprovedBy: activeUser.name },
-      "Approve",
-      `Director ${activeUser.name} approved KPI (Unit) for ${companyUnit} -> awaiting HR ICF Validate`,
-    );
-    const { ownerIds, hrIcfIds } = findOwnerAndValidators();
-    if (ownerIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: ownerIds,
-        title: `KPI (Unit) ${companyUnit} Disetujui Director`,
-        summary: `KPI (Unit) ${companyUnit} Anda telah disetujui oleh Director (${activeUser.name}) dan kini diteruskan ke HR ICF untuk tahap Validate.`,
-        category: "Approval",
-        moduleName: "KPI",
-        approvalStatus: "Approved",
-        ctaLabel: "Lihat KPI (Unit)",
-        ctaRoute: "/setting/kpi/corporate-unit",
-        senderName: activeUser.name,
-        senderRole: "Director",
+    try {
+      const completedStage = workflowStage === "pending_ap1" ? "AP1" : "AP2";
+      transitionKpiBusinessWorkflow({
+        phase: approvalPhase,
+        scopeType: "unit",
+        scopeName: companyUnit,
+        actor: activeUser,
+        action: "approve",
+        settingItems: submittedItems,
       });
+      setBizRefreshTick((t) => t + 1);
+      setPendingAction(null);
+      setSuccessMessage(`KPI (Unit) ${companyUnit} berhasil diproses pada tahap ${completedStage}.`);
+      setShowSuccess(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Gagal memproses approval.");
     }
-    if (hrIcfIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: hrIcfIds,
-        title: `KPI (Unit) ${companyUnit} Menunggu Validasi HR ICF`,
-        summary: `Director (${activeUser.name}) telah menyetujui KPI (Unit) ${companyUnit}. Silakan lakukan Validate di Approvals → KPI Business.`,
-        category: "Approval",
-        moduleName: "KPI Business",
-        approvalStatus: "Pending",
-        ctaLabel: "Validate KPI (Unit)",
-        ctaRoute: "/approvals/settings/kpi/gm",
-        senderName: activeUser.name,
-        senderRole: "Director",
-      });
-    }
-    setPendingAction(null);
-    setSuccessMessage(
-      `KPI (Unit) (${companyUnit}) telah disetujui oleh Director (Approved by Director) dan diteruskan ke HR ICF untuk tahap Validate.`,
-    );
-    setShowSuccess(true);
   };
 
   const handleValidate = () => {
-    persistScopeStatus(
-      { submitted: true, checked: true, directorApproved: true, approved: true, stage: "validated", validatedBy: activeUser.name },
-      "Approve",
-      `HR ICF ${activeUser.name} validated ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`} & auto-created in Measurement -> KPI Tracking`,
-    );
-    if (kpiTab === "group") {
-      const nextChecklist = { ...checklist, kpiGroupValidated: true };
-      setChecklist(nextChecklist);
-      saveKpiValidationChecklist(String(selectedYear), nextChecklist, selectedGroup);
-    }
-    const { ownerIds } = findOwnerAndValidators();
-    if (ownerIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: ownerIds,
-        title: `${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) — ${companyUnit}`} Telah Validated (HR ICF)`,
-        summary: `Pengajuan ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`} Anda telah divalidasi oleh HR ICF (${activeUser.name}) dan otomatis aktif di Measurement → KPI Tracking.`,
-        category: "Approval",
-        moduleName: "KPI",
-        approvalStatus: "Validated",
-        ctaLabel: "Buka KPI Tracking",
-        ctaRoute: "/measurement/kpi-tracking",
-        senderName: activeUser.name,
-        senderRole: "HR ICF",
+    try {
+      transitionKpiBusinessWorkflow({
+        phase: approvalPhase,
+        scopeType,
+        scopeName,
+        actor: activeUser,
+        action: "validate",
+        settingItems: submittedItems,
       });
+      if (approvalPhase === "setting" && kpiTab === "group") {
+        const nextChecklist = { ...checklist, kpiGroupValidated: true };
+        setChecklist(nextChecklist);
+        saveKpiValidationChecklist(String(selectedYear), nextChecklist, selectedGroup);
+      }
+      setBizRefreshTick((t) => t + 1);
+      setPendingAction(null);
+      setSuccessMessage(
+        approvalPhase === "setting"
+          ? `KPI ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated dan otomatis tersedia di Measurement → KPI Tracking.`
+          : `KPI Tracking ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated.`,
+      );
+      setShowSuccess(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Gagal memproses validasi.");
     }
-    setPendingAction(null);
-    setSuccessMessage(
-      `KPI ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated dan otomatis ter-create di Measurement → KPI Tracking.`,
-    );
-    setShowSuccess(true);
   };
 
   const handleCancelValidate = () => {
@@ -1084,44 +1033,23 @@ export function HRSettingKPIPage() {
   };
 
   const handleRevision = (note: string) => {
-    const revRole =
-      approvalStatus === "pending_checker" && canCheckCurrentScope
-        ? "Checker KPI Business"
-        : isDirector
-        ? "Director"
-        : "HR ICF Validator";
-    persistScopeStatus(
-      {
-        submitted: false,
-        checked: false,
-        directorApproved: false,
-        approved: false,
-        stage: "revision",
+    try {
+      transitionKpiBusinessWorkflow({
+        phase: approvalPhase,
+        scopeType,
+        scopeName,
+        actor: activeUser,
+        action: "revision",
         revisionNote: note,
-        revisionBy: activeUser.name,
-        revisionRole: revRole,
-        revisionDate: formatTodayDDMMYYYY(),
-      },
-      "Reject",
-      `${activeUser.name} requested revision on ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`}: ${note}`,
-    );
-    const { ownerIds } = findOwnerAndValidators();
-    if (ownerIds.length > 0) {
-      pushEmployeeNotification({
-        employeeIds: ownerIds,
-        title: `Revisi Diminta pada ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) — ${companyUnit}`}`,
-        summary: `${activeUser.name} meminta revisi pada pengajuan ${kpiTab === "group" ? "KPI (Group)" : `KPI (Unit) ${companyUnit}`}.${note ? ` Catatan: ${note}` : ""}`,
-        category: "Approval",
-        moduleName: "KPI",
-        approvalStatus: "Revision",
-        ctaLabel: "Perbaiki KPI Setting",
-        ctaRoute: kpiTab === "group" ? "/setting/kpi/corporate" : "/setting/kpi/corporate-unit",
-        senderName: activeUser.name,
+        settingItems: submittedItems,
       });
+      setBizRefreshTick((t) => t + 1);
+      setShowRevisionModal(false);
+      setSuccessMessage(`Permintaan revisi telah dikirim ke penyusun KPI ${kpiTab === "group" ? "(Group)" : "(Unit)"}.`);
+      setShowSuccess(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Gagal meminta revisi.");
     }
-    setShowRevisionModal(false);
-    setSuccessMessage(`Permintaan revisi telah dikirim ke penyusun KPI ${kpiTab === "group" ? "(Group)" : "(Unit)"}.`);
-    setShowSuccess(true);
   };
 
   const handleExport = () => {
@@ -1182,7 +1110,6 @@ export function HRSettingKPIPage() {
       return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 text-gray-500 text-xs font-bold">Belum Ada Pengajuan</span>;
     }
     if (approvalStatus === "approved") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-green-100 text-green-700 text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" />Validated (HR ICF)</span>;
-    if (approvalStatus === "director_approved") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-100 text-blue-700 text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" />Approved by Director · Pending HR ICF Validate</span>;
     if (approvalStatus === "revision") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100 text-orange-700 text-xs font-bold"><RotateCcw className="w-3.5 h-3.5" />Revision Requested</span>;
     if (approvalStatus === "pending_checker") {
       return (
@@ -1191,9 +1118,16 @@ export function HRSettingKPIPage() {
         </span>
       );
     }
+    if (approvalStatus === "pending_ap1" || approvalStatus === "pending_ap2") {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
+          <UserCheck className="w-3.5 h-3.5" /> Pending {approvalStatus === "pending_ap1" ? "Approval 1" : "Approval 2"}
+        </span>
+      );
+    }
     return (
       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-700 text-xs font-bold">
-        {kpiTab === "group" ? "Checked · Pending HR ICF Validate" : "Checked · Pending Director Approve"}
+        Submitted · Pending HR ICF Validate
       </span>
     );
   };
@@ -1206,6 +1140,35 @@ export function HRSettingKPIPage() {
           <p className="text-gray-500 text-sm">2026 Performance Appraisal — KPI Configuration &amp; Approval</p>
 
         </div>
+      </div>
+
+      <div className="inline-flex w-fit rounded-xl border border-slate-200 bg-slate-50 p-1">
+        {([
+          ["setting", "KPI Setting"],
+          ["measurement", "KPI Tracking"],
+        ] as const).map(([phase, label]) => (
+          <button
+            key={phase}
+            type="button"
+            onClick={() => {
+              setApprovalPhase(phase);
+              if (typeof window !== "undefined") {
+                const url = new URL(window.location.href);
+                if (phase === "measurement") url.searchParams.set("phase", "tracking");
+                else url.searchParams.delete("phase");
+                window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+              }
+              setBizRefreshTick((tick) => tick + 1);
+            }}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
+              approvalPhase === phase
+                ? "bg-white text-[#1A284F] shadow-sm"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {/* Filters */}
@@ -1255,21 +1218,29 @@ export function HRSettingKPIPage() {
         <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center gap-2 flex-wrap shadow-2xs">
           <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Alur Approval:</span>
           {(() => {
-            const isCheckedDone = approvalStatus !== "pending_checker" && approvalStatus !== "revision";
-            const isDirDone = approvalStatus === "director_approved" || approvalStatus === "approved";
+            const isCheckedDone = Boolean(currentScopeStatus?.checked);
+            const isAp1Done = Boolean(currentScopeStatus?.ap1Approved);
+            const isAp2Done = Boolean(currentScopeStatus?.ap2Approved);
             const isValDone = approvalStatus === "approved";
+            const chain = kpiTab === "gm"
+              ? resolveKpiUnitApproverChain(companyUnit, currentScopeStatus)
+              : undefined;
             const steps =
               kpiTab === "group"
                 ? [
                     { label: "Submitted", done: true, active: false, sub: currentScopeStatus?.submittedBy },
-                    { label: "Checker (Checked)", done: isCheckedDone, active: approvalStatus === "pending_checker", sub: currentScopeStatus?.checkedBy },
-                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "pending", sub: currentScopeStatus?.validatedBy },
+                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
                   ]
                 : [
                     { label: "Submitted", done: true, active: false, sub: currentScopeStatus?.submittedBy },
                     { label: "Checker (Checked)", done: isCheckedDone, active: approvalStatus === "pending_checker", sub: currentScopeStatus?.checkedBy },
-                    { label: "Director (Approve)", done: isDirDone, active: approvalStatus === "pending", sub: currentScopeStatus?.directorApprovedBy },
-                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "director_approved", sub: currentScopeStatus?.validatedBy },
+                    ...(chain?.hasAp1
+                      ? [{ label: chain.sameAp1Ap2 ? "AP1/AP2 (Approve)" : "AP1 (Approve)", done: isAp1Done, active: approvalStatus === "pending_ap1", sub: currentScopeStatus?.ap1ApprovedBy }]
+                      : []),
+                    ...(chain?.hasAp2 && !chain.sameAp1Ap2
+                      ? [{ label: "AP2 (Approve)", done: isAp2Done, active: approvalStatus === "pending_ap2", sub: currentScopeStatus?.ap2ApprovedBy }]
+                      : []),
+                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
                   ];
             return steps.map((st, idx) => (
               <React.Fragment key={st.label}>
@@ -1396,16 +1367,8 @@ export function HRSettingKPIPage() {
                   <ShieldCheck className="w-4 h-4 text-teal-600" /> Menunggu Pemeriksaan Checker
                 </span>
               )
-            ) : isPureChecker ? null : isDirector && kpiTab === "gm" ? (
-              // Untuk Role Director pada tab KPI (Unit): bertindak sebagai Approver (bukan Validator)
-              approvalStatus === "approved" ? null : approvalStatus === "director_approved" ? (
-                <button
-                  onClick={() => setShowCancelValidate(true)}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold border-2 border-red-400 text-red-600 hover:bg-red-50 transition-colors"
-                >
-                  <X className="w-4 h-4" /> Cancel Approve
-                </button>
-              ) : (
+            ) : approvalStatus === "pending_ap1" || approvalStatus === "pending_ap2" ? (
+              canApproveCurrentStage ? (
                 <>
                   <button
                     onClick={() => setShowRevisionModal(true)}
@@ -1417,21 +1380,18 @@ export function HRSettingKPIPage() {
                     onClick={() => setPendingAction("approve")}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#243869] transition-colors"
                   >
-                    <CheckCircle2 className="w-4 h-4" /> Approve
+                    <CheckCircle2 className="w-4 h-4" /> Approve {approvalStatus === "pending_ap1" ? "AP1" : "AP2"}
                   </button>
                 </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200">
+                  <UserCheck className="w-4 h-4 text-blue-600" /> Menunggu {approvalStatus === "pending_ap1" ? "Approval 1" : "Approval 2"}
+                </span>
               )
             ) : approvalStatus === "approved" ? (
-              isValidator && (
-                <button
-                  onClick={() => setShowCancelValidate(true)}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold border-2 border-red-400 text-red-600 hover:bg-red-50 transition-colors"
-                >
-                  <X className="w-4 h-4" /> Cancel Validate
-                </button>
-              )
+              null
             ) : (
-              isValidator && (kpiTab === "group" || approvalStatus === "director_approved") && (
+              canValidateCurrentScope && (
                 <>
                   <button
                     onClick={() => setShowRevisionModal(true)}
@@ -1457,7 +1417,35 @@ export function HRSettingKPIPage() {
           </div>
         </div>
 
-        {kpiTab === "group" && selectedYear === CURRENT_YEAR ? (() => {
+        {approvalPhase === "measurement" && selectedYear === CURRENT_YEAR ? (
+          hasSubmittedData ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50/60 px-4 py-3 text-xs text-cyan-900">
+                <span className="font-bold">Bulan diajukan:</span>
+                {(currentScopeStatus?.submittedMonths ?? trackingSnapshot.months.map((month) => month.label)).map((month) => (
+                  <span key={month} className="rounded-full border border-cyan-200 bg-white px-2.5 py-1 font-semibold">
+                    {month}
+                  </span>
+                ))}
+              </div>
+              <KPITableView
+                kpiItems={submittedItems as unknown as KPIItem[]}
+                months={trackingSnapshot.months}
+                cells={trackingSnapshot.cellsMap}
+                ownerEmployeeId={trackingScopeKey}
+              />
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center gap-2 py-16 rounded-xl border border-dashed border-gray-200 bg-gray-50/50 text-center px-6">
+              <p className="text-sm font-bold text-gray-500">
+                Belum ada pengajuan KPI Tracking — {scopeName}
+              </p>
+              <p className="text-xs text-gray-400">
+                Data tracking akan tampil setelah Owner atau delegasi aktif melakukan Submit.
+              </p>
+            </div>
+          )
+        ) : kpiTab === "group" && selectedYear === CURRENT_YEAR ? (() => {
           const groupSubmitted = Boolean(currentScopeStatus?.submitted);
           const groupItems = submittedItems;
           return groupSubmitted && groupItems.length > 0 ? (
@@ -1557,23 +1545,19 @@ export function HRSettingKPIPage() {
               <ShieldCheck className="w-7 h-7 text-teal-600" />
             </div>
             <h3 className="text-lg font-bold text-gray-900 text-center mb-1">
-              Konfirmasi Checked — {kpiTab === "group" ? "KPI (Group)" : "KPI (Unit)"}
+              Konfirmasi Checked — KPI (Unit)
             </h3>
             <p className="text-sm text-gray-500 text-center mb-1">
-              Anda akan menandai pengajuan <span className="font-semibold text-gray-800">{kpiTab === "group" ? "KPI (Group)" : "KPI (Unit)"}</span> sebagai <span className="font-semibold text-teal-700">Checked</span> untuk:
+              Anda akan menandai pengajuan <span className="font-semibold text-gray-800">KPI (Unit)</span> sebagai <span className="font-semibold text-teal-700">Checked</span> untuk:
             </p>
             <p className="text-sm font-semibold text-[#1A284F] text-center mb-6">
-              {kpiTab === "group" ? selectedGroup : companyUnit} · {selectedYear}
+              {companyUnit} · {selectedYear}
             </p>
             <div className="flex items-start gap-3 px-4 py-3 bg-teal-50 border border-teal-200 rounded-xl mb-6">
               <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
               <p className="text-xs text-teal-900 leading-relaxed">
-                Setelah dikonfirmasi <span className="font-bold">Checked</span> oleh Checker, pengajuan ini akan otomatis diteruskan ke{" "}
-                {kpiTab === "group" ? (
-                  <><span className="font-bold">HR ICF</span> untuk tahap <span className="font-bold">Validate</span>.</>
-                ) : (
-                  <><span className="font-bold">Director</span> untuk tahap <span className="font-bold">Approve</span>.</>
-                )}
+                Setelah dikonfirmasi <span className="font-bold">Checked</span>, pengajuan diteruskan berurutan ke{" "}
+                <span className="font-bold">AP1/AP2 milik Owner KPI Unit</span>, lalu ke HR ICF untuk Validate.
               </p>
             </div>
             <div className="flex gap-3">
@@ -1606,18 +1590,22 @@ export function HRSettingKPIPage() {
               <CheckCircle2 className="w-7 h-7 text-green-600" />
             </div>
             <h3 className="text-lg font-bold text-gray-900 text-center mb-1">
-              {isDirector && kpiTab === "gm" ? "Approve KPI (Unit) Setting" : `Validate KPI ${kpiTab === "group" ? "(Group)" : "(Unit)"} Setting`}
+              {canApproveCurrentStage
+                ? `Approve ${workflowStage === "pending_ap1" ? "AP1" : "AP2"} — KPI (Unit) ${approvalPhase === "setting" ? "Setting" : "Tracking"}`
+                : `Validate KPI ${kpiTab === "group" ? "(Group)" : "(Unit)"} ${approvalPhase === "setting" ? "Setting" : "Tracking"}`}
             </h3>
             <p className="text-sm text-gray-500 text-center mb-1">
-              You are about to {isDirector && kpiTab === "gm" ? "approve" : "validate"} the <span className="font-semibold text-gray-800">{kpiTab === "group" ? "KPI (Group)" : "KPI (Unit)"}</span> setting for
+              Anda akan {canApproveCurrentStage ? "menyetujui" : "memvalidasi"} <span className="font-semibold text-gray-800">{kpiTab === "group" ? "KPI (Group)" : "KPI (Unit)"}</span> untuk
             </p>
-            <p className="text-sm font-semibold text-[#1A284F] text-center mb-6">{companyUnit} · {selectedYear}</p>
+            <p className="text-sm font-semibold text-[#1A284F] text-center mb-6">{scopeName} · {selectedYear}</p>
             <div className="flex items-start gap-3 px-4 py-3 bg-green-50 border border-green-200 rounded-xl mb-6">
               <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0 mt-0.5" />
               <p className="text-xs text-green-800">
-                {isDirector && kpiTab === "gm"
-                  ? <>Setelah disetujui oleh Director (<span className="font-bold">Approved by Director</span>), KPI (Unit) ini akan diteruskan ke <span className="font-bold">HR ICF</span> untuk tahap <span className="font-bold">Validate</span>.</>
-                  : <>Once validated by HR ICF, this KPI setting will be marked as <span className="font-bold">Validated</span> and auto-created in Measurement → KPI Tracking.</>}
+                {canApproveCurrentStage
+                  ? <>Setelah tahap ini selesai, KPI (Unit) diteruskan ke tahap berikutnya dalam rantai <span className="font-bold">AP1/AP2</span>, kemudian ke <span className="font-bold">HR ICF Validate</span>.</>
+                  : approvalPhase === "setting"
+                  ? <>Once validated by HR ICF, this KPI setting will be marked as <span className="font-bold">Validated</span> and auto-created in Measurement → KPI Tracking.</>
+                  : <>Setelah divalidasi oleh HR ICF, bulan tracking yang diajukan akan berstatus <span className="font-bold">Validated</span> dan terkunci.</>}
               </p>
             </div>
             <div className="flex gap-3">
@@ -1625,12 +1613,12 @@ export function HRSettingKPIPage() {
                 Cancel
               </button>
               <button
-                onClick={isDirector && kpiTab === "gm" ? handleDirectorApprove : handleValidate}
+                onClick={canApproveCurrentStage ? handleDirectorApprove : handleValidate}
                 className={`flex-1 py-2.5 rounded-full text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
-                  isDirector && kpiTab === "gm" ? "bg-[#1A284F] hover:bg-[#243869]" : "bg-green-600 hover:bg-green-700"
+                  canApproveCurrentStage ? "bg-[#1A284F] hover:bg-[#243869]" : "bg-green-600 hover:bg-green-700"
                 }`}
               >
-                <CheckCircle2 className="w-4 h-4" /> {isDirector && kpiTab === "gm" ? "Confirm Approve" : "Confirm Validate"}
+                <CheckCircle2 className="w-4 h-4" /> {canApproveCurrentStage ? "Confirm Approve" : "Confirm Validate"}
               </button>
             </div>
           </div>

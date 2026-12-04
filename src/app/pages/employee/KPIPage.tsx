@@ -43,12 +43,15 @@ import {
 import { EXCEL_THEME, exportStyledXLSX, inferSystemCellStyle, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../utils/excelUtils";
 import {
   buildEmployeeIdMatchSet,
+  fetchBusinessKpiLive,
+  fetchBusinessKpiTrackingLive,
   fetchEmployeeKpiSettingsLive,
   fetchEmployeeKpiTrackingLive,
   fetchEmployeeWorkflowRecordsLive,
   loadPersistedState,
   mergeKvMapRecord,
   readEmployeeKpiSettingSlice,
+  refreshKvKeysFromBackend,
   safeGetLocalRaw,
   safeSetLocalJson,
   savePersistedState,
@@ -60,6 +63,8 @@ import { DELEGATION_EVENT, getReceivedWorkspaceDelegations, type DelegationAcces
 import { DelegatedWorkspaceBanner } from "../../components/approval/DelegatedWorkspaceBanner";
 import {
   getActiveUser,
+  getAllowedKpiBusinessGroupsForUser,
+  getAllowedKpiBusinessUnitsForUser,
   getGroupCompaniesForUnit,
   getGroupNameForUnit,
   isDirectorRoleOrGrouping,
@@ -82,6 +87,20 @@ import {
 } from "../shared/appraisalWorkflowStore";
 import { getActiveAppraisalYear, loadLiveModuleActivationList } from "../hr/ModuleActivation";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import {
+  cancelSubmittedKpiBusinessWorkflow,
+  getBusinessKpiMonthStatuses,
+  loadBusinessKpiTrackingSnapshot,
+  loadKpiBusinessStatus,
+  makeKpiBusinessSettingScopeKey,
+  makeKpiBusinessTrackingScopeKey,
+  resolveEffectiveKpiBusinessStage,
+  resolveKpiUnitApproverChain,
+  saveBusinessKpiTrackingSnapshot,
+  submitKpiBusinessWorkflow,
+  type KpiBusinessScopeType,
+} from "../../store/kpiBusinessWorkflowStore";
+import { getMasterUnitsByGroupUidOrName } from "../hr/settings/masterCompanyStore";
 import {
   cancelOwnKpiTrackingEditRequest,
   completeKpiTrackingEditSession,
@@ -4638,6 +4657,7 @@ const BUSINESS_KPI_ITEMS: KPIItem[] = [
 function KPIWorkspace({
   ownerOverride,
   forcedTab,
+  businessTarget,
   delegationAccess,
   actorName,
   hideHeader,
@@ -4645,6 +4665,7 @@ function KPIWorkspace({
 }: {
   ownerOverride?: ManagedUser;
   forcedTab?: "business" | "personal";
+  businessTarget?: { scopeType: KpiBusinessScopeType; scopeName: string };
   delegationAccess?: DelegationAccess;
   actorName?: string;
   hideHeader?: boolean;
@@ -4661,43 +4682,91 @@ function KPIWorkspace({
   }, [location.pathname]);
   const actorUser = getActiveUser();
   const activeUser = ownerOverride ?? actorUser;
+  const isDelegated = normalizeEmployeeId(activeUser.employeeId) !== normalizeEmployeeId(actorUser.employeeId);
+  const effectiveActorLabel = isDelegated
+    ? `${actorName || actorUser.name} | atas nama ${activeUser.name}`
+    : (actorName || actorUser.name);
   const canCreate = !delegationAccess || Boolean(delegationAccess.create);
   const canEdit = !delegationAccess || Boolean(delegationAccess.edit);
   const canDelete = !delegationAccess || Boolean(delegationAccess.delete);
   const canSubmit = canCreate || canEdit;
   const isViewOnly = Boolean(delegationAccess && !canCreate && !canEdit && !canDelete);
 
-  const isDirectorMode = isDirectorRoleOrGrouping(activeUser);
-  const isGmMode = !isDirectorMode && activeUser.role === "GM";
-  const hasDualKpiTabs = !forcedTab && (isDirectorMode || isGmMode);
+  const isDirectorMode = businessTarget
+    ? businessTarget.scopeType === "group"
+    : isDirectorRoleOrGrouping(activeUser);
+  const isGmMode = businessTarget
+    ? businessTarget.scopeType === "unit"
+    : (!isDirectorMode && activeUser.role === "GM");
+  const hasDualKpiTabs = !forcedTab && !businessTarget && false;
   const [directorKpiTabState, setDirectorKpiTab] = useState<"business" | "personal">(forcedTab ?? "business");
   const directorKpiTab = forcedTab ?? directorKpiTabState;
-  const isBusinessWorkspace = forcedTab ? forcedTab === "business" : (hasDualKpiTabs && directorKpiTab === "business");
+  const isBusinessWorkspace = Boolean(businessTarget) || (forcedTab ? forcedTab === "business" : (hasDualKpiTabs && directorKpiTab === "business"));
 
-  const groupName = getGroupNameForUnit(activeUser.company);
-  const groupUnits = getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits);
-  const businessScopeKey = isDirectorMode ? `group:${groupName}` : `unit:${activeUser.company}`;
+  const effectiveBizScopeType: KpiBusinessScopeType = businessTarget?.scopeType ?? (isDirectorMode ? "group" : "unit");
+  const effectiveBizScopeName: string =
+    businessTarget?.scopeName ?? (effectiveBizScopeType === "group" ? getGroupNameForUnit(activeUser.company) : activeUser.company);
+  const groupName = effectiveBizScopeType === "group" ? effectiveBizScopeName : getGroupNameForUnit(effectiveBizScopeName);
+  const groupUnits = (() => {
+    const dyn = getMasterUnitsByGroupUidOrName(groupName);
+    return dyn.length > 0 ? dyn : getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits);
+  })();
+  const businessSettingScopeKey = makeKpiBusinessSettingScopeKey(effectiveBizScopeType, effectiveBizScopeName);
+  const businessScopeKey = makeKpiBusinessTrackingScopeKey(effectiveBizScopeType, effectiveBizScopeName);
+  const effectiveDataOwnerKey = isBusinessWorkspace ? businessScopeKey : activeUser.employeeId;
+
   const isRsupPersonalWorkspace = !isBusinessWorkspace && isRsupGroupCompanyUnit(activeUser.company);
   const canActorTrackRsupSectionA = isRsupPersonalWorkspace && canEditOrTrackRsupSectionA(activeUser, actorUser, "measurement");
   const readOnlyPersonalSectionA = isRsupPersonalWorkspace && !canActorTrackRsupSectionA;
   const maskConfidentialNetProfit = isRsupPersonalWorkspace && !canViewerSeeConfidentialNetProfit(actorUser, "measurement");
   const suppressPersonalSectionARca = isRsupPersonalWorkspace && !isRsupOperationalDirectorUser(activeUser);
 
+  const readBusinessSubmitState = (monthsList: MonthEntry[]): { submitted: boolean; submittedDate: string } => {
+    const rec = loadKpiBusinessStatus("measurement", businessSettingScopeKey);
+    if (!rec.submitted || rec.stage === "revision") {
+      return { submitted: false, submittedDate: rec.submittedDate || "" };
+    }
+    if (monthsList.length === 0) {
+      return { submitted: false, submittedDate: "" };
+    }
+    const valSet = new Set(rec.validatedMonths ?? []);
+    const subSet = new Set(rec.submittedMonths ?? []);
+    if (rec.approved || rec.stage === "validated") {
+      const hasNewUnvalidated = monthsList.some((m) => !valSet.has(m.label));
+      return { submitted: !hasNewUnvalidated, submittedDate: rec.submittedDate || "" };
+    }
+    const hasNewUnsubmitted =
+      subSet.size > 0 && monthsList.some((m) => !subSet.has(m.label) && !valSet.has(m.label));
+    return { submitted: !hasNewUnsubmitted, submittedDate: rec.submittedDate || "" };
+  };
+
   const [view, setView] = useState<PageView>(() => (isViewOnly ? "preview" : "input"));
-  const [months, setMonths] = useState<MonthEntry[]>(() => loadKPITracking(activeUser.employeeId).months);
+  const [months, setMonths] = useState<MonthEntry[]>(() =>
+    isBusinessWorkspace
+      ? loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey).months
+      : loadKPITracking(activeUser.employeeId).months,
+  );
   const hasUserMutatedTrackingRef = useRef(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
-  const [submitted, setSubmitted] = useState(() => loadSubmitState(activeUser.employeeId).submitted);
-  const [submittedDate, setSubmittedDate] = useState(() => loadSubmitState(activeUser.employeeId).submittedDate);
+  const [submitted, setSubmitted] = useState(() =>
+    isBusinessWorkspace
+      ? readBusinessSubmitState(loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey).months).submitted
+      : loadSubmitState(activeUser.employeeId).submitted,
+  );
+  const [submittedDate, setSubmittedDate] = useState(() =>
+    isBusinessWorkspace
+      ? readBusinessSubmitState(loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey).months).submittedDate
+      : loadSubmitState(activeUser.employeeId).submittedDate,
+  );
   const [showEditRequest, setShowEditRequest] = useState(false);
   const [showEditRequestSuccess, setShowEditRequestSuccess] = useState(false);
   const [showCancelSubmitConfirm, setShowCancelSubmitConfirm] = useState(false);
   const [activeEditRequest, setActiveEditRequest] = useState(() => getLatestKpiTrackingEditForEmployee(activeUser.employeeId));
   const [rcaMap, setRcaMap] = useState<RCAMap>({});
   const [storedRCAStatus, setStoredRCAStatus] = useState<Record<string, RCAStatus>>(() =>
-    buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId))
+    buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey))
   );
   const [pendingRCA, setPendingRCA] = useState<PendingRCA | null>(null);
   const [viewingRCA, setViewingRCA] = useState<{ rcaKey: string; secondaryKey: string; kpiName: string; monthLabel: string } | null>(null);
@@ -4706,11 +4775,16 @@ function KPIWorkspace({
   const [, setWfRefreshTick] = useState(0);
   React.useEffect(() => {
     const sync = () => {
-      setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId)));
-      const st = loadSubmitState(activeUser.employeeId);
+      setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey)));
+      const curMonths = isBusinessWorkspace
+        ? loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey).months
+        : loadKPITracking(activeUser.employeeId).months;
+      const st = isBusinessWorkspace
+        ? readBusinessSubmitState(curMonths.length > 0 ? curMonths : months)
+        : loadSubmitState(activeUser.employeeId);
       setSubmitted(st.submitted);
       setSubmittedDate(st.submittedDate);
-      setEvidenceFiles(loadEvidenceFiles(activeUser.employeeId));
+      setEvidenceFiles(loadEvidenceFiles(effectiveDataOwnerKey));
       const ol = readOpenLockState();
       setOpenLockRequested(ol.requested);
       setOpenLockApproved(ol.approved);
@@ -4719,10 +4793,18 @@ function KPIWorkspace({
       setOpenLockApprovedUntil(ol.approvedUntil);
       setActiveEditRequest(getLatestKpiTrackingEditForEmployee(activeUser.employeeId));
       if (!hasUserMutatedTrackingRef.current) {
-        const latestSnap = loadKPITracking(activeUser.employeeId);
-        if (latestSnap.months.length > 0) {
-          setMonths(latestSnap.months);
-          setCellsMap(latestSnap.cellsMap);
+        if (isBusinessWorkspace) {
+          const latestBizSnap = loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey);
+          if (latestBizSnap.months.length > 0) {
+            setMonths(latestBizSnap.months);
+            setBusinessCellsMap(latestBizSnap.cellsMap);
+          }
+        } else {
+          const latestSnap = loadKPITracking(activeUser.employeeId);
+          if (latestSnap.months.length > 0) {
+            setMonths(latestSnap.months);
+            setCellsMap(latestSnap.cellsMap);
+          }
         }
       }
       setWfRefreshTick((v) => v + 1);
@@ -4745,7 +4827,7 @@ function KPIWorkspace({
       window.removeEventListener(KPI_TRACKING_EDIT_EVENT, sync);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUser.employeeId]);
+  }, [activeUser.employeeId, isBusinessWorkspace, businessScopeKey, businessSettingScopeKey]);
 
   // Deadline lock flow (tersinkron ke pa_open_lock_requests_v1 di Supabase)
   const [showOpenLockModal, setShowOpenLockModal] = useState(false);
@@ -4787,15 +4869,28 @@ function KPIWorkspace({
   const wfMeasurementRec = (() => {
     return findBestWorkflowRecordForEmployee(loadWorkflowRecords(), activeUser.employeeId, "KPI", "measurement", "2026");
   })();
-  const hasAtLeastOneRealApprover = Boolean(
-    wfMeasurementRec &&
-      ((wfMeasurementRec.decisions.checker?.status &&
-        wfMeasurementRec.decisions.checker.status !== "Revision" &&
-        wfMeasurementRec.decisions.checker.status !== "Bypassed") ||
-        (wfMeasurementRec.decisions.approver1?.status && wfMeasurementRec.decisions.approver1.status !== "Revision") ||
-        (wfMeasurementRec.decisions.approver2?.status && wfMeasurementRec.decisions.approver2.status !== "Revision") ||
-        (wfMeasurementRec.decisions.validator?.status && wfMeasurementRec.decisions.validator.status !== "Revision")),
-  );
+  const bizTrackingStatusRec = isBusinessWorkspace
+    ? loadKpiBusinessStatus("measurement", businessSettingScopeKey)
+    : undefined;
+  const hasAtLeastOneRealApprover = isBusinessWorkspace
+    ? effectiveBizScopeType === "group"
+      ? Boolean(bizTrackingStatusRec?.approved)
+      : Boolean(
+          bizTrackingStatusRec?.checked ||
+            bizTrackingStatusRec?.ap1Approved ||
+            bizTrackingStatusRec?.ap2Approved ||
+            bizTrackingStatusRec?.directorApproved ||
+            bizTrackingStatusRec?.approved,
+        )
+    : Boolean(
+        wfMeasurementRec &&
+          ((wfMeasurementRec.decisions.checker?.status &&
+            wfMeasurementRec.decisions.checker.status !== "Revision" &&
+            wfMeasurementRec.decisions.checker.status !== "Bypassed") ||
+            (wfMeasurementRec.decisions.approver1?.status && wfMeasurementRec.decisions.approver1.status !== "Revision") ||
+            (wfMeasurementRec.decisions.approver2?.status && wfMeasurementRec.decisions.approver2.status !== "Revision") ||
+            (wfMeasurementRec.decisions.validator?.status && wfMeasurementRec.decisions.validator.status !== "Revision")),
+      );
 
   // Sesuaikan penguncian KPI Tracking dengan tanggal aktual yang di-setup di Module Activation (/hr/modules)
   const kpiSettingGate = (() => {
@@ -4836,8 +4931,37 @@ function KPIWorkspace({
   // Live-hydrate status Workflow (`pa_workflow_documents`), KPI Setting (`pa_kpi_settings`), & KPI Tracking (`pa_kpi_trackings`)
   // langsung per-karyawan dari Supabase (bebas limit 1.000 baris PostgREST & sinkron lintas browser/perangkat)
   React.useEffect(() => {
-    if (!activeUser.employeeId) return;
     let cancelled = false;
+    if (isBusinessWorkspace) {
+      void Promise.all([
+        fetchBusinessKpiLive(businessSettingScopeKey),
+        fetchBusinessKpiTrackingLive<MonthEntry>(businessScopeKey),
+        refreshKvKeysFromBackend([
+          "pa_kpi_business_status_v1",
+          "pa_kpi_business_tracking_status_v1",
+          "pa_kpi_business_by_scope_v1",
+          "kpi_evidence_files_by_emp_v1",
+        ]),
+      ]).then(([, remoteBizTrk]) => {
+        if (cancelled) return;
+        if (remoteBizTrk && !hasUserMutatedTrackingRef.current) {
+          if (remoteBizTrk.months.length > 0) setMonths(remoteBizTrk.months);
+          if (Object.keys(remoteBizTrk.cellsMap).length > 0) setBusinessCellsMap(remoteBizTrk.cellsMap);
+        }
+        const st = readBusinessSubmitState(
+          remoteBizTrk && remoteBizTrk.months.length > 0 ? remoteBizTrk.months : months,
+        );
+        setSubmitted(st.submitted);
+        setSubmittedDate(st.submittedDate);
+        setEvidenceFiles(loadEvidenceFiles(effectiveDataOwnerKey));
+        setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey)));
+        setWfRefreshTick((t) => t + 1);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!activeUser.employeeId) return;
     void Promise.all([
       fetchEmployeeWorkflowRecordsLive(activeUser.employeeId),
       fetchEmployeeKpiSettingsLive(activeUser.employeeId),
@@ -4859,24 +4983,17 @@ function KPIWorkspace({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUser.employeeId]);
+  }, [activeUser.employeeId, isBusinessWorkspace, businessScopeKey, businessSettingScopeKey]);
 
   const isBusinessSettingApproved = (() => {
-    try {
-      const raw = safeGetLocalRaw("pa_kpi_business_status_v1");
-      const map = raw ? (JSON.parse(raw) as Record<string, { approved?: boolean }>) : {};
-      const key = isDirectorMode ? `corporate-${groupName}` : `unit-${activeUser.company}`;
-      return Boolean(map[key]?.approved);
-    } catch {
-      return false;
-    }
+    const st = loadKpiBusinessStatus("setting", businessSettingScopeKey);
+    return Boolean(st.approved || st.stage === "validated");
   })();
   const storedBusinessSettings = (() => {
     try {
       const raw = safeGetLocalRaw("pa_kpi_business_by_scope_v1");
       const map = raw ? (JSON.parse(raw) as Record<string, Array<Record<string, unknown>>>) : {};
-      const key = isDirectorMode ? `corporate-${groupName}` : `unit-${activeUser.company}`;
-      return map[key] ?? [];
+      return map[businessSettingScopeKey] ?? [];
     } catch {
       return [];
     }
@@ -4903,7 +5020,9 @@ function KPIWorkspace({
     try {
       const mods = loadLiveModuleActivationList(
         getActiveAppraisalYear(),
-        isBusinessWorkspace && isDirectorMode ? groupName : activeUser.company,
+        isBusinessWorkspace
+          ? (effectiveBizScopeType === "group" ? effectiveBizScopeName : effectiveBizScopeName)
+          : activeUser.company,
       );
       return mods.find(
         (m) =>
@@ -5027,6 +5146,10 @@ function KPIWorkspace({
   const unsubmittedTrackedMonths = months
     .map((m) => m.label)
     .filter((lbl) => {
+      if (isBusinessWorkspace) {
+        const rec = loadKpiBusinessStatus("measurement", businessSettingScopeKey);
+        return !(rec.validatedMonths ?? []).includes(lbl);
+      }
       const wf = findBestWorkflowRecordForEmployee(loadWorkflowRecords(), activeUser.employeeId, "KPI", "measurement", "2026");
       return !(wf?.validatedMonths ?? []).includes(lbl);
     });
@@ -5059,16 +5182,23 @@ function KPIWorkspace({
 
   React.useEffect(() => {
     hasUserMutatedTrackingRef.current = false;
+    if (isBusinessWorkspace) {
+      const bizSnap = loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey);
+      setMonths(bizSnap.months);
+      setBusinessCellsMap(bizSnap.cellsMap);
+      return;
+    }
     const snap = loadKPITracking(activeUser.employeeId);
     setMonths(snap.months);
     setCellsMap(snap.cellsMap);
-  }, [activeUser.employeeId]);
+  }, [activeUser.employeeId, isBusinessWorkspace, businessScopeKey]);
 
   // Persist months + cells to Supabase backend per owner employee
   React.useEffect(() => {
     if (!hasUserMutatedTrackingRef.current) return;
+    if (isBusinessWorkspace) return;
     saveKPITracking({ months, cellsMap }, activeUser);
-  }, [months, cellsMap, activeUser.employeeId]);
+  }, [months, cellsMap, activeUser.employeeId, isBusinessWorkspace]);
 
   // Pastikan nilai sel Target pada setiap bulan yang sudah ada selalu sinkron 100% dengan Monthly Target di KPI Setting
   React.useEffect(() => {
@@ -5108,23 +5238,24 @@ function KPIWorkspace({
 
   // Persist submitted state per owner employee
   React.useEffect(() => {
+    if (isBusinessWorkspace) return;
     saveSubmitState(submitted, submittedDate, activeUser.employeeId);
-  }, [submitted, submittedDate, activeUser.employeeId]);
+  }, [submitted, submittedDate, activeUser.employeeId, isBusinessWorkspace]);
 
-  const [evidenceFiles, setEvidenceFiles] = useState<EvidenceFile[]>(() => loadEvidenceFiles(activeUser.employeeId));
+  const [evidenceFiles, setEvidenceFiles] = useState<EvidenceFile[]>(() => loadEvidenceFiles(effectiveDataOwnerKey));
   const [previewOwnerEvidence, setPreviewOwnerEvidence] = useState<EvidenceFile | null>(null);
 
   // Simpan evidence di luar state updater (menghindari setState saat render & event sinkronisasi yang menimpa list)
   const addEvidence = (files: EvidenceFile[]) => {
     const merged = [...evidenceFiles, ...files].filter((f, i, arr) => arr.findIndex((x) => x.id === f.id) === i);
     setEvidenceFiles(merged);
-    saveEvidenceFiles(merged, activeUser.employeeId);
+    saveEvidenceFiles(merged, effectiveDataOwnerKey);
   };
 
   const removeEvidence = (id: string) => {
     const next = evidenceFiles.filter((f) => f.id !== id);
     setEvidenceFiles(next);
-    saveEvidenceFiles(next, activeUser.employeeId);
+    saveEvidenceFiles(next, effectiveDataOwnerKey);
   };
 
   const updateCell = (monthId: string, key: CellKey, val: string) => {
@@ -5139,7 +5270,8 @@ function KPIWorkspace({
     if (suppressPersonalSectionARca && (kpi.section || "A").toUpperCase() === "A") return;
     const month = months.find((m) => m.id === monthId);
     if (month && isMonthBlockedForKpi(kpi, month.label)) return;
-    const mCells = { ...(month?.cells ?? {}), ...(cellsMap[monthId] ?? {}) };
+    const activeSourceMap = isBusinessWorkspace ? businessCellsMap : cellsMap;
+    const mCells = { ...(month?.cells ?? {}), ...(activeSourceMap[monthId] ?? {}) };
     const getRaw = (idx: number) => mCells[ck(kpi.no, idx)] ?? "";
     const effectiveSubIdx =
       subIdx ?? kpi.subRows.findIndex((s) => Boolean(s.compute && s.compute.type !== "avg"));
@@ -5178,15 +5310,15 @@ function KPIWorkspace({
       }
     } else {
       // Called from cell blur — use lowest achievement across all computed sub-rows
-      const lowest = getLowestAchievement(kpi, monthId, cellsMap);
+      const lowest = getLowestAchievement(kpi, monthId, activeSourceMap);
       if (lowest === null || lowest >= 100) return;
       achievementPct = lowest;
       const tIdx = kpi.subRows.findIndex((s) => !s.compute && s.label.toLowerCase().startsWith("target"));
       target = tIdx >= 0
-        ? (cellsMap[monthId]?.[ck(kpi.no, tIdx)] ?? kpi.monthlyTargets?.[month?.label ?? ""] ?? kpi.target2026)
+        ? (activeSourceMap[monthId]?.[ck(kpi.no, tIdx)] ?? kpi.monthlyTargets?.[month?.label ?? ""] ?? kpi.target2026)
         : (kpi.monthlyTargets?.[month?.label ?? ""] ?? kpi.target2026);
       const aIdx = kpi.subRows.findIndex((s) => !s.compute);
-      actual = aIdx >= 0 ? (cellsMap[monthId]?.[ck(kpi.no, aIdx)] ?? "") : "";
+      actual = aIdx >= 0 ? (activeSourceMap[monthId]?.[ck(kpi.no, aIdx)] ?? "") : "";
     }
 
     setPendingRCA({
@@ -5210,11 +5342,12 @@ function KPIWorkspace({
 
   const addMonth = (entry: MonthEntry) => {
     hasUserMutatedTrackingRef.current = true;
-    setMonths((prev) => [...prev, entry]);
+    const nextMonths = [...months, entry];
+    setMonths(nextMonths);
     if (isBusinessWorkspace) {
       setBusinessCellsMap((prev) => {
         const next = { ...prev, [entry.id]: entry.cells };
-        persistBusinessCells(next);
+        persistBusinessCells(next, nextMonths);
         return next;
       });
     } else {
@@ -5227,12 +5360,13 @@ function KPIWorkspace({
 
   const removeMonth = (id: string) => {
     hasUserMutatedTrackingRef.current = true;
-    setMonths((prev) => prev.filter((m) => m.id !== id));
+    const nextMonths = months.filter((m) => m.id !== id);
+    setMonths(nextMonths);
     if (isBusinessWorkspace) {
       setBusinessCellsMap((prev) => {
         const n = { ...prev };
         delete n[id];
-        persistBusinessCells(n);
+        persistBusinessCells(n, nextMonths);
         return n;
       });
     } else {
@@ -5993,38 +6127,24 @@ function KPIWorkspace({
   }, []);
 
   const [businessCellsMap, setBusinessCellsMap] = useState<Record<string, Record<CellKey, string>>>(() => {
-    try {
-      const byScope = JSON.parse(safeGetLocalRaw("kpi_business_tracking_cells_v2") ?? "{}");
-      if (byScope?.[businessScopeKey]) return byScope[businessScopeKey];
-      const raw = safeGetLocalRaw("kpi_business_tracking_cells_v1");
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // ignore
-    }
-    return {};
+    return loadBusinessKpiTrackingSnapshot<MonthEntry>(businessScopeKey).cellsMap;
   });
-  const persistBusinessCells = (next: Record<string, Record<CellKey, string>>) => {
-    try {
-      const byScope = JSON.parse(safeGetLocalRaw("kpi_business_tracking_cells_v2") ?? "{}") ?? {};
-      byScope[businessScopeKey] = next;
-      safeSetLocalJson("kpi_business_tracking_cells_v2", byScope);
-    } catch {
-      // ignore
-    }
-    void mergeKvMapRecord("kpi_business_tracking_cells_v2", businessScopeKey, next);
-    void syncToSupabase({
-      kind: "kpi-tracking",
-      docKey: `business:${businessScopeKey}:2026`,
-      employeeId: businessScopeKey,
-      period: "2026",
-      months,
+  const persistBusinessCells = (
+    next: Record<string, Record<CellKey, string>>,
+    monthsOverride?: MonthEntry[],
+  ) => {
+    saveBusinessKpiTrackingSnapshot({
+      trackingScopeKey: businessScopeKey,
+      months: monthsOverride ?? months,
       cellsMap: next,
+      actorId: actorUser.employeeId,
+      actorLabel: effectiveActorLabel,
       monthlyNotes: loadMonthlyNotes(),
       comments: loadAllKPIComments(),
     });
-    savePersistedState("kpi_business_tracking_cells_v1", next);
   };
   const updateBusinessCell = (monthId: string, key: CellKey, val: string) => {
+    hasUserMutatedTrackingRef.current = true;
     setBusinessCellsMap((prev) => {
       const next = {
         ...prev,
@@ -6071,7 +6191,9 @@ function KPIWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [months.map((m) => m.id).join("|"), JSON.stringify(businessTrackingItems.map((k) => ({ no: k.no, mt: k.monthlyTargets, t: k.target2026, tp: k.trackingPeriod, pb: k.periodicTargetBlock, bm: k.blockedMonths })))]);
 
-  const kpiMonthStatuses = getKpiMonthStatuses(activeUser.employeeId);
+  const kpiMonthStatuses = isBusinessWorkspace
+    ? getBusinessKpiMonthStatuses(businessSettingScopeKey, months)
+    : getKpiMonthStatuses(activeUser.employeeId);
   const validatedMonthLabels = new Set(
     kpiMonthStatuses.filter((m) => m.state === "validated").map((m) => m.label),
   );
@@ -6224,13 +6346,31 @@ function KPIWorkspace({
     const _d = new Date();
     const dateStr = `${String(_d.getDate()).padStart(2, "0")}/${String(_d.getMonth() + 1).padStart(2, "0")}/${_d.getFullYear()}`;
     setSubmittedDate(dateStr);
-    // KPI Tracking & RCA bulan yang diajukan dikirim bersamaan ke approver (Checker → AP1 → AP2 → Validator)
-    submitWorkflowModule("KPI", "measurement", dateStr, activeUser.employeeId, submitMonthLabels);
-    const rcaSubmitted = submitRCAsForMonths(activeUser.employeeId, submitMonthLabels);
-    setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId)));
-    toast.success(
-      `KPI Tracking ${submitMonthLabels.join(", ")}${rcaSubmitted ? ` & ${rcaSubmitted} RCA` : ""} berhasil dikirim ke approver.`,
-    );
+    if (isBusinessWorkspace) {
+      persistBusinessCells(businessCellsMap, months);
+      submitKpiBusinessWorkflow({
+        phase: "measurement",
+        scopeType: effectiveBizScopeType,
+        scopeName: effectiveBizScopeName,
+        ownerUser: activeUser,
+        actorUser,
+        actorLabel: effectiveActorLabel,
+        submittedMonths: submitMonthLabels,
+      });
+      const rcaSubmitted = submitRCAsForMonths(effectiveDataOwnerKey, submitMonthLabels);
+      setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey)));
+      toast.success(
+        `KPI Business Tracking (${effectiveBizScopeName}) bulan ${submitMonthLabels.join(", ")}${rcaSubmitted ? ` & ${rcaSubmitted} RCA` : ""} berhasil dikirim ke ${effectiveBizScopeType === "group" ? "HR ICF Validator" : "Checker KPI Business"}.`,
+      );
+    } else {
+      // KPI Tracking & RCA bulan yang diajukan dikirim bersamaan ke approver (Checker → AP1 → AP2 → Validator)
+      submitWorkflowModule("KPI", "measurement", dateStr, activeUser.employeeId, submitMonthLabels);
+      const rcaSubmitted = submitRCAsForMonths(activeUser.employeeId, submitMonthLabels);
+      setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId)));
+      toast.success(
+        `KPI Tracking ${submitMonthLabels.join(", ")}${rcaSubmitted ? ` & ${rcaSubmitted} RCA` : ""} berhasil dikirim ke approver.`,
+      );
+    }
     setView("preview");
   };
 
@@ -6240,20 +6380,58 @@ function KPIWorkspace({
       return;
     }
     const next: Record<string, Record<CellKey, string>> = { ...businessCellsMap };
+    let pulledCount = 0;
     for (const m of months) {
-      next[m.id] = {
-        ...(next[m.id] ?? {}),
-        [ck("B-1", 0)]: "98",
-        [ck("B-1", 1)]: "100",
-        [ck("B-2", 0)]: "96",
-        [ck("B-2", 1)]: "100",
-        [ck("B-3", 0)]: "100",
-        [ck("B-3", 1)]: "100",
-      };
+      const curM = { ...(next[m.id] ?? {}) };
+      for (const kpi of businessTrackingItems) {
+        const kpiTitleNorm = kpi.kpi.split("\n")[0].trim().toLowerCase();
+        let sumActual = 0;
+        let foundUnitVal = false;
+        for (const uName of groupUnits) {
+          const uSnap = loadBusinessKpiTrackingSnapshot<MonthEntry>(`unit:${uName}`);
+          const uMonth = uSnap.months.find((um) => um.label === m.label);
+          if (!uMonth) continue;
+          const rawUnitSet = (() => {
+            try {
+              const raw = safeGetLocalRaw("pa_kpi_business_by_scope_v1");
+              const map = raw ? (JSON.parse(raw) as Record<string, Array<Record<string, unknown>>>) : {};
+              return map[`unit-${uName}`] ?? [];
+            } catch {
+              return [];
+            }
+          })();
+          const uItems = mapStoredSettingRowsToTrackingItems(rawUnitSet);
+          const matchedUnitKpi = uItems.find(
+            (uk) => uk.kpi.split("\n")[0].trim().toLowerCase() === kpiTitleNorm,
+          );
+          if (!matchedUnitKpi) continue;
+          const uCells = uSnap.cellsMap[uMonth.id] ?? uMonth.cells ?? {};
+          const actIdx = matchedUnitKpi.subRows.findIndex((s) => !s.compute && !s.label.toLowerCase().startsWith("target"));
+          if (actIdx >= 0) {
+            const num = parseFlexibleKpiNumber(uCells[ck(matchedUnitKpi.no, actIdx)] ?? "");
+            if (num !== null) {
+              sumActual += num;
+              foundUnitVal = true;
+            }
+          }
+        }
+        if (foundUnitVal) {
+          const grpActIdx = kpi.subRows.findIndex((s) => !s.compute && !s.label.toLowerCase().startsWith("target"));
+          if (grpActIdx >= 0) {
+            curM[ck(kpi.no, grpActIdx)] = formatComputedKpiNumber(sumActual, isPercentSatuan(kpi.satuan));
+            pulledCount++;
+          }
+        }
+      }
+      next[m.id] = curM;
+    }
+    if (pulledCount === 0) {
+      toast.info(`Belum ada nilai aktual indikator sejenis yang terisi pada Unit Usaha di ${groupName}.`);
+      return;
     }
     setBusinessCellsMap(next);
     persistBusinessCells(next);
-    toast.success(`Nilai realisasi indikator turunan berhasil di-cascade dari ${groupUnits.length} Unit Usaha (${groupName}).`);
+    toast.success(`Berhasil menarik ${pulledCount} nilai cascading aktual dari Unit Usaha (${groupName}).`);
   };
 
   return (
@@ -6432,13 +6610,172 @@ function KPIWorkspace({
         </div>
       )}
 
-      <ModuleApprovalStatusBar
-        module="KPI"
-        phase="measurement"
-        submittedOverride={submitted}
-        submittedDateOverride={submittedDate}
-        employeeId={activeUser.employeeId}
-      />
+      {isBusinessWorkspace ? (
+        (() => {
+          const rec = loadKpiBusinessStatus("measurement", businessSettingScopeKey);
+          const effStage = resolveEffectiveKpiBusinessStage(
+            effectiveBizScopeType,
+            effectiveBizScopeName,
+            rec,
+          );
+          const unitChain =
+            effectiveBizScopeType === "unit"
+              ? resolveKpiUnitApproverChain(effectiveBizScopeName, rec)
+              : undefined;
+          const isValDone = effStage === "validated";
+          const isCheckedDone =
+            effectiveBizScopeType === "unit" &&
+            effStage !== "pending_checker" &&
+            effStage !== "revision" &&
+            effStage !== "unsubmitted";
+          const isAp1Done =
+            effectiveBizScopeType === "unit" &&
+            (Boolean(rec.ap1Approved || rec.ap2Approved || rec.directorApproved) ||
+              effStage === "pending_ap2" ||
+              effStage === "pending_validator" ||
+              effStage === "validated");
+          const isAp2Done =
+            effectiveBizScopeType === "unit" &&
+            (Boolean(rec.ap2Approved || rec.directorApproved) ||
+              effStage === "pending_validator" ||
+              effStage === "validated");
+          const steps =
+            effectiveBizScopeType === "group"
+              ? [
+                  { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
+                  {
+                    label: "HR ICF (Validate)",
+                    done: isValDone,
+                    active: effStage === "pending_validator",
+                    sub: rec.validatedBy,
+                  },
+                ]
+              : unitChain?.sameAp1Ap2 || (unitChain && (!unitChain.hasAp1 || !unitChain.hasAp2))
+              ? [
+                  { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
+                  {
+                    label: "Checker (Checked)",
+                    done: isCheckedDone,
+                    active: effStage === "pending_checker",
+                    sub: rec.checkedBy,
+                  },
+                  {
+                    label: "Approver (AP1/AP2)",
+                    done: isAp2Done || isAp1Done,
+                    active: effStage === "pending_ap1" || effStage === "pending_ap2",
+                    sub: rec.ap1ApprovedBy || rec.ap2ApprovedBy || unitChain?.ap1User?.name || unitChain?.ap2User?.name,
+                  },
+                  {
+                    label: "HR ICF (Validate)",
+                    done: isValDone,
+                    active: effStage === "pending_validator",
+                    sub: rec.validatedBy,
+                  },
+                ]
+              : [
+                  { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
+                  {
+                    label: "Checker (Checked)",
+                    done: isCheckedDone,
+                    active: effStage === "pending_checker",
+                    sub: rec.checkedBy,
+                  },
+                  {
+                    label: "Approver 1 (AP1)",
+                    done: isAp1Done,
+                    active: effStage === "pending_ap1",
+                    sub: rec.ap1ApprovedBy || unitChain?.ap1User?.name,
+                  },
+                  {
+                    label: "Approver 2 (AP2)",
+                    done: isAp2Done,
+                    active: effStage === "pending_ap2",
+                    sub: rec.ap2ApprovedBy || unitChain?.ap2User?.name,
+                  },
+                  {
+                    label: "HR ICF (Validate)",
+                    done: isValDone,
+                    active: effStage === "pending_validator",
+                    sub: rec.validatedBy,
+                  },
+                ];
+          return (
+            <div className="space-y-2">
+              {(rec.submitted || isValDone) && (
+                <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">
+                      Status Approval ({effectiveBizScopeType === "group" ? `KPI Group — ${effectiveBizScopeName}` : `KPI Unit — ${effectiveBizScopeName}`}):
+                    </span>
+                    {steps.map((st, idx) => (
+                      <React.Fragment key={st.label}>
+                        {idx > 0 && <span className="text-gray-300 text-xs font-bold">→</span>}
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                            st.done
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : st.active
+                              ? "bg-amber-50 text-amber-800 border-amber-300"
+                              : "bg-gray-50 text-gray-400 border-gray-200"
+                          }`}
+                        >
+                          {st.done ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <span className={`w-2 h-2 rounded-full ${st.active ? "bg-amber-500 animate-pulse" : "bg-gray-300"}`} />
+                          )}
+                          <span>{st.label}</span>
+                          {(st.done || st.active) && st.sub && (
+                            <span className="text-[10px] opacity-80">({st.sub})</span>
+                          )}
+                        </span>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  {effectiveBizScopeType === "group" && isBusinessSettingApproved && (
+                    <button
+                      type="button"
+                      onClick={handlePullCascadingFromUnits}
+                      className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 transition-colors cursor-pointer"
+                    >
+                      Ambil Nilai Cascading dari KPI Unit ({groupUnits.length} Unit)
+                    </button>
+                  )}
+                </div>
+              )}
+              {rec.stage === "revision" && (
+                <div className="rounded-lg border border-orange-200 bg-orange-50/75 px-3.5 py-2.5 space-y-1">
+                  <p className="text-[11px] font-bold text-orange-800">
+                    Catatan / Riwayat Revisi {rec.revisionRole || "Approver"}
+                  </p>
+                  <div className="bg-white border border-orange-100 rounded px-2.5 py-1.5 text-[11px] flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-gray-800">
+                        {rec.revisionRole || "Approver"}
+                        {rec.revisionBy ? ` (${rec.revisionBy})` : ""}:{" "}
+                      </span>
+                      <span className="text-gray-700">
+                        {rec.revisionNote || "Silakan perbaiki dan submit ulang KPI Business Tracking."}
+                      </span>
+                    </div>
+                    {rec.revisionDate && (
+                      <span className="text-[10px] text-gray-400 shrink-0">{rec.revisionDate}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()
+      ) : (
+        <ModuleApprovalStatusBar
+          module="KPI"
+          phase="measurement"
+          submittedOverride={submitted}
+          submittedDateOverride={submittedDate}
+          employeeId={activeUser.employeeId}
+        />
+      )}
       <KpiMonthStatusStrip statuses={kpiMonthStatuses} />
 
       {/* Gate Banner: KPI Setting belum Validated */}
@@ -6451,7 +6788,14 @@ function KPIWorkspace({
             </p>
             <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
               Anda belum dapat melakukan tindakan atau mengisi KPI Tracking karena pengajuan{" "}
-              <strong>{isBusinessWorkspace ? (isDirectorMode ? "KPI (Group) Setting" : "KPI (Unit) Setting") : "KPI Setting"}</strong> belum berstatus <strong>Validated</strong>
+              <strong>
+                {isBusinessWorkspace
+                  ? effectiveBizScopeType === "group"
+                    ? `KPI (Group) — ${effectiveBizScopeName} Setting`
+                    : `KPI (Unit) — ${effectiveBizScopeName} Setting`
+                  : "KPI Setting"}
+              </strong>{" "}
+              belum berstatus <strong>Validated</strong>
               {!isBusinessWorkspace ? <> (status saat ini: <span className="font-bold underline">{kpiSettingGate.statusText}</span>)</> : null}. Sesuai aturan referensi PA, tabel KPI Tracking akan otomatis terisi setelah KPI Setting berstatus Validated.
             </p>
           </div>
@@ -7007,7 +7351,7 @@ function KPIWorkspace({
               actionPlans: b.actionPlans,
             }));
             saveRCASubmission({
-              employeeId: activeUser.employeeId,
+              employeeId: effectiveDataOwnerKey,
               key,
               id: key,
               submittedDate: iso,
@@ -7030,7 +7374,7 @@ function KPIWorkspace({
               actionPlans: entry.actionPlans,
             });
             // Refresh storedRCAStatus so tag color updates immediately
-            setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId)));
+            setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey)));
           }}
           onClose={() => setPendingRCA(null)}
         />
@@ -7041,7 +7385,7 @@ function KPIWorkspace({
           secondaryKey={viewingRCA.secondaryKey}
           kpiName={viewingRCA.kpiName}
           monthLabel={viewingRCA.monthLabel}
-          ownerEmployeeId={activeUser.employeeId}
+          ownerEmployeeId={effectiveDataOwnerKey}
           onClose={() => setViewingRCA(null)}
           onNavigate={() => { setViewingRCA(null); navigate(`${portalBase}/measurement/rca`); }}
         />
@@ -7190,6 +7534,18 @@ function KPIWorkspace({
                 type="button"
                 onClick={() => {
                   setShowCancelSubmitConfirm(false);
+                  if (isBusinessWorkspace) {
+                    cancelSubmittedKpiBusinessWorkflow({
+                      phase: "measurement",
+                      scopeType: effectiveBizScopeType,
+                      scopeName: effectiveBizScopeName,
+                      actor: actorUser,
+                    });
+                    setSubmitted(false);
+                    setView("input");
+                    toast.success("Submit KPI Business Tracking berhasil dibatalkan. Silakan edit kembali data Anda.");
+                    return;
+                  }
                   if (cancelSubmittedKpiMeasurement(activeUser.employeeId)) {
                     setSubmitted(false);
                     setView("input");
@@ -7214,6 +7570,7 @@ interface DelegatedKpiTrackingTab {
   label: string;
   owner: ManagedUser;
   forcedTab: "business" | "personal";
+  businessTarget?: { scopeType: KpiBusinessScopeType; scopeName: string };
   access?: DelegationAccess;
 }
 
@@ -7233,80 +7590,74 @@ export function KPIPage() {
   const usersPool = allUsers.length > 0 ? allUsers : loadManagedUsers();
   const receivedDelegations = getReceivedWorkspaceDelegations(activeUser.employeeId, "kpiTracking", usersPool);
 
-  if (receivedDelegations.length === 0) {
-    return <KPIWorkspace />;
-  }
-
   const delegatedTabs: DelegatedKpiTrackingTab[] = [];
   for (const d of receivedDelegations) {
     const owner = d.delegator;
-    if (isDirectorRoleOrGrouping(owner)) {
-      const grp = getGroupNameForUnit(owner.company);
+    const ownerGroups = getAllowedKpiBusinessGroupsForUser(owner);
+    const ownerUnits = getAllowedKpiBusinessUnitsForUser(owner);
+    for (const grp of ownerGroups) {
       delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-group`,
+        id: `deleg-${owner.employeeId}-group-${grp}`,
         label: `KPI (Group) · ${grp} · ${owner.name}`,
         owner,
         forcedTab: "business",
-        access: d.access,
-      });
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        owner,
-        forcedTab: "personal",
-        access: d.access,
-      });
-    } else if (owner.role === "GM") {
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-unit`,
-        label: `KPI (Unit) · ${owner.company} · ${owner.name}`,
-        owner,
-        forcedTab: "business",
-        access: d.access,
-      });
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        owner,
-        forcedTab: "personal",
-        access: d.access,
-      });
-    } else {
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        owner,
-        forcedTab: "personal",
+        businessTarget: { scopeType: "group", scopeName: grp },
         access: d.access,
       });
     }
+    for (const unit of ownerUnits) {
+      delegatedTabs.push({
+        id: `deleg-${owner.employeeId}-unit-${unit}`,
+        label: `KPI (Unit) · ${unit} · ${owner.name}`,
+        owner,
+        forcedTab: "business",
+        businessTarget: { scopeType: "unit", scopeName: unit },
+        access: d.access,
+      });
+    }
+    delegatedTabs.push({
+      id: `deleg-${owner.employeeId}-personal`,
+      label: `KPI (Personal) · ${owner.name}`,
+      owner,
+      forcedTab: "personal",
+      access: d.access,
+    });
   }
 
+  const selfGroups = getAllowedKpiBusinessGroupsForUser(activeUser);
+  const selfUnits = getAllowedKpiBusinessUnitsForUser(activeUser);
+  const hasDelegated = delegatedTabs.length > 0;
+
   const selfTabs: DelegatedKpiTrackingTab[] = [];
-  if (isDirectorRoleOrGrouping(activeUser)) {
-    const grp = getGroupNameForUnit(activeUser.company);
+  for (const grp of selfGroups) {
     selfTabs.push({
-      id: `self-${activeUser.employeeId}-group`,
-      label: `KPI (Group) · ${grp} · Saya (${activeUser.name})`,
+      id: `self-${activeUser.employeeId}-group-${grp}`,
+      label: hasDelegated ? `KPI (Group) · ${grp} · Saya (${activeUser.name})` : `KPI (Group) — ${grp}`,
       owner: activeUser,
       forcedTab: "business",
+      businessTarget: { scopeType: "group", scopeName: grp },
     });
-  } else if (activeUser.role === "GM") {
+  }
+  for (const unit of selfUnits) {
     selfTabs.push({
-      id: `self-${activeUser.employeeId}-unit`,
-      label: `KPI (Unit) · ${activeUser.company} · Saya (${activeUser.name})`,
+      id: `self-${activeUser.employeeId}-unit-${unit}`,
+      label: hasDelegated ? `KPI (Unit) · ${unit} · Saya (${activeUser.name})` : `KPI (Unit) — ${unit}`,
       owner: activeUser,
       forcedTab: "business",
+      businessTarget: { scopeType: "unit", scopeName: unit },
     });
   }
   selfTabs.push({
     id: `self-${activeUser.employeeId}-personal`,
-    label: `KPI (Personal) · Saya (${activeUser.name})`,
+    label: hasDelegated ? `KPI (Personal) · Saya (${activeUser.name})` : "KPI (Personal)",
     owner: activeUser,
     forcedTab: "personal",
   });
 
   const allTabs = [...delegatedTabs, ...selfTabs];
+  if (allTabs.length === 1 && !allTabs[0]?.businessTarget && !hasDelegated) {
+    return <KPIWorkspace key={activeUser.employeeId} forcedTab="personal" />;
+  }
   return <DelegatedKPITrackingTabsView tabs={allTabs} actorName={activeUser.name} />;
 }
 
@@ -7325,7 +7676,9 @@ function DelegatedKPITrackingTabsView({
       <div>
         <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Tracking</h1>
         <p className="text-gray-500 text-sm">
-          2026 Performance Appraisal — Menampilkan {tabs.length} KPI ({tabs.filter((t) => t.access).length} Delegasi &amp; {tabs.filter((t) => !t.access).length} Milik Sendiri)
+          {tabs.some((t) => t.access)
+            ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
+            : "2026 Performance Appraisal — Monthly KPI Realization & Tracking"}
         </p>
       </div>
 
@@ -7359,6 +7712,7 @@ function DelegatedKPITrackingTabsView({
           key={current.id}
           ownerOverride={current.owner}
           forcedTab={current.forcedTab}
+          businessTarget={current.businessTarget}
           delegationAccess={current.access}
           actorName={actorName}
           hideHeader

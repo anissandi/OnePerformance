@@ -131,6 +131,34 @@ function canonicalizeUnitName(raw: unknown): string {
   return s;
 }
 
+function canonicalizeGroupNameEdge(raw: unknown): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const u = s.toUpperCase().replace(/\s+/g, " ");
+  if (u === "RSUP GROUP" || u === "KPI RSUP GROUP") return "RSUP Group";
+  if (u === "SAMBU GROUP" || u === "KPI SAMBU GROUP") return "Sambu Group";
+  return s;
+}
+
+function isSameUnitEdge(a: unknown, b: unknown): boolean {
+  const ca = canonicalizeUnitName(a).toLowerCase();
+  const cb = canonicalizeUnitName(b).toLowerCase();
+  return Boolean(ca && cb && ca === cb);
+}
+
+function normEmpKeyEdge(id: unknown): string {
+  const s = String(id ?? "").trim().toUpperCase();
+  if (!s) return "";
+  const m = s.replace(/^EMP-MI-/i, "").match(/^(?:EMP-?|E)0*(\d+)$/i);
+  return m ? `EMP-${m[1].padStart(3, "0")}` : s;
+}
+
+function sameEmpEdge(a: unknown, b: unknown): boolean {
+  const na = normEmpKeyEdge(a);
+  const nb = normEmpKeyEdge(b);
+  return Boolean(na && nb && na === nb);
+}
+
 function cleanApproverRef(val: unknown): string {
   const s = String(val ?? "").trim();
   if (!s) return "";
@@ -191,6 +219,17 @@ async function upsertPaUserSafe(client: SupabaseClient, u: Record<string, unknow
           ),
         )
       : [],
+    is_kpi_business_creator:
+      typeof u.isKpiBusinessCreator === "boolean"
+        ? u.isKpiBusinessCreator
+        : (Array.isArray(u.kpiBusinessCreateGroups) && u.kpiBusinessCreateGroups.length > 0) ||
+          (Array.isArray(u.kpiBusinessCreateUnits) && u.kpiBusinessCreateUnits.length > 0),
+    kpi_business_create_groups: Array.isArray(u.kpiBusinessCreateGroups)
+      ? Array.from(new Set((u.kpiBusinessCreateGroups as unknown[]).map((x) => canonicalizeGroupNameEdge(x)).filter(Boolean)))
+      : [],
+    kpi_business_create_units: Array.isArray(u.kpiBusinessCreateUnits)
+      ? Array.from(new Set((u.kpiBusinessCreateUnits as unknown[]).map((x) => canonicalizeUnitName(x)).filter(Boolean)))
+      : [],
     calibration_role_by_unit:
       u.calibrationRoleByUnit && typeof u.calibrationRoleByUnit === "object"
         ? Object.fromEntries(
@@ -215,12 +254,26 @@ async function upsertPaUserSafe(client: SupabaseClient, u: Record<string, unknow
   if (!fullRow.employee_id) return;
   const { error } = await client.from("pa_users").upsert(fullRow);
   if (error) {
+    // Tier 2: pertahankan seluruh kolom existing (checker_units, is_kpi_business_checker, calibration_role_by_unit, dll.)
+    // apabila migrasi SQL 202611260001 belum dieksekusi di database Supabase.
+    const {
+      is_kpi_business_creator: _onlyCr,
+      kpi_business_create_groups: _onlyCg,
+      kpi_business_create_units: _onlyCu,
+      ...pre20261126Row
+    } = fullRow;
+    const { error: preErr } = await client.from("pa_users").upsert(pre20261126Row);
+    if (!preErr) return;
+
     const {
       appraisal_status: _as,
       checker_units: _cu,
       managed_units: _mu,
       is_kpi_business_checker: _ikbc,
       kpi_business_checker_units: _kbcu,
+      is_kpi_business_creator: _ikbcr,
+      kpi_business_create_groups: _kbcg,
+      kpi_business_create_units: _kbcu2,
       calibration_role_by_unit: _cr,
       soy_calibration_role_by_unit: _scr,
       director_calibration_role: _dr,
@@ -245,6 +298,327 @@ async function upsertPaUserSafe(client: SupabaseClient, u: Record<string, unknow
       updated_at: now,
     });
   }
+}
+
+interface EdgeAuthUser {
+  employeeId: string;
+  regNo: string;
+  name: string;
+  company: string;
+  role: string;
+  status: string;
+  regNoAp1: string;
+  regNoAp2: string;
+  isHrIcfValidator: boolean;
+  isKpiBusinessChecker: boolean;
+  kpiBusinessCheckerUnits: string[];
+  isKpiBusinessCreator: boolean;
+  kpiBusinessCreateGroups: string[];
+  kpiBusinessCreateUnits: string[];
+}
+
+async function loadEdgeAuthContext(client: SupabaseClient) {
+  const [kvUsersRaw, delegRaw, takeRaw, usersRes] = await Promise.all([
+    readSingleBackendKv(client, "pa_managed_users_v1"),
+    readSingleBackendKv(client, "pa_approval_delegations_v2"),
+    readSingleBackendKv(client, "pa_approval_takeovers_v1"),
+    client.from("pa_users").select("*"),
+  ]);
+  const dbUsers = usersRes.data ?? [];
+  const dbByEmp = new Map<string, Record<string, unknown>>();
+  for (const du of dbUsers as Array<Record<string, unknown>>) {
+    const k = normEmpKeyEdge(du?.employee_id);
+    if (k) dbByEmp.set(k, du);
+  }
+  const users: EdgeAuthUser[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(kvUsersRaw)) {
+    for (const rawKu of kvUsersRaw) {
+      const ku = (rawKu ?? {}) as Record<string, unknown>;
+      const empId = String(ku.employeeId ?? ku.employee_id ?? "").trim();
+      if (!empId) continue;
+      const dbU = dbByEmp.get(normEmpKeyEdge(empId));
+      const comp = canonicalizeUnitName(ku.company ?? dbU?.company ?? "");
+      const cGroups = Array.isArray(ku.kpiBusinessCreateGroups)
+        ? (ku.kpiBusinessCreateGroups as unknown[])
+        : Array.isArray(dbU?.kpi_business_create_groups)
+          ? (dbU.kpi_business_create_groups as unknown[])
+          : [];
+      const cUnits = Array.isArray(ku.kpiBusinessCreateUnits)
+        ? (ku.kpiBusinessCreateUnits as unknown[])
+        : Array.isArray(dbU?.kpi_business_create_units)
+          ? (dbU.kpi_business_create_units as unknown[])
+          : [];
+      const expCreator = ku.isKpiBusinessCreator ?? dbU?.is_kpi_business_creator;
+      const role = String(ku.role ?? dbU?.role ?? "Employee");
+      const expVal = ku.isHrIcfValidator ?? dbU?.is_hr_icf_validator;
+      users.push({
+        employeeId: empId,
+        regNo: String(ku.regNo ?? dbU?.reg_no ?? empId).trim(),
+        name: String(ku.name ?? dbU?.name ?? ""),
+        company: comp,
+        role,
+        status: String(ku.status ?? dbU?.status ?? "Active"),
+        regNoAp1: cleanApproverRef(ku.regNoAp1 ?? dbU?.reg_no_ap1),
+        regNoAp2: cleanApproverRef(ku.regNoAp2 ?? dbU?.reg_no_ap2),
+        isHrIcfValidator: typeof expVal === "boolean" ? expVal : role === "HR ICF" || role === "Administrator" || role === "HR Admin",
+        isKpiBusinessChecker: Boolean(ku.isKpiBusinessChecker ?? dbU?.is_kpi_business_checker ?? false),
+        kpiBusinessCheckerUnits: Array.isArray(ku.kpiBusinessCheckerUnits)
+          ? (ku.kpiBusinessCheckerUnits as unknown[]).map((x) => String(x ?? ""))
+          : Array.isArray(dbU?.kpi_business_checker_units)
+            ? (dbU.kpi_business_checker_units as unknown[]).map((x) => String(x ?? ""))
+            : [],
+        isKpiBusinessCreator: typeof expCreator === "boolean" ? expCreator : cGroups.length > 0 || cUnits.length > 0,
+        kpiBusinessCreateGroups: cGroups.map((x) => canonicalizeGroupNameEdge(x)).filter(Boolean),
+        kpiBusinessCreateUnits: cUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean),
+      });
+      seen.add(`${normEmpKeyEdge(empId)}::${comp.toLowerCase()}`);
+    }
+  }
+  for (const du of dbUsers as Array<Record<string, unknown>>) {
+    const empId = String(du?.employee_id ?? "").trim();
+    if (!empId) continue;
+    const comp = canonicalizeUnitName(du?.company ?? "");
+    const sig = `${normEmpKeyEdge(empId)}::${comp.toLowerCase()}`;
+    if (seen.has(sig)) continue;
+    const cGroups = Array.isArray(du?.kpi_business_create_groups) ? (du.kpi_business_create_groups as unknown[]) : [];
+    const cUnits = Array.isArray(du?.kpi_business_create_units) ? (du.kpi_business_create_units as unknown[]) : [];
+    const expCreator = du?.is_kpi_business_creator;
+    const role = String(du?.role ?? "Employee");
+    const expVal = du?.is_hr_icf_validator;
+    users.push({
+      employeeId: empId,
+      regNo: String(du?.reg_no ?? empId).trim(),
+      name: String(du?.name ?? ""),
+      company: comp,
+      role,
+      status: String(du?.status ?? "Active"),
+      regNoAp1: cleanApproverRef(du?.reg_no_ap1),
+      regNoAp2: cleanApproverRef(du?.reg_no_ap2),
+      isHrIcfValidator: typeof expVal === "boolean" ? expVal : role === "HR ICF" || role === "Administrator" || role === "HR Admin",
+      isKpiBusinessChecker: Boolean(du?.is_kpi_business_checker ?? false),
+      kpiBusinessCheckerUnits: Array.isArray(du?.kpi_business_checker_units)
+        ? (du.kpi_business_checker_units as unknown[]).map((x) => String(x ?? ""))
+        : [],
+      isKpiBusinessCreator: typeof expCreator === "boolean" ? expCreator : cGroups.length > 0 || cUnits.length > 0,
+      kpiBusinessCreateGroups: cGroups.map((x) => canonicalizeGroupNameEdge(x)).filter(Boolean),
+      kpiBusinessCreateUnits: cUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean),
+    });
+  }
+  const delegations =
+    delegRaw && typeof delegRaw === "object" && !Array.isArray(delegRaw)
+      ? (Object.values(delegRaw as Record<string, unknown>) as Array<Record<string, unknown>>)
+      : [];
+  const takeovers =
+    takeRaw && typeof takeRaw === "object" && !Array.isArray(takeRaw)
+      ? (Object.values(takeRaw as Record<string, unknown>) as Array<Record<string, unknown>>)
+      : [];
+  return { users, delegations, takeovers };
+}
+
+function parseSettingScopeKeyEdge(recordKey: string): { scopeType: "group" | "unit"; scopeName: string } {
+  const clean = String(recordKey ?? "").trim();
+  if (clean.startsWith("unit-")) {
+    return { scopeType: "unit", scopeName: canonicalizeUnitName(clean.slice("unit-".length)) };
+  }
+  if (clean.startsWith("corporate-unit-")) {
+    return { scopeType: "unit", scopeName: canonicalizeUnitName(clean.slice("corporate-unit-".length)) };
+  }
+  const rawGrp = clean.replace(/^corporate-/, "") || "RSUP Group";
+  return { scopeType: "group", scopeName: canonicalizeGroupNameEdge(rawGrp) || rawGrp };
+}
+
+function canCreateScopeEdge(u: EdgeAuthUser, scopeType: "group" | "unit", scopeName: string): boolean {
+  if (!u.isKpiBusinessCreator) return false;
+  if (scopeType === "group") {
+    const g = canonicalizeGroupNameEdge(scopeName).toLowerCase();
+    return u.kpiBusinessCreateGroups.some((x) => canonicalizeGroupNameEdge(x).toLowerCase() === g);
+  }
+  return u.kpiBusinessCreateUnits.some((x) => isSameUnitEdge(x, scopeName));
+}
+
+function resolveIdentitiesEdge(
+  actorId: string,
+  phase: "setting" | "measurement",
+  mode: "work" | "approve",
+  ctx: { users: EdgeAuthUser[]; delegations: Array<Record<string, unknown>>; takeovers: Array<Record<string, unknown>> },
+): EdgeAuthUser[] {
+  const modKey = phase === "setting" ? "kpiSetting" : "kpiTracking";
+  const out = ctx.users.filter((u) => sameEmpEdge(u.employeeId, actorId));
+  for (const d of ctx.delegations) {
+    if (!d?.active || !d[modKey]) continue;
+    if (!sameEmpEdge(d.delegateEmployeeId, actorId)) continue;
+    const acc = (d.access ?? {}) as Record<string, unknown>;
+    const allowed = mode === "approve" ? Boolean(acc.approve) : Boolean(acc.create || acc.edit);
+    if (!allowed) continue;
+    for (const du of ctx.users) {
+      if (sameEmpEdge(du.employeeId, d.delegatorEmployeeId)) out.push(du);
+    }
+  }
+  if (mode === "approve") {
+    for (const t of ctx.takeovers) {
+      if (!t?.active || !sameEmpEdge(t.takeOverByEmployeeId, actorId)) continue;
+      const mods = Array.isArray(t.modules) && t.modules.length > 0 ? (t.modules as unknown[]) : [modKey];
+      if (!mods.includes(modKey)) continue;
+      for (const su of ctx.users) {
+        if (sameEmpEdge(su.employeeId, t.subordinateEmployeeId)) out.push(su);
+      }
+    }
+  }
+  return out;
+}
+
+async function validateKpiBusinessStatusEdge(
+  client: SupabaseClient,
+  stateKey: string,
+  recordKey: string,
+  prevRec: Record<string, unknown> | undefined,
+  nextRec: Record<string, unknown>,
+  actorId?: unknown,
+): Promise<{ ok: boolean; error?: string }> {
+  const phase = stateKey === "pa_kpi_business_tracking_status_v1" ? "measurement" : "setting";
+  const { scopeType, scopeName } = parseSettingScopeKeyEdge(recordKey);
+  const nextStageRaw = String(nextRec.stage ?? "");
+  if (
+    scopeType === "group" &&
+    (nextStageRaw === "pending_checker" ||
+      nextStageRaw === "pending_ap1" ||
+      nextStageRaw === "pending_ap2" ||
+      nextStageRaw === "pending_director")
+  ) {
+    return { ok: false, error: "Alur KPI Group hanya memiliki 2 tahap (Submitted -> Validated oleh HR ICF)." };
+  }
+  const ctx = await loadEdgeAuthContext(client);
+  if (ctx.users.length === 0) return { ok: true };
+
+  const resolveUnitOwner = (rec?: Record<string, unknown>) => {
+    const canon = canonicalizeUnitName(scopeName);
+    if (rec?.submittedRegNo) {
+      const rLow = String(rec.submittedRegNo).trim().toLowerCase();
+      const byReg = ctx.users.find((u) => isSameUnitEdge(u.company, canon) && u.regNo.toLowerCase() === rLow);
+      if (byReg) return byReg;
+    }
+    if (rec?.submittedById) {
+      const byEmp =
+        ctx.users.find((u) => isSameUnitEdge(u.company, canon) && sameEmpEdge(u.employeeId, rec.submittedById)) ||
+        ctx.users.find((u) => sameEmpEdge(u.employeeId, rec.submittedById));
+      if (byEmp) return byEmp;
+    }
+    return (
+      ctx.users.find((u) => u.status === "Active" && canCreateScopeEdge(u, "unit", canon)) ||
+      ctx.users.find((u) => u.status === "Active" && u.role === "GM" && isSameUnitEdge(u.company, canon))
+    );
+  };
+
+  const resolveStage = (rec?: Record<string, unknown>): string => {
+    if (!rec) return "unsubmitted";
+    if (rec.approved || rec.stage === "validated") return "validated";
+    if (rec.stage === "revision") return "revision";
+    if (!rec.submitted) return "unsubmitted";
+    if (scopeType === "group") return "pending_validator";
+    const checkedDone = Boolean(
+      rec.checked ||
+        rec.ap1Approved ||
+        rec.ap2Approved ||
+        rec.directorApproved ||
+        rec.stage === "pending_ap1" ||
+        rec.stage === "pending_ap2" ||
+        rec.stage === "pending_director" ||
+        rec.stage === "pending_validator",
+    );
+    if (!checkedDone) return "pending_checker";
+    if (rec.ap2Approved || rec.directorApproved || rec.stage === "pending_validator") return "pending_validator";
+    const owner = resolveUnitOwner(rec);
+    const a1 = cleanApproverRef(owner?.regNoAp1);
+    const a2 = cleanApproverRef(owner?.regNoAp2);
+    const sameAp = Boolean(a1 && a2 && a1.toLowerCase() === a2.toLowerCase());
+    if (rec.ap1Approved) return sameAp || !a2 ? "pending_validator" : "pending_ap2";
+    if (rec.stage === "pending_ap2" && a2) return "pending_ap2";
+    if (a1) return "pending_ap1";
+    if (a2) return "pending_ap2";
+    return "pending_validator";
+  };
+
+  const prevStage = resolveStage(prevRec);
+  const nextStage = resolveStage(nextRec);
+  const cleanActor = String(
+    actorId ??
+      nextRec.validatedById ??
+      nextRec.ap2ApprovedById ??
+      nextRec.ap1ApprovedById ??
+      nextRec.checkedById ??
+      nextRec.submittedActorId ??
+      nextRec.submittedById ??
+      "",
+  ).trim();
+
+  if (
+    nextRec.submitted &&
+    !nextRec.approved &&
+    ((scopeType === "group" && nextStage === "pending_validator" && (!prevRec?.submitted || prevStage === "validated" || prevStage === "revision")) ||
+      (scopeType === "unit" && nextStage === "pending_checker" && (!prevRec?.submitted || prevStage === "validated" || prevStage === "revision")))
+  ) {
+    if (!cleanActor) return { ok: true };
+    const workIds = resolveIdentitiesEdge(cleanActor, phase, "work", ctx);
+    const allowed =
+      workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF") ||
+      workIds.some((u) => canCreateScopeEdge(u, scopeType, scopeName));
+    return allowed ? { ok: true } : { ok: false, error: `Aktor ${cleanActor} tidak memiliki akses Create & Tracking pada ${scopeName}.` };
+  }
+
+  if (!nextRec.submitted && nextStage === "unsubmitted") {
+    if (prevStage === "pending_ap1" || prevStage === "pending_ap2" || (scopeType === "unit" && prevStage === "pending_validator" && prevRec?.checked)) {
+      return { ok: false, error: "Cancel Submit tidak diizinkan karena pengajuan sudah diproses oleh tahap sebelumnya." };
+    }
+    return { ok: true };
+  }
+
+  const approveIds = cleanActor ? resolveIdentitiesEdge(cleanActor, phase, "approve", ctx) : [];
+  const owner = scopeType === "unit" ? resolveUnitOwner(prevRec?.submitted ? prevRec : nextRec) : undefined;
+  const matchRef = (u: EdgeAuthUser, ref: string) => {
+    const r = ref.trim().toLowerCase();
+    if (!r) return false;
+    if (u.regNo.toLowerCase() === r || u.employeeId.toLowerCase() === r) return true;
+    if (/^(?:emp-?|e)\d+$/i.test(r) && /^(?:emp-?|e)\d+$/i.test(u.employeeId)) return sameEmpEdge(r, u.employeeId);
+    return u.name.trim().toLowerCase() === r;
+  };
+  const canActPrev = () => {
+    if (!cleanActor) return true;
+    if (prevStage === "pending_checker") {
+      return (
+        scopeType === "unit" &&
+        approveIds.some((u) => {
+          if (!u.isKpiBusinessChecker) return false;
+          const sc = u.kpiBusinessCheckerUnits.filter(Boolean);
+          return sc.length === 0 || sc.some((s) => s !== "KPI Group" && isSameUnitEdge(s, scopeName));
+        })
+      );
+    }
+    if (prevStage === "pending_ap1") {
+      return scopeType === "unit" && Boolean(owner?.regNoAp1) && approveIds.some((u) => matchRef(u, owner!.regNoAp1));
+    }
+    if (prevStage === "pending_ap2") {
+      return scopeType === "unit" && Boolean(owner?.regNoAp2) && approveIds.some((u) => matchRef(u, owner!.regNoAp2));
+    }
+    if (prevStage === "pending_validator") {
+      return approveIds.some((u) => u.isHrIcfValidator);
+    }
+    return false;
+  };
+
+  if (nextStage === "revision") {
+    if (prevStage === "unsubmitted" || prevStage === "validated") {
+      return { ok: false, error: "Pengajuan tidak berada pada tahap approval aktif." };
+    }
+    if (!String(nextRec.revisionNote ?? "").trim()) {
+      return { ok: false, error: "Catatan revisi wajib diisi." };
+    }
+    return canActPrev() ? { ok: true } : { ok: false, error: "Aktor tidak berwenang meminta revisi pada tahap aktif ini." };
+  }
+  if (prevStage === "pending_checker" || prevStage === "pending_ap1" || prevStage === "pending_ap2" || prevStage === "pending_validator") {
+    return canActPrev() ? { ok: true } : { ok: false, error: "Aktor tidak memiliki kewenangan pada tahap approval KPI Business ini." };
+  }
+  return { ok: true };
 }
 
 mainAppRoutes.get("/kv", async (c) => {
@@ -691,15 +1065,115 @@ mainAppRoutes.post("/sync", async (c) => {
       const recordKey = String(body.recordKey);
       const prev = await readSingleBackendKv(client, stateKey);
       const baseObj = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {};
+      if (
+        (stateKey === "pa_kpi_business_status_v1" || stateKey === "pa_kpi_business_tracking_status_v1") &&
+        body.record &&
+        typeof body.record === "object"
+      ) {
+        const check = await validateKpiBusinessStatusEdge(
+          client,
+          stateKey,
+          recordKey,
+          baseObj[recordKey] as Record<string, unknown> | undefined,
+          body.record as Record<string, unknown>,
+          body.actorId,
+        );
+        if (!check.ok) {
+          return c.json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_TRANSITION", error: check.error }, 403);
+        }
+      }
       const nextObj = { ...baseObj, [recordKey]: body.record };
       await writeBackendKv(client, stateKey, nextObj, now);
       return c.json({ ok: true, syncedAt: now, stateValue: nextObj });
-    } else if (kind === "master-catalog" && body.catalogKey) {
+    } else if (kind === "kpi-business-status" && body.stateKey && body.recordKey && body.record) {
+      const stateKey = String(body.stateKey);
+      const recordKey = String(body.recordKey);
+      const prev = await readSingleBackendKv(client, stateKey);
+      const baseObj = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {};
+      const prevRec = (baseObj[recordKey] ?? {}) as Record<string, unknown>;
+      const mergedRec = { ...prevRec, ...(body.record as Record<string, unknown>) };
+      const check = await validateKpiBusinessStatusEdge(client, stateKey, recordKey, baseObj[recordKey] as Record<string, unknown> | undefined, mergedRec, body.actorId);
+      if (!check.ok) {
+        return c.json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_TRANSITION", error: check.error }, 403);
+      }
+      const nextObj = { ...baseObj, [recordKey]: mergedRec };
+      await writeBackendKv(client, stateKey, nextObj, now);
+      if (stateKey === "pa_kpi_business_status_v1" && Array.isArray(body.submittedSettingItems) && body.submittedSettingItems.length > 0) {
+        const statusText = mergedRec.approved
+          ? "Validated"
+          : mergedRec.stage === "revision"
+          ? "Revision"
+          : mergedRec.ap2Approved || mergedRec.directorApproved
+          ? "Approved by Approver"
+          : mergedRec.ap1Approved
+          ? "Approved by Approver 1"
+          : mergedRec.checked
+          ? "Checked by Checker"
+          : mergedRec.submitted
+          ? "Submitted"
+          : "Draft";
+        await client.from("pa_kpi_business").upsert({
+          id: recordKey,
+          period: "2026",
+          items: body.submittedSettingItems,
+          status: statusText,
+          updated_at: now,
+        });
+      }
+    } else if (kind === "master-kpi-biz-history" && body.scopeKey && Array.isArray(body.entries)) {
+      const scopeKey = String(body.scopeKey).trim();
+      const histKey = "pa_master_kpi_biz_history_v1";
+      const prev = await readSingleBackendKv(client, histKey);
+      const prevMap = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown[]>) : {};
+      const existingList = Array.isArray(prevMap[scopeKey]) ? (prevMap[scopeKey] as Array<Record<string, unknown>>) : [];
+      const incoming = (body.entries as Array<Record<string, unknown>>).filter((e) => Boolean(e && e.id));
+      const seenIds = new Set<string>();
+      const mergedScopeList: Array<Record<string, unknown>> = [];
+      for (const item of [...incoming, ...existingList]) {
+        const idStr = String(item?.id ?? "");
+        if (!idStr || seenIds.has(idStr)) continue;
+        seenIds.add(idStr);
+        mergedScopeList.push(item);
+        if (mergedScopeList.length >= 500) break;
+      }
+      const nextAll = { ...prevMap, [scopeKey]: mergedScopeList };
+      await writeBackendKv(client, histKey, nextAll, now);
       await client.from("pa_master_catalogs").upsert({
-        catalog_key: String(body.catalogKey),
+        catalog_key: histKey,
+        data: nextAll,
+        updated_at: now,
+      });
+      if (incoming.length > 0) {
+        try {
+          await client.from("pa_master_kpi_business_history").upsert(
+            incoming.map((e) => ({
+              id: String(e.id),
+              scope_key: scopeKey,
+              updated_by: String(e.updatedBy ?? ""),
+              source: String(e.source ?? "Master KPI"),
+              update_date: String(e.date ?? ""),
+              update_time: String(e.time ?? ""),
+              timestamp_iso: String(e.timestampIso ?? now),
+              section_update: String(e.sectionUpdate ?? ""),
+              perspektif_update: String(e.perspektifUpdate ?? ""),
+              kpi_update: String(e.kpiUpdate ?? ""),
+              column_update: String(e.columnUpdate ?? ""),
+              value_change: String(e.valueChange ?? ""),
+              created_at: now,
+            })),
+          );
+        } catch {
+          // Tabel relasional opsional bila migrasi SQL 20261126 belum dijalankan
+        }
+      }
+    } else if (kind === "master-catalog" && body.catalogKey) {
+      const catalogKey = String(body.catalogKey);
+      await client.from("pa_master_catalogs").upsert({
+        catalog_key: catalogKey,
         data: body.data ?? {},
         updated_at: now,
       });
+      await writeBackendKv(client, catalogKey, body.data ?? {}, now);
     } else if (kind === "score-weights" && body.companyUnit) {
       await client.from("pa_score_weights").upsert({
         company_unit: String(body.companyUnit),
@@ -729,8 +1203,22 @@ mainAppRoutes.post("/sync", async (c) => {
         });
       }
     } else if (kind === "kpi-business" && Array.isArray(body.items)) {
+      const bizId = String(body.id ?? "corporate-2026");
+      if (body.actorId) {
+        const ctx = await loadEdgeAuthContext(client);
+        if (ctx.users.length > 0) {
+          const { scopeType, scopeName } = parseSettingScopeKeyEdge(bizId);
+          const workIds = resolveIdentitiesEdge(String(body.actorId), "setting", "work", ctx);
+          const allowed =
+            workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF") ||
+            workIds.some((u) => canCreateScopeEdge(u, scopeType, scopeName));
+          if (!allowed) {
+            return c.json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_SCOPE", error: `Aktor ${body.actorId} tidak memiliki akses KPI Business pada ${scopeName}.` }, 403);
+          }
+        }
+      }
       await client.from("pa_kpi_business").upsert({
-        id: String(body.id ?? "corporate-2026"),
+        id: bizId,
         period: String(body.period ?? "2026"),
         items: body.items,
         status: String(body.status ?? "Submitted"),
@@ -748,6 +1236,22 @@ mainAppRoutes.post("/sync", async (c) => {
         updated_at: now,
       });
     } else if (kind === "kpi-tracking" && body.docKey) {
+      const docKeyStr = String(body.docKey);
+      if (docKeyStr.startsWith("business:") && body.actorId) {
+        const ctx = await loadEdgeAuthContext(client);
+        if (ctx.users.length > 0) {
+          const rawScope = String(body.employeeId ?? "").trim();
+          const scopeType = rawScope.startsWith("unit:") ? "unit" : "group";
+          const scopeName = rawScope.replace(/^(?:group|unit):/, "");
+          const workIds = resolveIdentitiesEdge(String(body.actorId), "measurement", "work", ctx);
+          const allowed =
+            workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF") ||
+            workIds.some((u) => canCreateScopeEdge(u, scopeType, scopeName));
+          if (!allowed) {
+            return c.json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_SCOPE", error: `Aktor ${body.actorId} tidak memiliki akses Tracking pada ${scopeName}.` }, 403);
+          }
+        }
+      }
       await client.from("pa_kpi_trackings").upsert({
         doc_key: String(body.docKey),
         employee_id: String(body.employeeId ?? "E002"),
@@ -917,8 +1421,9 @@ mainAppRoutes.post("/evidence/upload", async (c) => {
     const kpiName = String(form.get("kpiName") ?? "");
 
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeOwnerFolder = employeeId.replace(/[^a-zA-Z0-9._-]/g, "_");
     const id = `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const storagePath = `${period}/${moduleType.replace(/\s+/g, "_")}/${employeeId}/${id}_${safeName}`;
+    const storagePath = `${period}/${moduleType.replace(/\s+/g, "_")}/${safeOwnerFolder}/${id}_${safeName}`;
 
     const bytes = new Uint8Array(await file.arrayBuffer());
     const { error: uploadErr } = await client.storage

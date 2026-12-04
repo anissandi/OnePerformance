@@ -514,6 +514,11 @@ export function DataSyncPage() {
                 ? true
                 : (importMode === "replace_all_trial" ? false : prev?.isHrIcfValidator),
             checkerUnits: importMode === "replace_all_trial" ? undefined : prev?.checkerUnits,
+            isKpiBusinessChecker: importMode === "replace_all_trial" ? false : prev?.isKpiBusinessChecker,
+            kpiBusinessCheckerUnits: importMode === "replace_all_trial" ? undefined : prev?.kpiBusinessCheckerUnits,
+            isKpiBusinessCreator: importMode === "replace_all_trial" ? false : prev?.isKpiBusinessCreator,
+            kpiBusinessCreateGroups: importMode === "replace_all_trial" ? undefined : prev?.kpiBusinessCreateGroups,
+            kpiBusinessCreateUnits: importMode === "replace_all_trial" ? undefined : prev?.kpiBusinessCreateUnits,
             divisionRoleScopes: importMode === "replace_all_trial" ? undefined : prev?.divisionRoleScopes,
             managedUnits: importMode === "replace_all_trial" ? undefined : prev?.managedUnits,
             managedDivisions: importMode === "replace_all_trial" ? undefined : prev?.managedDivisions,

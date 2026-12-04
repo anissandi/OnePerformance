@@ -5,8 +5,11 @@ import { useRouteTab } from "../../../utils/useRouteTab";
 import {
   loadMasterKpi,
   loadMasterKpiFormats,
+  MASTER_KPI_FORMATS_KEY,
   MASTER_KPI_FORMATS_UPDATED_EVENT,
   MASTER_KPI_UPDATED_EVENT,
+  resolveSyncedBusinessKpiItems,
+  syncBidirectionalBusinessKpiScope,
   type MasterKpiStore,
 } from "../../hr/settings/masterKpiStore";
 import {
@@ -19,8 +22,9 @@ import {
   syncRsupDirectorSectionAFromBackend,
 } from "../../../store/rsupPersonalSectionAStore";
 import {
-  findAllKpiBusinessCheckerUsers,
   getActiveUser,
+  getAllowedKpiBusinessGroupsForUser,
+  getAllowedKpiBusinessUnitsForUser,
   getGroupCompaniesForUnit,
   getGroupNameForUnit,
   isDirectorRoleOrGrouping,
@@ -58,6 +62,15 @@ import { pushEmployeeNotification } from "../../../store/notificationStore";
 import { cancelTargetEditPhase1, getTargetEditRequestForEmployee, KPI_TARGET_EDIT_EVENT, submitTargetEditPhase1, submitTargetEditPhase2, resolveEditRequestApprovers, resolveTargetEditPhase1Approver, resolveTargetEditPhase2Chain, type TargetEditAttachment } from "../../../store/kpiTargetEditStore";
 import { DELEGATION_EVENT, getReceivedWorkspaceDelegations, type DelegationAccess } from "../../../store/delegationStore";
 import { DelegatedWorkspaceBanner } from "../../../components/approval/DelegatedWorkspaceBanner";
+import {
+  cancelSubmittedKpiBusinessWorkflow,
+  loadKpiBusinessStatus,
+  parseKpiBusinessSettingScopeKey,
+  resolveEffectiveKpiBusinessStage,
+  resolveKpiUnitApproverChain,
+  submitKpiBusinessWorkflow,
+  type KpiBusinessStatusRecord,
+} from "../../../store/kpiBusinessWorkflowStore";
 import { ModuleApprovalStatusBar } from "../../../components/ModuleApprovalStatusBar";
 import { ApproverNotesHistory } from "../../../components/ApproverNotesHistory";
 import { formatTodayDDMMYYYY } from "../../../utils/dateFormat";
@@ -9103,17 +9116,12 @@ function readStoredPersonalKpiItems(employeeId: string): KPISetting[] | null {
 }
 
 function readStoredBusinessKpiItems(scopeKey: string): KPISetting[] | null {
-  try {
-    const raw = safeGetLocalRaw("pa_kpi_business_by_scope_v1");
-    const map = raw ? (JSON.parse(raw) as Record<string, KPISetting[]>) : {};
-    if (Array.isArray(map[scopeKey]) && map[scopeKey].length > 0) return map[scopeKey];
-    if (scopeKey === "unit-PT RSUP ASD" && Array.isArray(map["unit-ASD"]) && map["unit-ASD"].length > 0) {
-      return map["unit-ASD"];
-    }
-  } catch {
-    // ignore
-  }
-  return null;
+  const synced = resolveSyncedBusinessKpiItems<KPISetting>(scopeKey, {
+    group: CORPORATE_KPI,
+    unit: CORPORATE_KPI,
+    personal: PERSONAL_KPI,
+  });
+  return Array.isArray(synced) ? synced : null;
 }
 
 export function derivePeriodeTrackingFromSatuan(satuan?: string, fallback?: string): string {
@@ -9214,73 +9222,32 @@ export function renameKpiSection(items: KPISetting[], oldSec: string, newSec: st
 }
 
 /** Sumber copy KPI (Group) / KPI (Unit) berdasarkan profil pemilik KPI (data tersimpan di backend, fallback format Master KPI). */
-function buildKpiCopySources(owner: ManagedUser): { group: KpiCopySource; unit: KpiCopySource } {
+function buildKpiCopySources(owner: ManagedUser, explicitCompanyOrGroup?: string): { group: KpiCopySource; unit: KpiCopySource } {
   const fmt = () => loadMasterKpiFormats<KPISetting>({ group: CORPORATE_KPI, unit: CORPORATE_KPI, personal: PERSONAL_KPI });
+  const targetUnit = explicitCompanyOrGroup || owner.company;
+  const grpName = getGroupNameForUnit(targetUnit);
   return {
     group: {
       label: "KPI (Group)",
-      load: () => readStoredBusinessKpiItems(`corporate-${getGroupNameForUnit(owner.company)}`) ?? fmt().group,
+      load: () => readStoredBusinessKpiItems(`corporate-${grpName}`) ?? (grpName === "RSUP Group" ? fmt().group : []),
     },
     unit: {
       label: "KPI (Unit)",
-      load: () => readStoredBusinessKpiItems(`unit-${owner.company}`) ?? (usesDemoSampleData(owner) ? fmt().unit : []),
+      load: () => readStoredBusinessKpiItems(`unit-${targetUnit}`) ?? (usesDemoSampleData(owner) && targetUnit === "PT RSUP (Industry)" ? fmt().unit : []),
     },
   };
 }
 
-function readStoredBusinessKpiStatus(scopeKey: string): {
+function readStoredBusinessKpiStatus(scopeKey: string): KpiBusinessStatusRecord & {
   submitted: boolean;
-  checked?: boolean;
-  checkedBy?: string;
-  directorApproved?: boolean;
-  directorApprovedBy?: string;
   approved: boolean;
-  validatedBy?: string;
-  stage?: string;
-  revisionNote?: string;
-  revisionBy?: string;
-  revisionRole?: string;
-  revisionDate?: string;
 } {
-  try {
-    const raw = safeGetLocalRaw("pa_kpi_business_status_v1");
-    const map = raw
-      ? (JSON.parse(raw) as Record<
-          string,
-          {
-            submitted?: boolean;
-            checked?: boolean;
-            checkedBy?: string;
-            directorApproved?: boolean;
-            directorApprovedBy?: string;
-            approved?: boolean;
-            validatedBy?: string;
-            stage?: string;
-            revisionNote?: string;
-            revisionBy?: string;
-            revisionRole?: string;
-            revisionDate?: string;
-          }
-        >)
-      : {};
-    const entry = map[scopeKey] ?? (scopeKey === "unit-PT RSUP ASD" ? map["unit-ASD"] : undefined);
-    return {
-      submitted: Boolean(entry?.submitted),
-      checked: entry?.checked,
-      checkedBy: entry?.checkedBy,
-      directorApproved: entry?.directorApproved,
-      directorApprovedBy: entry?.directorApprovedBy,
-      approved: Boolean(entry?.approved),
-      validatedBy: entry?.validatedBy,
-      stage: entry?.stage,
-      revisionNote: entry?.revisionNote,
-      revisionBy: entry?.revisionBy,
-      revisionRole: entry?.revisionRole,
-      revisionDate: entry?.revisionDate,
-    };
-  } catch {
-    return { submitted: false, approved: false };
-  }
+  const entry = loadKpiBusinessStatus("setting", scopeKey);
+  return {
+    ...entry,
+    submitted: Boolean(entry?.submitted),
+    approved: Boolean(entry?.approved),
+  };
 }
 
 interface KpiCopySource {
@@ -9521,29 +9488,19 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
     const targetOwner = ownerOverride ?? pinnedOwnerRef.current;
     const targetScopeKey = scopeKeyOverride ?? pinnedScopeKeyRef.current;
     if (isCorporate) {
-      try {
-        const raw = safeGetLocalRaw("pa_kpi_business_by_scope_v1");
-        const map = raw ? (JSON.parse(raw) as Record<string, KPISetting[]>) : {};
-        map[targetScopeKey] = nextItems;
-        safeSetLocalJson("pa_kpi_business_by_scope_v1", map);
-      } catch {
-        // ignore
-      }
-      void mergeKvMapRecord("pa_kpi_business_by_scope_v1", targetScopeKey, nextItems);
-      void syncToSupabase({
-        kind: "kpi-business",
-        id: targetScopeKey,
-        period: "2026",
-        items: nextItems,
-        status: statusLabel,
-        audit: {
-          userId: actorUser.employeeId,
-          userName: actorLabel,
-          action: statusLabel === "Submitted" ? "Create" : "Update",
-          module: "KPI",
-          subModule: workspaceLabel || "KPI Business Setting",
-          description: `${statusLabel === "Submitted" ? "Submitted" : "Updated"} ${nextItems.length} KPI Business (${targetScopeKey}) by ${actorLabel}`,
+      // Sinkronisasi dua arah ke Master KPI Business + tabel pa_kpi_business + pencatatan History Update
+      syncBidirectionalBusinessKpiScope<KPISetting>({
+        scopeKey: targetScopeKey,
+        nextItems,
+        fallbackFormats: {
+          group: CORPORATE_KPI,
+          unit: CORPORATE_KPI,
+          personal: PERSONAL_KPI,
         },
+        actorId: actorUser.employeeId,
+        actorLabel,
+        source: "KPI Setting",
+        explicitStatus: statusLabel === "Submitted" ? "Submitted" : undefined,
       });
     } else {
       const normId = normalizeEmployeeId(targetOwner.employeeId);
@@ -9776,7 +9733,17 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         : (init.storedItems ?? initialItems),
     );
     setKpiAttachments(readAttachmentsForCurrentScope());
-    if (!isCorporate && effectiveOwner.employeeId) {
+    if (isCorporate && effectiveScopeKey) {
+      void Promise.all([
+        fetchBusinessKpiLive<KPISetting>(effectiveScopeKey),
+        refreshKvKeysFromBackend([
+          "pa_kpi_business_status_v1",
+          "pa_kpi_business_by_scope_v1",
+          "pa_kpi_attachments_v1",
+          MASTER_KPI_FORMATS_KEY,
+        ]),
+      ]);
+    } else if (!isCorporate && effectiveOwner.employeeId) {
       void Promise.all([
         fetchEmployeeWorkflowRecordsLive(effectiveOwner.employeeId),
         fetchEmployeeKpiSettingsLive<KPISetting>(effectiveOwner.employeeId),
@@ -9883,64 +9850,16 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
     const todayStr = formatTodayDDMMYYYY();
     persistKpiItemsToBackend(items, "Submitted");
     if (isCorporate) {
-      const isUnitScope = effectiveScopeKey.startsWith("unit-") || effectiveScopeKey.startsWith("corporate-unit");
-      const statusRecord = {
-        submitted: true,
-        checked: false,
-        directorApproved: false,
-        approved: false,
-        stage: "pending_checker",
-        companyUnit: effectiveOwner.company,
-        submittedDate: todayStr,
-        submittedBy: actorLabel,
-        submittedById: effectiveOwner.employeeId,
-      };
-      try {
-        const raw = safeGetLocalRaw("pa_kpi_business_status_v1");
-        const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        map[effectiveScopeKey] = statusRecord;
-        safeSetLocalJson("pa_kpi_business_status_v1", map);
-      } catch {
-        // ignore
-      }
-      void mergeKvMapRecord("pa_kpi_business_status_v1", effectiveScopeKey, statusRecord);
-      // Notifikasi ke Owner (GM / Director) & ke Checker Khusus KPI Business
-      const allUsersPool = loadManagedUsers();
-      pushEmployeeNotification({
-        employeeIds: [effectiveOwner.employeeId],
-        title: `Pengajuan ${isUnitScope ? `KPI (Unit) — ${effectiveOwner.company}` : "KPI (Group)"} Berhasil Disubmit`,
-        summary: `Pengajuan ${isUnitScope ? `KPI (Unit) ${effectiveOwner.company}` : "KPI (Group)"} Anda telah berhasil disubmit pada ${todayStr} dan sedang menunggu pemeriksaan Checker KPI Business.`,
-        category: "Approval",
-        moduleName: "KPI",
-        approvalStatus: "Submitted",
-        ctaLabel: "Buka KPI Setting",
-        ctaRoute: "/setting/kpi",
-        senderName: actorLabel,
+      const parsedScope = parseKpiBusinessSettingScopeKey(effectiveScopeKey);
+      submitKpiBusinessWorkflow({
+        phase: "setting",
+        scopeType: parsedScope.scopeType,
+        scopeName: parsedScope.scopeName,
+        ownerUser: effectiveOwner,
+        actorUser,
+        actorLabel,
+        settingItems: items,
       });
-      const checkerIds = findAllKpiBusinessCheckerUsers(
-        isUnitScope ? "unit" : "group",
-        effectiveOwner.company,
-        allUsersPool,
-      ).map((u) => u.employeeId);
-      if (checkerIds.length > 0) {
-        pushEmployeeNotification({
-          employeeIds: checkerIds,
-          title: isUnitScope
-            ? `Pengajuan KPI (Unit) ${effectiveOwner.company} Menunggu Pemeriksaan Checker`
-            : "Pengajuan KPI (Group) Menunggu Pemeriksaan Checker",
-          summary: isUnitScope
-            ? `${actorLabel} telah mensubmit KPI (Unit) untuk ${effectiveOwner.company}. Silakan periksa (Checked / Revision) di menu Approvals → KPI Business.`
-            : `${actorLabel} telah mensubmit KPI (Group). Silakan periksa (Checked / Revision) di menu Approvals → KPI Business.`,
-          category: "Approval",
-          moduleName: "KPI Business",
-          approvalStatus: "Pending",
-          ctaLabel: isUnitScope ? "Check KPI (Unit)" : "Check KPI (Group)",
-          ctaRoute: isUnitScope ? "/approvals/settings/kpi/gm" : "/approvals/settings/kpi/group",
-          senderName: actorLabel,
-          senderRole: effectiveOwner.role,
-        });
-      }
-      window.dispatchEvent(new Event("appraisal-updated"));
     } else {
       submitWorkflowModule("KPI", "setting", todayStr, effectiveOwner.employeeId);
     }
@@ -10593,29 +10512,105 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       )}
       {isCorporate && (submitted || kpiApproved) && (() => {
         const corpSt = readStoredBusinessKpiStatus(effectiveScopeKey);
-        const isUnitScope = effectiveScopeKey.startsWith("unit-") || effectiveScopeKey.startsWith("corporate-unit");
-        const isPendingChecker =
-          !corpSt.approved &&
-          !corpSt.directorApproved &&
-          (corpSt.stage === "pending_checker" || (corpSt.checked === false && corpSt.stage !== "revision"));
-        const isCheckedDone = !isPendingChecker && corpSt.stage !== "revision";
-        const isDirDone = Boolean(corpSt.directorApproved || corpSt.approved);
-        const isValDone = Boolean(corpSt.approved);
-        const steps = isUnitScope
-          ? [
-              { label: "Submitted", done: true, active: false },
-              { label: "Checker (Checked)", done: isCheckedDone, active: isPendingChecker, sub: corpSt.checkedBy },
-              { label: "Director (Approve)", done: isDirDone, active: isCheckedDone && !isDirDone, sub: corpSt.directorApprovedBy },
-              { label: "HR ICF (Validate)", done: isValDone, active: isDirDone && !isValDone, sub: corpSt.validatedBy },
-            ]
-          : [
-              { label: "Submitted", done: true, active: false },
-              { label: "Checker (Checked)", done: isCheckedDone, active: isPendingChecker, sub: corpSt.checkedBy },
-              { label: "HR ICF (Validate)", done: isValDone, active: isCheckedDone && !isValDone, sub: corpSt.validatedBy },
-            ];
+        const parsedScope = parseKpiBusinessSettingScopeKey(effectiveScopeKey);
+        const effStage = resolveEffectiveKpiBusinessStage(
+          parsedScope.scopeType,
+          parsedScope.scopeName,
+          corpSt,
+        );
+        const unitChain =
+          parsedScope.scopeType === "unit"
+            ? resolveKpiUnitApproverChain(parsedScope.scopeName, corpSt)
+            : undefined;
+        const isValDone = effStage === "validated";
+        const isCheckedDone =
+          parsedScope.scopeType === "unit" &&
+          effStage !== "pending_checker" &&
+          effStage !== "revision" &&
+          effStage !== "unsubmitted";
+        const isAp1Done =
+          parsedScope.scopeType === "unit" &&
+          (Boolean(corpSt.ap1Approved || corpSt.ap2Approved || corpSt.directorApproved) ||
+            effStage === "pending_ap2" ||
+            effStage === "pending_validator" ||
+            effStage === "validated");
+        const isAp2Done =
+          parsedScope.scopeType === "unit" &&
+          (Boolean(corpSt.ap2Approved || corpSt.directorApproved) ||
+            effStage === "pending_validator" ||
+            effStage === "validated");
+        const canCancelBizSubmit =
+          !isViewOnly &&
+          canEdit &&
+          submitted &&
+          !isValDone &&
+          ((parsedScope.scopeType === "group" && effStage === "pending_validator") ||
+            (parsedScope.scopeType === "unit" && effStage === "pending_checker"));
+
+        const steps =
+          parsedScope.scopeType === "group"
+            ? [
+                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                {
+                  label: "HR ICF (Validate)",
+                  done: isValDone,
+                  active: effStage === "pending_validator",
+                  sub: corpSt.validatedBy,
+                },
+              ]
+            : unitChain?.sameAp1Ap2 || (unitChain && (!unitChain.hasAp1 || !unitChain.hasAp2))
+            ? [
+                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                {
+                  label: "Checker (Checked)",
+                  done: isCheckedDone,
+                  active: effStage === "pending_checker",
+                  sub: corpSt.checkedBy,
+                },
+                {
+                  label: "Approver (AP1/AP2)",
+                  done: isAp2Done || isAp1Done,
+                  active: effStage === "pending_ap1" || effStage === "pending_ap2",
+                  sub: corpSt.ap1ApprovedBy || corpSt.ap2ApprovedBy || unitChain?.ap1User?.name || unitChain?.ap2User?.name,
+                },
+                {
+                  label: "HR ICF (Validate)",
+                  done: isValDone,
+                  active: effStage === "pending_validator",
+                  sub: corpSt.validatedBy,
+                },
+              ]
+            : [
+                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                {
+                  label: "Checker (Checked)",
+                  done: isCheckedDone,
+                  active: effStage === "pending_checker",
+                  sub: corpSt.checkedBy,
+                },
+                {
+                  label: "Approver 1 (AP1)",
+                  done: isAp1Done,
+                  active: effStage === "pending_ap1",
+                  sub: corpSt.ap1ApprovedBy || unitChain?.ap1User?.name,
+                },
+                {
+                  label: "Approver 2 (AP2)",
+                  done: isAp2Done,
+                  active: effStage === "pending_ap2",
+                  sub: corpSt.ap2ApprovedBy || unitChain?.ap2User?.name,
+                },
+                {
+                  label: "HR ICF (Validate)",
+                  done: isValDone,
+                  active: effStage === "pending_validator",
+                  sub: corpSt.validatedBy,
+                },
+              ];
         return (
-          <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center gap-2 flex-wrap shadow-2xs">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Status Approval:</span>
+          <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Status Approval:</span>
             {steps.map((st, idx) => (
               <React.Fragment key={st.label}>
                 {idx > 0 && <span className="text-gray-300 text-xs font-bold">→</span>}
@@ -10630,10 +10625,32 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                 >
                   {st.done ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <span className={`w-2 h-2 rounded-full ${st.active ? "bg-amber-500 animate-pulse" : "bg-gray-300"}`} />}
                   <span>{st.label}</span>
-                  {st.done && st.sub && <span className="text-[10px] opacity-80">({st.sub})</span>}
+                  {(st.done || st.active) && st.sub && <span className="text-[10px] opacity-80">({st.sub})</span>}
                 </span>
               </React.Fragment>
             ))}
+            </div>
+            {canCancelBizSubmit && (
+              <button
+                type="button"
+                onClick={() => {
+                  cancelSubmittedKpiBusinessWorkflow({
+                    phase: "setting",
+                    scopeType: parsedScope.scopeType,
+                    scopeName: parsedScope.scopeName,
+                    actor: actorUser,
+                    settingItems: items,
+                  });
+                  setSubmitted(false);
+                  setView("input");
+                  toast.success("Submit KPI Business berhasil dibatalkan. Anda dapat mengedit kembali.");
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel Submit</span>
+              </button>
+            )}
           </div>
         );
       })()}
@@ -11684,90 +11701,77 @@ export function SupervisorSettingKPIPage({ personalOnly: personalOnlyProp = fals
   const usersPool = allUsers.length > 0 ? allUsers : loadManagedUsers();
   const receivedDelegations = getReceivedWorkspaceDelegations(activeUser.employeeId, "kpiSetting", usersPool);
 
-  // Jika tidak ada delegasi KPI Setting yang diterima, jalankan tampilan standar 100% seperti sedia kala
-  if (receivedDelegations.length === 0) {
-    return <StandardKPISettingContent key={activeUser.employeeId} personalOnly={personalOnlyProp} />;
-  }
-
-  // Bangun daftar tab KPI Setting gabungan (Delegasi dari Pemberi Delegasi + KPI milik Penerima Delegasi sendiri):
-  // - Pemberi delegasi Director -> KPI Group + KPI Personal pemberi delegasi
-  // - Pemberi delegasi GM       -> KPI Unit  + KPI Personal pemberi delegasi
-  // - Pemberi delegasi lainnya  -> KPI Personal pemberi delegasi
-  // Ditambah tab KPI milik penerima delegasi sendiri -> contoh: 2 KPI atau 3 KPI sesuai profil pemberi & penerima!
+  // Bangun daftar tab KPI Setting secara dinamis sesuai ceklist Group & Unit Usaha di User Management + Delegasi aktif:
+  // - Penerima delegasi mewarisi hak Create/View/Edit/Delete sesuai Group & Unit Usaha milik pemberi delegasi
+  // - User hanya dapat Create KPI Group / KPI Unit yang diceklist pada Setup Fungsi Approval Khusus & Akses Role
   const delegatedTabs: DelegatedKpiSettingTab[] = [];
   for (const d of receivedDelegations) {
     const owner = d.delegator;
-    if (isDirectorRoleOrGrouping(owner)) {
-      const grp = getGroupNameForUnit(owner.company);
+    const ownerGroups = getAllowedKpiBusinessGroupsForUser(owner);
+    const ownerUnits = getAllowedKpiBusinessUnitsForUser(owner);
+    for (const grp of ownerGroups) {
       delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-group`,
+        id: `deleg-${owner.employeeId}-group-${grp}`,
         label: `KPI (Group) · ${grp} · ${owner.name}`,
         kind: "group",
         owner,
         access: d.access,
         businessScopeKey: `corporate-${grp}`,
       });
+    }
+    for (const unit of ownerUnits) {
       delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        kind: "personal",
-        owner,
-        access: d.access,
-      });
-    } else if (owner.role === "GM") {
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-unit`,
-        label: `KPI (Unit) · ${owner.company} · ${owner.name}`,
+        id: `deleg-${owner.employeeId}-unit-${unit}`,
+        label: `KPI (Unit) · ${unit} · ${owner.name}`,
         kind: "unit",
         owner,
         access: d.access,
-        businessScopeKey: `unit-${owner.company}`,
-      });
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        kind: "personal",
-        owner,
-        access: d.access,
-      });
-    } else {
-      delegatedTabs.push({
-        id: `deleg-${owner.employeeId}-personal`,
-        label: `KPI (Personal) · ${owner.name}`,
-        kind: "personal",
-        owner,
-        access: d.access,
+        businessScopeKey: `unit-${unit}`,
       });
     }
+    delegatedTabs.push({
+      id: `deleg-${owner.employeeId}-personal`,
+      label: `KPI (Personal) · ${owner.name}`,
+      kind: "personal",
+      owner,
+      access: d.access,
+    });
   }
 
+  const selfGroups = personalOnlyProp ? [] : getAllowedKpiBusinessGroupsForUser(activeUser);
+  const selfUnits = personalOnlyProp ? [] : getAllowedKpiBusinessUnitsForUser(activeUser);
+  const hasDelegated = delegatedTabs.length > 0;
+
   const selfTabs: DelegatedKpiSettingTab[] = [];
-  if (!personalOnlyProp && isDirectorRoleOrGrouping(activeUser)) {
-    const grp = getGroupNameForUnit(activeUser.company);
+  for (const grp of selfGroups) {
     selfTabs.push({
-      id: `self-${activeUser.employeeId}-group`,
-      label: `KPI (Group) · ${grp} · Saya (${activeUser.name})`,
+      id: `self-${activeUser.employeeId}-group-${grp}`,
+      label: hasDelegated ? `KPI (Group) · ${grp} · Saya (${activeUser.name})` : `KPI (Group) — ${grp}`,
       kind: "group",
       owner: activeUser,
       businessScopeKey: `corporate-${grp}`,
     });
-  } else if (!personalOnlyProp && activeUser.role === "GM") {
+  }
+  for (const unit of selfUnits) {
     selfTabs.push({
-      id: `self-${activeUser.employeeId}-unit`,
-      label: `KPI (Unit) · ${activeUser.company} · Saya (${activeUser.name})`,
+      id: `self-${activeUser.employeeId}-unit-${unit}`,
+      label: hasDelegated ? `KPI (Unit) · ${unit} · Saya (${activeUser.name})` : `KPI (Unit) — ${unit}`,
       kind: "unit",
       owner: activeUser,
-      businessScopeKey: `unit-${activeUser.company}`,
+      businessScopeKey: `unit-${unit}`,
     });
   }
   selfTabs.push({
     id: `self-${activeUser.employeeId}-personal`,
-    label: `KPI (Personal) · Saya (${activeUser.name})`,
+    label: hasDelegated ? `KPI (Personal) · Saya (${activeUser.name})` : "KPI (Personal)",
     kind: "personal",
     owner: activeUser,
   });
 
   const allTabs = [...delegatedTabs, ...selfTabs];
+  if (allTabs.length === 1 && allTabs[0]?.kind === "personal" && !hasDelegated) {
+    return <StandardKPISettingContent key={activeUser.employeeId} personalOnly={true} />;
+  }
   return <DelegatedKPISettingTabsView tabs={allTabs} actorName={activeUser.name} />;
 }
 
@@ -11788,7 +11792,9 @@ function DelegatedKPISettingTabsView({
       <div>
         <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Setting</h1>
         <p className="text-gray-500 text-sm">
-          2026 Performance Appraisal — Menampilkan {tabs.length} KPI ({tabs.filter((t) => t.access).length} Delegasi &amp; {tabs.filter((t) => !t.access).length} Milik Sendiri)
+          {tabs.some((t) => t.access)
+            ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
+            : "2026 Performance Appraisal — KPI Configuration"}
         </p>
       </div>
 
@@ -11829,7 +11835,17 @@ function DelegatedKPISettingTabsView({
           const ownerUsesDemo = usesDemoSampleData(current.owner);
           const initByKind =
             current.kind === "group"
-              ? fmt.group
+              ? resolveSyncedBusinessKpiItems<KPISetting>(current.businessScopeKey || "corporate-RSUP Group", {
+                  group: CORPORATE_KPI,
+                  unit: CORPORATE_KPI,
+                  personal: PERSONAL_KPI,
+                })
+              : current.kind === "unit"
+              ? resolveSyncedBusinessKpiItems<KPISetting>(current.businessScopeKey || `unit-${current.owner.company}`, {
+                  group: CORPORATE_KPI,
+                  unit: CORPORATE_KPI,
+                  personal: PERSONAL_KPI,
+                })
               : [];
           return (
         <KPISection
@@ -11838,16 +11854,18 @@ function DelegatedKPISettingTabsView({
           isPersonal={current.kind === "personal"}
           isCorporate={current.kind !== "personal"}
           divisionApproved={true}
-          useValidateTerms={false}
-          hideCascading={current.kind === "personal"}
+          useValidateTerms={current.kind === "group"}
+          hideCascading={current.kind === "personal" || current.kind === "unit"}
           ownerUser={current.owner}
           businessScopeKey={current.businessScopeKey}
           delegationAccess={current.access}
           actorName={actorName}
           workspaceLabel={current.label}
           copySource={(() => {
-            const src = buildKpiCopySources(current.owner);
-            if (current.kind === "unit") return src.group;
+            if (current.kind === "unit") {
+              const parsed = parseKpiBusinessSettingScopeKey(current.businessScopeKey || `unit-${current.owner.company}`);
+              return buildKpiCopySources(current.owner, parsed.scopeName).group;
+            }
             return undefined;
           })()}
           sectionCascadeMap={sectionCascadeByTab[current.id] ?? {}}

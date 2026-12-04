@@ -13,16 +13,27 @@ import {
   Edit3,
   Layers,
   BarChart3,
+  History,
+  RefreshCw,
+  Search,
+  Link2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   loadMasterKpi,
+  loadMasterKpiBusinessHistory,
   loadMasterKpiFormats,
+  MASTER_KPI_BIZ_HISTORY_KEY,
+  MASTER_KPI_BIZ_HISTORY_UPDATED_EVENT,
+  MASTER_KPI_FORMATS_KEY,
   MASTER_KPI_FORMATS_UPDATED_EVENT,
   MASTER_KPI_UPDATED_EVENT,
+  resolveSyncedBusinessKpiItems,
   saveMasterKpi,
   saveMasterKpiFormats,
+  syncBidirectionalBusinessKpiScope,
   type MasterCodeDescItem,
+  type MasterKpiBusinessHistoryEntry,
   type MasterKpiFormatsStore,
   type MasterKpiStore,
 } from "./masterKpiStore";
@@ -42,9 +53,22 @@ import {
 import ExportImportButton from "../../../components/ExportImportButton";
 import { exportXLSX, parseXLSX } from "../../../utils/excelUtils";
 import { MasterExecutiveSummaryTab } from "./MasterExecutiveSummaryTab";
-import { useAuthStore } from "../../../store/authStore";
+import {
+  canUserCreateOrTrackKpiBusinessScope,
+  loadManagedUsers,
+  useAuthStore,
+} from "../../../store/authStore";
 import { hasRolePermission } from "./AccessManagement";
 import { isMenuVisibleInMenuManagement, MENU_UPDATED_EVENT } from "./MenuManagement";
+import {
+  getMasterCompanyGroups,
+  getMasterCompanyLocations,
+  MASTER_COMPANY_UPDATED_EVENT,
+} from "./masterCompanyStore";
+import {
+  fetchAllBusinessKpiLive,
+  refreshKvKeysFromBackend,
+} from "../../../services/supabaseClient";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -234,14 +258,72 @@ function cloneKpiList(list: KPISetting[], idPrefix?: string): KPISetting[] {
 }
 
 function buildDefaultFormats(): MasterKpiFormatsStore<KPISetting> {
+  const grpRsup = cloneKpiList(CORPORATE_KPI);
+  const unitInd = cloneKpiList(CORPORATE_KPI, "unit-");
   return {
-    group: cloneKpiList(CORPORATE_KPI),
-    unit: cloneKpiList(CORPORATE_KPI, "unit-"),
+    group: grpRsup,
+    unit: unitInd,
     personal: cloneKpiList(PERSONAL_KPI),
+    groupByName: { "RSUP Group": grpRsup },
+    unitByCompany: { "PT RSUP (Industry)": unitInd },
     sectionCascadeGroup: {},
     sectionCascadeUnit: {},
+    sectionCascadeGroupByName: { "RSUP Group": {} },
+    sectionCascadeUnitByCompany: { "PT RSUP (Industry)": {} },
   };
 }
+
+// Palet warna lembut korporat (tanpa ungu / pink) untuk tag Group & tag Unit Usaha
+const SOFT_SCOPE_TAG_PALETTE = [
+  {
+    idle: "bg-sky-50/85 text-sky-800 border-sky-200 hover:bg-sky-100/80",
+    active: "bg-sky-100 text-[#1A284F] border-sky-400 ring-2 ring-sky-200/70 shadow-2xs",
+    dot: "bg-sky-500",
+    badge: "bg-sky-200/80 text-sky-900",
+  },
+  {
+    idle: "bg-emerald-50/85 text-emerald-800 border-emerald-200 hover:bg-emerald-100/80",
+    active: "bg-emerald-100 text-emerald-950 border-emerald-400 ring-2 ring-emerald-200/70 shadow-2xs",
+    dot: "bg-emerald-500",
+    badge: "bg-emerald-200/80 text-emerald-900",
+  },
+  {
+    idle: "bg-amber-50/85 text-amber-800 border-amber-200 hover:bg-amber-100/80",
+    active: "bg-amber-100 text-amber-950 border-amber-400 ring-2 ring-amber-200/70 shadow-2xs",
+    dot: "bg-amber-500",
+    badge: "bg-amber-200/80 text-amber-900",
+  },
+  {
+    idle: "bg-teal-50/85 text-teal-800 border-teal-200 hover:bg-teal-100/80",
+    active: "bg-teal-100 text-teal-950 border-teal-400 ring-2 ring-teal-200/70 shadow-2xs",
+    dot: "bg-teal-500",
+    badge: "bg-teal-200/80 text-teal-900",
+  },
+  {
+    idle: "bg-blue-50/85 text-blue-800 border-blue-200 hover:bg-blue-100/80",
+    active: "bg-blue-100 text-blue-950 border-blue-400 ring-2 ring-blue-200/70 shadow-2xs",
+    dot: "bg-blue-500",
+    badge: "bg-blue-200/80 text-blue-900",
+  },
+  {
+    idle: "bg-cyan-50/85 text-cyan-800 border-cyan-200 hover:bg-cyan-100/80",
+    active: "bg-cyan-100 text-cyan-950 border-cyan-400 ring-2 ring-cyan-200/70 shadow-2xs",
+    dot: "bg-cyan-500",
+    badge: "bg-cyan-200/80 text-cyan-900",
+  },
+  {
+    idle: "bg-orange-50/85 text-orange-800 border-orange-200 hover:bg-orange-100/80",
+    active: "bg-orange-100 text-orange-950 border-orange-400 ring-2 ring-orange-200/70 shadow-2xs",
+    dot: "bg-orange-500",
+    badge: "bg-orange-200/80 text-orange-900",
+  },
+  {
+    idle: "bg-slate-100/85 text-slate-700 border-slate-200 hover:bg-slate-200/80",
+    active: "bg-slate-200/90 text-[#1A284F] border-slate-400 ring-2 ring-slate-300/70 shadow-2xs",
+    dot: "bg-slate-500",
+    badge: "bg-slate-300/80 text-slate-900",
+  },
+] as const;
 
 // ─── Item Modal ───────────────────────────────────────────────────────────────
 
@@ -548,24 +630,108 @@ export function MasterKPIPage() {
   }
 
   // ── State KPI Format: KPI (Group), KPI (Unit), KPI (Personal) ──
+  const defaultFormatsMemo = useMemo(() => buildDefaultFormats(), []);
   const [formats, setFormats] = useState<MasterKpiFormatsStore<KPISetting>>(() =>
-    loadMasterKpiFormats<KPISetting>(buildDefaultFormats()),
+    loadMasterKpiFormats<KPISetting>(defaultFormatsMemo),
   );
-  const [showAddModalFor, setShowAddModalFor] = useState<FormatSubTab | null>(null);
-  const [personalPreviewMode, setPersonalPreviewMode] = useState(false);
+  const [, setSyncTick] = useState(0);
+  const [companyCatalogTick, setCompanyCatalogTick] = useState(0);
+
+  const availableGroups = useMemo(() => {
+    const dyn = getMasterCompanyGroups().map((g) => g.name).filter(Boolean);
+    return dyn.length > 0 ? dyn : ["RSUP Group", "Sambu Group"];
+  }, [companyCatalogTick]);
+
+  const availableUnits = useMemo(() => {
+    const dyn = getMasterCompanyLocations().map((l) => l.company).filter(Boolean);
+    return dyn.length > 0
+      ? dyn
+      : [
+          "PT RSUP (Industry)",
+          "PT RSUP (Perkebunan)",
+          "PT RSTM",
+          "PT GHS",
+          "PT RSUP ASD",
+          "PT Pulau Sambu (Jakarta)",
+          "PT Pulau Sambu (Guntung)",
+          "PT Pulau Sambu (Kuala Enok)",
+        ];
+  }, [companyCatalogTick]);
+
+  const [selectedGroupTag, setSelectedGroupTag] = useState<string>(() =>
+    availableGroups.includes("RSUP Group") ? "RSUP Group" : availableGroups[0] ?? "RSUP Group",
+  );
+  const [selectedUnitTag, setSelectedUnitTag] = useState<string>(() =>
+    availableUnits.includes("PT RSUP (Industry)") ? "PT RSUP (Industry)" : availableUnits[0] ?? "PT RSUP (Industry)",
+  );
 
   useEffect(() => {
-    const syncFormats = () =>
-      setFormats(loadMasterKpiFormats<KPISetting>(buildDefaultFormats()));
+    if (!availableGroups.includes(selectedGroupTag)) {
+      setSelectedGroupTag(availableGroups.includes("RSUP Group") ? "RSUP Group" : availableGroups[0] ?? "RSUP Group");
+    }
+  }, [availableGroups, selectedGroupTag]);
+
+  useEffect(() => {
+    if (!availableUnits.includes(selectedUnitTag)) {
+      setSelectedUnitTag(
+        availableUnits.includes("PT RSUP (Industry)")
+          ? "PT RSUP (Industry)"
+          : availableUnits[0] ?? "PT RSUP (Industry)",
+      );
+    }
+  }, [availableUnits, selectedUnitTag]);
+
+  const [showAddModalFor, setShowAddModalFor] = useState<FormatSubTab | null>(null);
+  const [personalPreviewMode, setPersonalPreviewMode] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyPage, setHistoryPage] = useState(1);
+  const HISTORY_PAGE_SIZE = 10;
+
+  // Hidrasi langsung dari Supabase agar sinkron dua arah lintas akun & perangkat
+  useEffect(() => {
+    void Promise.all([
+      fetchAllBusinessKpiLive<KPISetting>(),
+      refreshKvKeysFromBackend([
+        MASTER_KPI_FORMATS_KEY,
+        "pa_kpi_business_by_scope_v1",
+        MASTER_KPI_BIZ_HISTORY_KEY,
+      ]),
+    ]).finally(() => {
+      setFormats(loadMasterKpiFormats<KPISetting>(defaultFormatsMemo));
+      setSyncTick((t) => t + 1);
+    });
+  }, [defaultFormatsMemo]);
+
+  useEffect(() => {
+    const syncFormats = () => {
+      setFormats(loadMasterKpiFormats<KPISetting>(defaultFormatsMemo));
+      setSyncTick((t) => t + 1);
+    };
+    const onCompanyUpdated = () => {
+      setCompanyCatalogTick((t) => t + 1);
+      syncFormats();
+    };
     window.addEventListener("pa-db-hydrated", syncFormats);
     window.addEventListener(MASTER_KPI_FORMATS_UPDATED_EVENT, syncFormats);
+    window.addEventListener(MASTER_KPI_BIZ_HISTORY_UPDATED_EVENT, syncFormats);
+    window.addEventListener("appraisal-updated", syncFormats);
+    window.addEventListener("pa-auth-updated", syncFormats);
+    window.addEventListener(MASTER_COMPANY_UPDATED_EVENT, onCompanyUpdated);
     window.addEventListener("storage", syncFormats);
     return () => {
       window.removeEventListener("pa-db-hydrated", syncFormats);
       window.removeEventListener(MASTER_KPI_FORMATS_UPDATED_EVENT, syncFormats);
+      window.removeEventListener(MASTER_KPI_BIZ_HISTORY_UPDATED_EVENT, syncFormats);
+      window.removeEventListener("appraisal-updated", syncFormats);
+      window.removeEventListener("pa-auth-updated", syncFormats);
+      window.removeEventListener(MASTER_COMPANY_UPDATED_EVENT, onCompanyUpdated);
       window.removeEventListener("storage", syncFormats);
     };
-  }, []);
+  }, [defaultFormatsMemo]);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [activeSubTab, selectedGroupTag, selectedUnitTag, historySearch]);
 
   const persistFormats = (
     updater: (prev: MasterKpiFormatsStore<KPISetting>) => MasterKpiFormatsStore<KPISetting>,
@@ -578,11 +744,68 @@ export function MasterKPIPage() {
     });
   };
 
+  const activeGroupScopeKey = `corporate-${selectedGroupTag}`;
+  const activeUnitScopeKey = `unit-${selectedUnitTag}`;
+
+  const activeGroupItems = useMemo(
+    () => resolveSyncedBusinessKpiItems<KPISetting>(activeGroupScopeKey, defaultFormatsMemo),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeGroupScopeKey, formats, defaultFormatsMemo],
+  );
+  const activeUnitItems = useMemo(
+    () => resolveSyncedBusinessKpiItems<KPISetting>(activeUnitScopeKey, defaultFormatsMemo),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeUnitScopeKey, formats, defaultFormatsMemo],
+  );
+
+  const applyBidirectionalBizItems = (scopeKey: string, nextItems: KPISetting[]) => {
+    syncBidirectionalBusinessKpiScope<KPISetting>({
+      scopeKey,
+      nextItems,
+      fallbackFormats: defaultFormatsMemo,
+      actorId: activeUser.employeeId,
+      actorLabel: activeUser.name || activeUser.employeeId,
+      source: "Master KPI",
+    });
+    setFormats(loadMasterKpiFormats<KPISetting>(defaultFormatsMemo));
+    setSyncTick((t) => t + 1);
+  };
+
+  const linkedScopeUsers = useMemo(() => {
+    if (activeSubTab !== "kpi-group" && activeSubTab !== "kpi-unit") return [];
+    const all = loadManagedUsers();
+    const scopeType = activeSubTab === "kpi-group" ? "group" : "unit";
+    const scopeName = activeSubTab === "kpi-group" ? selectedGroupTag : selectedUnitTag;
+    return all.filter(
+      (u) => u.status === "Active" && canUserCreateOrTrackKpiBusinessScope(u, scopeType, scopeName),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubTab, selectedGroupTag, selectedUnitTag, formats]);
+
+  const activeHistoryEntries: MasterKpiBusinessHistoryEntry[] = useMemo(() => {
+    if (activeSubTab !== "kpi-group" && activeSubTab !== "kpi-unit") return [];
+    const scopeKey = activeSubTab === "kpi-group" ? activeGroupScopeKey : activeUnitScopeKey;
+    const list = loadMasterKpiBusinessHistory(scopeKey);
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (e) =>
+        e.updatedBy.toLowerCase().includes(q) ||
+        e.date.toLowerCase().includes(q) ||
+        e.sectionUpdate.toLowerCase().includes(q) ||
+        e.perspektifUpdate.toLowerCase().includes(q) ||
+        e.kpiUpdate.toLowerCase().includes(q) ||
+        e.columnUpdate.toLowerCase().includes(q) ||
+        e.valueChange.toLowerCase().includes(q),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSubTab, activeGroupScopeKey, activeUnitScopeKey, historySearch, formats]);
+
   const currentFormatItems: KPISetting[] =
     activeSubTab === "kpi-group"
-      ? formats.group
+      ? activeGroupItems
       : activeSubTab === "kpi-unit"
-      ? formats.unit
+      ? activeUnitItems
       : formats.personal;
 
   const totalBobotActive = useMemo(
@@ -609,7 +832,7 @@ export function MasterKPIPage() {
       exportXLSX("Master_KPI_Format_Personal_2026.xlsx", headers, rows);
       return;
     }
-    const list = sub === "kpi-group" ? formats.group : formats.unit;
+    const list = sub === "kpi-group" ? activeGroupItems : activeUnitItems;
     const headers = [
       "No", "Section", "Perspektif", "KPI", "Satuan", "Formula Setahun", "Scope",
       "Bobot", "Definisi", "Source", "Baseline 2025", "Target 2026", "Polaritas",
@@ -622,8 +845,11 @@ export function MasterKPIPage() {
       i.polaritas, i.detailFormula, i.keterangan ?? "", i.trackingPeriod ?? "",
       i.coo ?? "", i.gmVgmIndustry ?? "", i.gmVgmPerkebunan ?? "", i.gmAsd ?? "", i.gmRstm ?? "", i.gmGhs ?? "",
     ]);
+    const slug = (sub === "kpi-group" ? selectedGroupTag : selectedUnitTag).replace(/[^a-zA-Z0-9]+/g, "_");
     exportXLSX(
-      sub === "kpi-group" ? "Master_KPI_Format_Group_2026.xlsx" : "Master_KPI_Format_Unit_2026.xlsx",
+      sub === "kpi-group"
+        ? `Master_KPI_Group_${slug}_2026.xlsx`
+        : `Master_KPI_Unit_${slug}_2026.xlsx`,
       headers,
       rows,
     );
@@ -678,9 +904,16 @@ export function MasterKPIPage() {
         toast.error("Tidak ada baris KPI valid pada file Excel.");
         return;
       }
-      const keyField = sub === "kpi-group" ? "group" : sub === "kpi-unit" ? "unit" : "personal";
-      persistFormats((prev) => ({ ...prev, [keyField]: imported }), sub);
-      toast.success(`Berhasil meng-upload ${imported.length} item ke ${sub === "kpi-group" ? "KPI (Group)" : sub === "kpi-unit" ? "KPI (Unit)" : "KPI (Personal)"}.`);
+      if (sub === "kpi-group") {
+        applyBidirectionalBizItems(activeGroupScopeKey, imported);
+        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI ${selectedGroupTag.toUpperCase()} (tersinkron ke KPI user terkait).`);
+      } else if (sub === "kpi-unit") {
+        applyBidirectionalBizItems(activeUnitScopeKey, imported);
+        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI ${selectedUnitTag} (tersinkron ke KPI user terkait).`);
+      } else {
+        persistFormats((prev) => ({ ...prev, personal: imported }), sub);
+        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI (Personal).`);
+      }
     } catch {
       toast.error("Gagal membaca file Excel Master KPI.");
     }
@@ -764,8 +997,8 @@ export function MasterKPIPage() {
             <div className="flex gap-1 flex-wrap">
               {(
                 [
-                  { id: "kpi-group", label: "KPI (Group)", count: formats.group.length },
-                  { id: "kpi-unit", label: "KPI (Unit)", count: formats.unit.length },
+                  { id: "kpi-group", label: "KPI (Group)", count: activeGroupItems.length },
+                  { id: "kpi-unit", label: "KPI (Unit)", count: activeUnitItems.length },
                   { id: "kpi-personal", label: "KPI (Personal)", count: formats.personal.length },
                 ] as const
               ).map((t) => {
@@ -812,124 +1045,400 @@ export function MasterKPIPage() {
 
           {/* Sub-tab 1: KPI (Group) — disalin dari /kpi/corporate */}
           {activeSubTab === "kpi-group" && (
+            <>
+              <div className="rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-2xs space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
+                      Group:
+                    </span>
+                    {availableGroups.map((grp, idx) => {
+                      const tone = SOFT_SCOPE_TAG_PALETTE[idx % SOFT_SCOPE_TAG_PALETTE.length];
+                      const isSelected = selectedGroupTag === grp;
+                      const grpCount = resolveSyncedBusinessKpiItems<KPISetting>(
+                        `corporate-${grp}`,
+                        defaultFormatsMemo,
+                      ).length;
+                      return (
+                        <button
+                          key={grp}
+                          type="button"
+                          onClick={() => setSelectedGroupTag(grp)}
+                          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                            isSelected ? tone.active : tone.idle
+                          }`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${tone.dot}`} />
+                          <span>KPI {grp.toUpperCase()}</span>
+                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${tone.badge}`}>
+                            {grpCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50/80 border border-sky-200 text-[11px] text-sky-900">
+                    <Link2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span>
+                      Sinkron 2 Arah dengan User KPI Group ({selectedGroupTag}):{" "}
+                      <strong>
+                        {linkedScopeUsers.length > 0
+                          ? linkedScopeUsers.map((u) => u.name).join(", ")
+                          : "Belum ada user yang diceklist di User Management"}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
             <CorporateKPITable
-              items={formats.group}
+              key={activeGroupScopeKey}
+              items={activeGroupItems}
               onUpdateItem={(id, updates) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    group: prev.group.map((i) => (i.id === id ? { ...i, ...updates } : i)),
-                  }),
-                  "KPI (Group)",
+                applyBidirectionalBizItems(
+                  activeGroupScopeKey,
+                  activeGroupItems.map((i) => (i.id === id ? { ...i, ...updates } : i)),
                 )
               }
+              onBatchUpdateItems={(next) => applyBidirectionalBizItems(activeGroupScopeKey, next)}
               onDeleteItem={(id) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    group: prev.group.filter((i) => i.id !== id),
-                  }),
-                  "KPI (Group)",
+                applyBidirectionalBizItems(
+                  activeGroupScopeKey,
+                  activeGroupItems.filter((i) => i.id !== id),
                 )
               }
               onRenameSection={(oldSec, newSec) =>
-                persistFormats(
-                  (prev) => ({ ...prev, group: renameKpiSection(prev.group, oldSec, newSec, false) }),
-                  "KPI (Group) — Urutan Section",
+                applyBidirectionalBizItems(
+                  activeGroupScopeKey,
+                  renameKpiSection(activeGroupItems, oldSec, newSec, false),
                 )
               }
               onUpdateSectionMeta={(sec, patch) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    group: prev.group.map((i) =>
-                      i.section !== sec
-                        ? i
-                        : {
-                            ...i,
-                            sectionLabel: patch.sectionLabel !== undefined ? patch.sectionLabel : (i.sectionLabel || resolveKpiSectionLabel(i)),
-                            sectionBobot: patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
-                          },
-                    ),
-                  }),
-                  "KPI (Group) — Section Meta",
+                applyBidirectionalBizItems(
+                  activeGroupScopeKey,
+                  activeGroupItems.map((i) =>
+                    i.section !== sec
+                      ? i
+                      : {
+                          ...i,
+                          sectionLabel:
+                            patch.sectionLabel !== undefined
+                              ? patch.sectionLabel
+                              : (i.sectionLabel || resolveKpiSectionLabel(i)),
+                          sectionBobot:
+                            patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
+                        },
+                  ),
                 )
               }
               onAddClick={() => setShowAddModalFor("kpi-group")}
               onExport={() => handleExportFormat("kpi-group")}
               onImport={(file) => handleImportFormat("kpi-group", file)}
-              sectionCascadeMap={formats.sectionCascadeGroup ?? {}}
+              sectionCascadeMap={
+                formats.sectionCascadeGroupByName?.[selectedGroupTag] ??
+                (selectedGroupTag === "RSUP Group" ? formats.sectionCascadeGroup ?? {} : {})
+              }
               onSectionCascadeChange={(sec, val) =>
                 persistFormats(
                   (prev) => ({
                     ...prev,
-                    sectionCascadeGroup: { ...(prev.sectionCascadeGroup ?? {}), [sec]: val },
+                    ...(selectedGroupTag === "RSUP Group"
+                      ? { sectionCascadeGroup: { ...(prev.sectionCascadeGroup ?? {}), [sec]: val } }
+                      : {}),
+                    sectionCascadeGroupByName: {
+                      ...(prev.sectionCascadeGroupByName ?? {}),
+                      [selectedGroupTag]: {
+                        ...(prev.sectionCascadeGroupByName?.[selectedGroupTag] ?? {}),
+                        [sec]: val,
+                      },
+                    },
                   }),
-                  "KPI (Group) Cascade",
+                  `KPI (Group) Cascade — ${selectedGroupTag}`,
                 )
               }
             />
+            </>
           )}
 
           {/* Sub-tab 2: KPI (Unit) — disalin dari /kpi/corporate-unit */}
           {activeSubTab === "kpi-unit" && (
+            <>
+              <div className="rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-2xs space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                    Unit Usaha:
+                  </span>
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50/80 border border-teal-200 text-[11px] text-teal-900">
+                    <Link2 className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                    <span>
+                      Sinkron 2 Arah dengan User KPI Unit ({selectedUnitTag}):{" "}
+                      <strong>
+                        {linkedScopeUsers.length > 0
+                          ? linkedScopeUsers.map((u) => u.name).join(", ")
+                          : "Belum ada user yang diceklist di User Management"}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {availableUnits.map((unit, idx) => {
+                    const tone = SOFT_SCOPE_TAG_PALETTE[idx % SOFT_SCOPE_TAG_PALETTE.length];
+                    const isSelected = selectedUnitTag === unit;
+                    const unitCount = resolveSyncedBusinessKpiItems<KPISetting>(
+                      `unit-${unit}`,
+                      defaultFormatsMemo,
+                    ).length;
+                    return (
+                      <button
+                        key={unit}
+                        type="button"
+                        onClick={() => setSelectedUnitTag(unit)}
+                        className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                          isSelected ? tone.active : tone.idle
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${tone.dot}`} />
+                        <span>KPI {unit}</span>
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${tone.badge}`}>
+                          {unitCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             <CorporateKPITable
-              items={formats.unit}
+              key={activeUnitScopeKey}
+              items={activeUnitItems}
+              hideScope={true}
+              hideCascading={true}
               onUpdateItem={(id, updates) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    unit: prev.unit.map((i) => (i.id === id ? { ...i, ...updates } : i)),
-                  }),
-                  "KPI (Unit)",
+                applyBidirectionalBizItems(
+                  activeUnitScopeKey,
+                  activeUnitItems.map((i) => (i.id === id ? { ...i, ...updates } : i)),
                 )
               }
+              onBatchUpdateItems={(next) => applyBidirectionalBizItems(activeUnitScopeKey, next)}
               onDeleteItem={(id) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    unit: prev.unit.filter((i) => i.id !== id),
-                  }),
-                  "KPI (Unit)",
+                applyBidirectionalBizItems(
+                  activeUnitScopeKey,
+                  activeUnitItems.filter((i) => i.id !== id),
                 )
               }
               onRenameSection={(oldSec, newSec) =>
-                persistFormats(
-                  (prev) => ({ ...prev, unit: renameKpiSection(prev.unit, oldSec, newSec, false) }),
-                  "KPI (Unit) — Urutan Section",
+                applyBidirectionalBizItems(
+                  activeUnitScopeKey,
+                  renameKpiSection(activeUnitItems, oldSec, newSec, false),
                 )
               }
               onUpdateSectionMeta={(sec, patch) =>
-                persistFormats(
-                  (prev) => ({
-                    ...prev,
-                    unit: prev.unit.map((i) =>
-                      i.section !== sec
-                        ? i
-                        : {
-                            ...i,
-                            sectionLabel: patch.sectionLabel !== undefined ? patch.sectionLabel : (i.sectionLabel || resolveKpiSectionLabel(i)),
-                            sectionBobot: patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
-                          },
-                    ),
-                  }),
-                  "KPI (Unit) — Section Meta",
+                applyBidirectionalBizItems(
+                  activeUnitScopeKey,
+                  activeUnitItems.map((i) =>
+                    i.section !== sec
+                      ? i
+                      : {
+                          ...i,
+                          sectionLabel:
+                            patch.sectionLabel !== undefined
+                              ? patch.sectionLabel
+                              : (i.sectionLabel || resolveKpiSectionLabel(i)),
+                          sectionBobot:
+                            patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
+                        },
+                  ),
                 )
               }
               onAddClick={() => setShowAddModalFor("kpi-unit")}
               onExport={() => handleExportFormat("kpi-unit")}
               onImport={(file) => handleImportFormat("kpi-unit", file)}
-              sectionCascadeMap={formats.sectionCascadeUnit ?? {}}
+              sectionCascadeMap={
+                formats.sectionCascadeUnitByCompany?.[selectedUnitTag] ??
+                (selectedUnitTag === "PT RSUP (Industry)" ? formats.sectionCascadeUnit ?? {} : {})
+              }
               onSectionCascadeChange={(sec, val) =>
                 persistFormats(
                   (prev) => ({
                     ...prev,
-                    sectionCascadeUnit: { ...(prev.sectionCascadeUnit ?? {}), [sec]: val },
+                    ...(selectedUnitTag === "PT RSUP (Industry)"
+                      ? { sectionCascadeUnit: { ...(prev.sectionCascadeUnit ?? {}), [sec]: val } }
+                      : {}),
+                    sectionCascadeUnitByCompany: {
+                      ...(prev.sectionCascadeUnitByCompany ?? {}),
+                      [selectedUnitTag]: {
+                        ...(prev.sectionCascadeUnitByCompany?.[selectedUnitTag] ?? {}),
+                        [sec]: val,
+                      },
+                    },
                   }),
-                  "KPI (Unit) Cascade",
+                  `KPI (Unit) Cascade — ${selectedUnitTag}`,
                 )
               }
             />
+            </>
+          )}
+
+          {/* History Update di bawah tabel Master KPI Business (KPI Group & KPI Unit) */}
+          {(activeSubTab === "kpi-group" || activeSubTab === "kpi-unit") && (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+              <div className="px-5 py-3.5 bg-slate-50/80 border-b border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-[#1A284F]/10 text-[#1A284F] flex items-center justify-center">
+                    <History className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1A284F]">
+                      History Update — {activeSubTab === "kpi-group" ? `KPI ${selectedGroupTag.toUpperCase()}` : `KPI ${selectedUnitTag}`}
+                    </h3>
+                    <p className="text-[11px] text-gray-500">
+                      Mencatat seluruh riwayat perubahan baik dari halaman Master KPI maupun dari halaman KPI Setting user terkait
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Cari user, KPI, kolom..."
+                      className="pl-8 pr-3 py-1.5 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-200 w-56"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void Promise.all([
+                        fetchAllBusinessKpiLive<KPISetting>(),
+                        refreshKvKeysFromBackend([
+                          MASTER_KPI_FORMATS_KEY,
+                          "pa_kpi_business_by_scope_v1",
+                          MASTER_KPI_BIZ_HISTORY_KEY,
+                        ]),
+                      ]).finally(() => {
+                        setFormats(loadMasterKpiFormats<KPISetting>(defaultFormatsMemo));
+                        setSyncTick((t) => t + 1);
+                        toast.success("Data Master KPI & History Update telah disinkronkan dari database.");
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-gray-200 text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Refresh
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-[#1A284F] text-white">
+                      <th className="py-2.5 px-3.5 text-left font-semibold whitespace-nowrap border-r border-white/15">Update by</th>
+                      <th className="py-2.5 px-3.5 text-center font-semibold whitespace-nowrap border-r border-white/15">Date</th>
+                      <th className="py-2.5 px-3.5 text-center font-semibold whitespace-nowrap border-r border-white/15">Time</th>
+                      <th className="py-2.5 px-3.5 text-left font-semibold whitespace-nowrap border-r border-white/15">Section Update</th>
+                      <th className="py-2.5 px-3.5 text-left font-semibold whitespace-nowrap border-r border-white/15">Perspektif Update</th>
+                      <th className="py-2.5 px-3.5 text-left font-semibold whitespace-nowrap border-r border-white/15">KPI Update</th>
+                      <th className="py-2.5 px-3.5 text-left font-semibold whitespace-nowrap border-r border-white/15">Column Update</th>
+                      <th className="py-2.5 px-3.5 text-left font-semibold min-w-[260px]">Value Change</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeHistoryEntries.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-10 px-4 text-center text-gray-400">
+                          Belum ada riwayat perubahan pada{" "}
+                          <strong className="text-gray-500">
+                            {activeSubTab === "kpi-group" ? `KPI ${selectedGroupTag.toUpperCase()}` : `KPI ${selectedUnitTag}`}
+                          </strong>
+                          . Setiap penambahan, pengeditan, atau penghapusan baris KPI di Master maupun di akun user terkait akan tercatat otomatis di sini.
+                        </td>
+                      </tr>
+                    ) : (
+                      activeHistoryEntries
+                        .slice((historyPage - 1) * HISTORY_PAGE_SIZE, historyPage * HISTORY_PAGE_SIZE)
+                        .map((entry, rIdx) => (
+                          <tr
+                            key={entry.id}
+                            className={rIdx % 2 === 0 ? "bg-white hover:bg-sky-50/40" : "bg-slate-50/60 hover:bg-sky-50/40"}
+                          >
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 font-semibold text-gray-800 whitespace-nowrap">
+                              <div className="flex flex-col gap-0.5">
+                                <span>{entry.updatedBy}</span>
+                                <span
+                                  className={`inline-flex w-fit px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                    entry.source === "Master KPI"
+                                      ? "bg-sky-50 text-sky-700 border border-sky-200"
+                                      : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  }`}
+                                >
+                                  {entry.source}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 text-center text-gray-600 whitespace-nowrap font-medium">
+                              {entry.date}
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 text-center text-gray-500 whitespace-nowrap font-mono text-[11px]">
+                              {entry.time}
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 text-gray-700">
+                              {entry.sectionUpdate}
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 text-gray-700 whitespace-nowrap">
+                              {entry.perspektifUpdate}
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 font-medium text-[#1A284F]">
+                              {entry.kpiUpdate}
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 whitespace-nowrap">
+                              <span className="inline-flex px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[11px]">
+                                {entry.columnUpdate}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3.5 border-b border-gray-100 text-gray-700 break-words">
+                              {entry.valueChange}
+                            </td>
+                          </tr>
+                        ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {activeHistoryEntries.length > HISTORY_PAGE_SIZE && (
+                <div className="px-4 py-2.5 bg-slate-50/70 border-t border-gray-200 flex items-center justify-between text-xs text-gray-600">
+                  <span>
+                    Menampilkan {(historyPage - 1) * HISTORY_PAGE_SIZE + 1}–
+                    {Math.min(historyPage * HISTORY_PAGE_SIZE, activeHistoryEntries.length)} dari{" "}
+                    <strong>{activeHistoryEntries.length}</strong> riwayat update
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={historyPage <= 1}
+                      onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1 rounded border border-gray-200 bg-white disabled:opacity-40 hover:bg-gray-50 font-semibold cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <span className="px-2 font-semibold text-[#1A284F]">
+                      Hal {historyPage} / {Math.ceil(activeHistoryEntries.length / HISTORY_PAGE_SIZE)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={historyPage >= Math.ceil(activeHistoryEntries.length / HISTORY_PAGE_SIZE)}
+                      onClick={() =>
+                        setHistoryPage((p) =>
+                          Math.min(Math.ceil(activeHistoryEntries.length / HISTORY_PAGE_SIZE), p + 1),
+                        )
+                      }
+                      className="px-2.5 py-1 rounded border border-gray-200 bg-white disabled:opacity-40 hover:bg-gray-50 font-semibold cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Sub-tab 3: KPI (Personal) — disalin dari /kpi/personal */}
@@ -1031,13 +1540,10 @@ export function MasterKPIPage() {
           {showAddModalFor === "kpi-group" && (
             <AddCorporateKPIModal
               sectionLabel="KPI (Group)"
-              existingItems={formats.group}
+              existingItems={activeGroupItems}
               onAdd={(newItem) => {
-                persistFormats(
-                  (prev) => ({ ...prev, group: [...prev.group, newItem] }),
-                  "KPI (Group) — Add KPI",
-                );
-                toast.success(`KPI No. ${newItem.no} berhasil ditambahkan ke Master KPI (Group).`);
+                applyBidirectionalBizItems(activeGroupScopeKey, [...activeGroupItems, newItem]);
+                toast.success(`KPI No. ${newItem.no} berhasil ditambahkan ke KPI ${selectedGroupTag.toUpperCase()} & tersinkron ke user terkait.`);
               }}
               onClose={() => setShowAddModalFor(null)}
             />
@@ -1045,13 +1551,12 @@ export function MasterKPIPage() {
           {showAddModalFor === "kpi-unit" && (
             <AddCorporateKPIModal
               sectionLabel="KPI (Unit)"
-              existingItems={formats.unit}
+              existingItems={activeUnitItems}
+              hideScope={true}
+              hideCascading={true}
               onAdd={(newItem) => {
-                persistFormats(
-                  (prev) => ({ ...prev, unit: [...prev.unit, newItem] }),
-                  "KPI (Unit) — Add KPI",
-                );
-                toast.success(`KPI No. ${newItem.no} berhasil ditambahkan ke Master KPI (Unit).`);
+                applyBidirectionalBizItems(activeUnitScopeKey, [...activeUnitItems, newItem]);
+                toast.success(`KPI No. ${newItem.no} berhasil ditambahkan ke KPI ${selectedUnitTag} & tersinkron ke user terkait.`);
               }}
               onClose={() => setShowAddModalFor(null)}
             />

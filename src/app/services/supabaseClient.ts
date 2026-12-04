@@ -39,10 +39,15 @@ async function callVercelSyncApi(init?: RequestInit, query = ""): Promise<Record
         ...(init?.headers ?? {}),
       },
     });
-    if (!res.ok) return null;
     const ct = res.headers.get("content-type") ?? "";
     if (!ct.includes("application/json")) return null;
     const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 403 && data && typeof data === "object") {
+        return { ...(data as Record<string, unknown>), ok: false, httpStatus: 403 };
+      }
+      return null;
+    }
     return data && typeof data === "object" ? (data as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -312,6 +317,17 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
             ),
           )
         : [],
+      is_kpi_business_creator:
+        typeof u.isKpiBusinessCreator === "boolean"
+          ? u.isKpiBusinessCreator
+          : (Array.isArray(u.kpiBusinessCreateGroups) && u.kpiBusinessCreateGroups.length > 0) ||
+            (Array.isArray(u.kpiBusinessCreateUnits) && u.kpiBusinessCreateUnits.length > 0),
+      kpi_business_create_groups: Array.isArray(u.kpiBusinessCreateGroups)
+        ? Array.from(new Set((u.kpiBusinessCreateGroups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+        : [],
+      kpi_business_create_units: Array.isArray(u.kpiBusinessCreateUnits)
+        ? Array.from(new Set((u.kpiBusinessCreateUnits as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
+        : [],
       calibration_role_by_unit:
         u.calibrationRoleByUnit && typeof u.calibrationRoleByUnit === "object"
           ? Object.fromEntries(
@@ -335,12 +351,26 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
     };
     ok = await restUpsert("pa_users", fullRow, "employee_id");
     if (!ok) {
+      // Tier 2: pertahankan kolom existing (checker_units, is_kpi_business_checker, calibration_role_by_unit, dll.)
+      // bila migrasi SQL 202611260001 belum dieksekusi di database Supabase.
+      const {
+        is_kpi_business_creator: _onlyCr,
+        kpi_business_create_groups: _onlyCg,
+        kpi_business_create_units: _onlyCu,
+        ...pre20261126Row
+      } = fullRow;
+      ok = await restUpsert("pa_users", pre20261126Row, "employee_id");
+    }
+    if (!ok) {
       const {
         appraisal_status: _as,
         checker_units: _cu,
         managed_units: _mu,
         is_kpi_business_checker: _ikbc,
         kpi_business_checker_units: _kbcu,
+        is_kpi_business_creator: _ikbcr,
+        kpi_business_create_groups: _kbcg,
+        kpi_business_create_units: _kbcu2,
         calibration_role_by_unit: _crbu,
         soy_calibration_role_by_unit: _scrbu,
         director_calibration_role: _dcr,
@@ -427,10 +457,32 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
               ),
             )
           : [],
+        is_kpi_business_creator:
+          typeof u.isKpiBusinessCreator === "boolean"
+            ? u.isKpiBusinessCreator
+            : (Array.isArray(u.kpiBusinessCreateGroups) && u.kpiBusinessCreateGroups.length > 0) ||
+              (Array.isArray(u.kpiBusinessCreateUnits) && u.kpiBusinessCreateUnits.length > 0),
+        kpi_business_create_groups: Array.isArray(u.kpiBusinessCreateGroups)
+          ? Array.from(new Set((u.kpiBusinessCreateGroups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+          : [],
+        kpi_business_create_units: Array.isArray(u.kpiBusinessCreateUnits)
+          ? Array.from(new Set((u.kpiBusinessCreateUnits as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
+          : [],
         updated_at: now,
         };
       });
       ok = await restUpsert("pa_users", fullRows, "employee_id");
+      if (!ok) {
+        const pre20261126Rows = fullRows.map(
+          ({
+            is_kpi_business_creator: _onlyCr,
+            kpi_business_create_groups: _onlyCg,
+            kpi_business_create_units: _onlyCu,
+            ...rest
+          }) => rest,
+        );
+        ok = await restUpsert("pa_users", pre20261126Rows, "employee_id");
+      }
       if (!ok) {
         const legacyBatchRows = fullRows.map(
           ({
@@ -439,13 +491,28 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
             managed_units: _mu,
             is_kpi_business_checker: _ikbc,
             kpi_business_checker_units: _kbcu,
+            is_kpi_business_creator: _ikbcr,
+            kpi_business_create_groups: _kbcg,
+            kpi_business_create_units: _kbcu2,
             ...rest
           }) => rest,
         );
         ok = await restUpsert("pa_users", legacyBatchRows, "employee_id");
       }
       if (!ok) {
-        const legacyRows = fullRows.map(({ appraisal_status: _as, checker_units: _cu, managed_units: _mu, ...rest }) => rest);
+        const legacyRows = fullRows.map(
+          ({
+            appraisal_status: _as,
+            checker_units: _cu,
+            managed_units: _mu,
+            is_kpi_business_checker: _ikbc,
+            kpi_business_checker_units: _kbcu,
+            is_kpi_business_creator: _ikbcr,
+            kpi_business_create_groups: _kbcg,
+            kpi_business_create_units: _kbcu2,
+            ...rest
+          }) => rest,
+        );
         ok = await restUpsert("pa_users", legacyRows, "employee_id");
       }
       if (!ok) {
@@ -644,6 +711,97 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
       { catalog_key: String(payload.catalogKey), data: payload.data ?? {}, updated_at: now },
       "catalog_key",
     );
+  } else if (kind === "master-kpi-biz-history" && payload.scopeKey && Array.isArray(payload.entries)) {
+    const scopeKey = String(payload.scopeKey).trim();
+    const histKey = "pa_master_kpi_biz_history_v1";
+    const incoming = (payload.entries as Array<Record<string, unknown>>).filter((e) => Boolean(e && e.id));
+    let nextAll: Record<string, unknown[]> = {};
+    try {
+      const rows = await restSelect<{ state_value: unknown }>("pa_kv_state", `select=state_value&state_key=eq.${histKey}&limit=1`);
+      if (rows[0]?.state_value && typeof rows[0].state_value === "object" && !Array.isArray(rows[0].state_value)) {
+        nextAll = { ...(rows[0].state_value as Record<string, unknown[]>) };
+      }
+    } catch {
+      // ignore
+    }
+    const existingList = Array.isArray(nextAll[scopeKey]) ? (nextAll[scopeKey] as Array<Record<string, unknown>>) : [];
+    const seen = new Set<string>();
+    const merged: Array<Record<string, unknown>> = [];
+    for (const it of [...incoming, ...existingList]) {
+      const idStr = String(it?.id ?? "");
+      if (!idStr || seen.has(idStr)) continue;
+      seen.add(idStr);
+      merged.push(it);
+      if (merged.length >= 500) break;
+    }
+    nextAll[scopeKey] = merged;
+    const [kvOk, catOk] = await Promise.all([
+      restUpsert("pa_kv_state", { state_key: histKey, state_value: nextAll, updated_at: now }, "state_key"),
+      restUpsert("pa_master_catalogs", { catalog_key: histKey, data: nextAll, updated_at: now }, "catalog_key"),
+    ]);
+    if (incoming.length > 0) {
+      void restUpsert(
+        "pa_master_kpi_business_history",
+        incoming.map((e) => ({
+          id: String(e.id),
+          scope_key: scopeKey,
+          updated_by: String(e.updatedBy ?? ""),
+          source: String(e.source ?? "Master KPI"),
+          update_date: String(e.date ?? ""),
+          update_time: String(e.time ?? ""),
+          timestamp_iso: String(e.timestampIso ?? now),
+          section_update: String(e.sectionUpdate ?? ""),
+          perspektif_update: String(e.perspektifUpdate ?? ""),
+          kpi_update: String(e.kpiUpdate ?? ""),
+          column_update: String(e.columnUpdate ?? ""),
+          value_change: String(e.valueChange ?? ""),
+          created_at: now,
+        })),
+        "id",
+      );
+    }
+    ok = kvOk || catOk;
+  } else if (kind === "kpi-business-status" && payload.stateKey && payload.recordKey && payload.record) {
+    const stateKey = String(payload.stateKey);
+    const recordKey = String(payload.recordKey);
+    let prevMap: Record<string, unknown> = {};
+    try {
+      const rows = await restSelect<{ state_value: unknown }>(
+        "pa_kv_state",
+        `select=state_value&state_key=eq.${encodeURIComponent(stateKey)}&limit=1`,
+      );
+      if (rows[0]?.state_value && typeof rows[0].state_value === "object" && !Array.isArray(rows[0].state_value)) {
+        prevMap = rows[0].state_value as Record<string, unknown>;
+      }
+    } catch {
+      // ignore
+    }
+    const mergedRec = {
+      ...((prevMap[recordKey] && typeof prevMap[recordKey] === "object" ? prevMap[recordKey] : {}) as Record<string, unknown>),
+      ...(payload.record as Record<string, unknown>),
+    };
+    const nextMap = { ...prevMap, [recordKey]: mergedRec };
+    ok = await restUpsert("pa_kv_state", { state_key: stateKey, state_value: nextMap, updated_at: now }, "state_key");
+    if (stateKey === "pa_kpi_business_status_v1" && Array.isArray(payload.submittedSettingItems) && payload.submittedSettingItems.length > 0) {
+      const statusText = mergedRec.approved
+        ? "Validated"
+        : mergedRec.stage === "revision"
+        ? "Revision"
+        : mergedRec.ap2Approved || mergedRec.directorApproved
+        ? "Approved by Approver"
+        : mergedRec.ap1Approved
+        ? "Approved by Approver 1"
+        : mergedRec.checked
+        ? "Checked by Checker"
+        : mergedRec.submitted
+        ? "Submitted"
+        : "Draft";
+      await restUpsert(
+        "pa_kpi_business",
+        { id: recordKey, period: "2026", items: payload.submittedSettingItems, status: statusText, updated_at: now },
+        "id",
+      );
+    }
   } else if (kind === "score-weights" && payload.companyUnit) {
     ok = await restUpsert(
       "pa_score_weights",
@@ -1199,6 +1357,8 @@ export async function syncToSupabase(payload: Record<string, unknown>): Promise<
     }
     const isCriticalDualWrite =
       kind === "kv-map-merge" ||
+      kind === "kpi-business-status" ||
+      kind === "master-kpi-biz-history" ||
       kind === "user-upsert" ||
       kind === "users-batch" ||
       kind === "users-replace" ||
@@ -1214,9 +1374,20 @@ export async function syncToSupabase(payload: Record<string, unknown>): Promise<
 
     // Path 0 (Vercel Serverless API with SUPABASE_SERVICE_ROLE_KEY — bypasses RLS & build-time env issues)
     const vercelResp = await callVercelSyncApi({ method: "POST", body: JSON.stringify(payload) });
+    if (
+      vercelResp?.httpStatus === 403 ||
+      vercelResp?.reason === "FORBIDDEN_KPI_BUSINESS_TRANSITION" ||
+      vercelResp?.reason === "FORBIDDEN_KPI_BUSINESS_SCOPE"
+    ) {
+      return;
+    }
     const vercelOk = Boolean(vercelResp?.ok);
 
-    const directOk = kind === "kv-map-merge" || kind === "users-replace" || kind === "users-replace-unit"
+    const directOk =
+      kind === "kv-map-merge" ||
+      kind === "users-replace" ||
+      kind === "users-replace-unit" ||
+      ((kind === "kpi-business-status" || kind === "master-kpi-biz-history") && vercelOk)
       ? false
       : await syncDirectToPostgrest(payload);
 
@@ -1408,7 +1579,8 @@ export async function uploadEvidenceFileToSupabase(
   try {
     // 1. Try direct Supabase Storage upload to bucket `pa-evidence` + PostgREST metadata insert
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const storagePath = `${fallbackRecord.period}/${fallbackRecord.moduleType.replace(/\s+/g, "_")}/${fallbackRecord.employeeId}/${fallbackRecord.id}_${safeName}`;
+    const safeOwnerFolder = String(fallbackRecord.employeeId || "EMP").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const storagePath = `${fallbackRecord.period}/${fallbackRecord.moduleType.replace(/\s+/g, "_")}/${safeOwnerFolder}/${fallbackRecord.id}_${safeName}`;
     const directStorageRes = await fetch(`${SUPABASE_STORAGE_BASE}/object/pa-evidence/${storagePath}`, {
       method: "POST",
       headers: {
@@ -2048,7 +2220,7 @@ export async function fetchBusinessKpiLive<T = Record<string, unknown>>(scopeKey
     const altKey = cleanKey === "unit-PT RSUP ASD" ? "unit-ASD" : "";
     for (const row of rows) {
       const rId = String(row.id ?? "").trim();
-      if ((rId === cleanKey || (altKey && rId === altKey)) && Array.isArray(row.items) && row.items.length > 0) {
+      if ((rId === cleanKey || (altKey && rId === altKey)) && Array.isArray(row.items)) {
         try {
           const byScope = JSON.parse(safeGetLocalRaw("pa_kpi_business_by_scope_v1") ?? "{}") ?? {};
           byScope[cleanKey] = row.items;
@@ -2062,6 +2234,95 @@ export async function fetchBusinessKpiLive<T = Record<string, unknown>>(scopeKey
     return [];
   } catch {
     return [];
+  }
+}
+
+/** Mengambil seluruh baris `pa_kpi_business` dari Supabase dan menyinkronkannya ke cache lokal `pa_kpi_business_by_scope_v1`. */
+export async function fetchAllBusinessKpiLive<T = Record<string, unknown>>(): Promise<Record<string, T[]>> {
+  try {
+    const rows = await restSelect<Record<string, unknown>>("pa_kpi_business", "select=*&order=updated_at.desc");
+    const byScope: Record<string, T[]> = (() => {
+      try {
+        return JSON.parse(safeGetLocalRaw("pa_kpi_business_by_scope_v1") ?? "{}") ?? {};
+      } catch {
+        return {};
+      }
+    })();
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const rawId = String(row.id ?? "").trim();
+      if (!rawId || !Array.isArray(row.items)) continue;
+      const canonId = rawId === "unit-ASD" ? "unit-PT RSUP ASD" : rawId;
+      if (seen.has(canonId)) continue;
+      seen.add(canonId);
+      byScope[canonId] = row.items as T[];
+    }
+    safeSetLocalJson("pa_kpi_business_by_scope_v1", byScope);
+    return byScope;
+  } catch {
+    return {};
+  }
+}
+
+/** Mengambil data KPI Business Tracking (`months` + `cellsMap`) untuk `trackingScopeKey` (`group:<Group>` / `unit:<Unit>`) dari `pa_kpi_trackings` & KV. */
+export async function fetchBusinessKpiTrackingLive<TMonth = unknown>(
+  trackingScopeKey: string,
+): Promise<{ months: TMonth[]; cellsMap: Record<string, Record<string, string>> } | null> {
+  try {
+    const cleanScope = String(trackingScopeKey ?? "").trim();
+    if (!cleanScope) return null;
+    const docKey = `business:${cleanScope}:2026`;
+    const [rows, kvBoot] = await Promise.all([
+      restSelect<{
+        doc_key?: string;
+        employee_id?: string;
+        months?: unknown[];
+        cells_map?: Record<string, Record<string, string>>;
+      }>(
+        "pa_kpi_trackings",
+        `select=doc_key,employee_id,months,cells_map&doc_key=eq.${encodeURIComponent(docKey)}&order=updated_at.desc&limit=5`,
+      ),
+      fetchVercelKvBootstrap([
+        "kpi_business_tracking_months_v1",
+        "kpi_business_tracking_cells_v2",
+        "pa_kpi_business_tracking_status_v1",
+      ]),
+    ]);
+    let months: TMonth[] = [];
+    let cellsMap: Record<string, Record<string, string>> = {};
+    const kvMonthsMap = kvBoot?.kvMap?.kpi_business_tracking_months_v1 as Record<string, TMonth[]> | undefined;
+    const kvCellsMap = kvBoot?.kvMap?.kpi_business_tracking_cells_v2 as Record<string, Record<string, Record<string, string>>> | undefined;
+    if (kvBoot?.kvMap?.pa_kpi_business_tracking_status_v1 && typeof kvBoot.kvMap.pa_kpi_business_tracking_status_v1 === "object") {
+      safeSetLocalJson("pa_kpi_business_tracking_status_v1", kvBoot.kvMap.pa_kpi_business_tracking_status_v1);
+    }
+    if (Array.isArray(rows) && rows.length > 0) {
+      const r = rows[0];
+      if (Array.isArray(r.months)) months = r.months as TMonth[];
+      if (r.cells_map && typeof r.cells_map === "object") cellsMap = r.cells_map;
+    }
+    if (months.length === 0 && kvMonthsMap && Array.isArray(kvMonthsMap[cleanScope])) {
+      months = kvMonthsMap[cleanScope];
+    }
+    if (Object.keys(cellsMap).length === 0 && kvCellsMap && kvCellsMap[cleanScope] && typeof kvCellsMap[cleanScope] === "object") {
+      cellsMap = kvCellsMap[cleanScope];
+    }
+    try {
+      const localMonths = JSON.parse(safeGetLocalRaw("kpi_business_tracking_months_v1") ?? "{}") ?? {};
+      localMonths[cleanScope] = months;
+      safeSetLocalJson("kpi_business_tracking_months_v1", localMonths);
+    } catch {
+      // ignore
+    }
+    try {
+      const localCells = JSON.parse(safeGetLocalRaw("kpi_business_tracking_cells_v2") ?? "{}") ?? {};
+      localCells[cleanScope] = cellsMap;
+      safeSetLocalJson("kpi_business_tracking_cells_v2", localCells);
+    } catch {
+      // ignore
+    }
+    return { months, cellsMap };
+  } catch {
+    return null;
   }
 }
 
@@ -2578,7 +2839,12 @@ export async function refreshKvKeysFromBackend(keys: string[]): Promise<Record<s
  * Merge satu record ke dalam objek map pa_kv_state & kv_store_74dadec6 secara aman (server-side atomic merge + PostgREST),
  * sehingga perangkat/browser lain dengan cache lama tidak pernah menimpa record milik pengguna lain.
  */
-export async function mergeKvMapRecord(stateKey: string, recordKey: string, record: unknown): Promise<void> {
+export async function mergeKvMapRecord(
+  stateKey: string,
+  recordKey: string,
+  record: unknown,
+  actorId?: string,
+): Promise<void> {
   // 1. Update local cache immediately
   const localBase = loadPersistedState<Record<string, unknown>>(stateKey, {});
   const optimistic = { ...localBase, [recordKey]: record };
@@ -2589,8 +2855,16 @@ export async function mergeKvMapRecord(stateKey: string, recordKey: string, reco
   let serverMerged: Record<string, unknown> | null = null;
   const vercelMerged = await callVercelSyncApi({
     method: "POST",
-    body: JSON.stringify({ kind: "kv-map-merge", stateKey, recordKey, record }),
+    body: JSON.stringify({ kind: "kv-map-merge", stateKey, recordKey, record, actorId }),
   });
+  if (
+    vercelMerged?.httpStatus === 403 ||
+    vercelMerged?.reason === "FORBIDDEN_KPI_BUSINESS_TRANSITION" ||
+    vercelMerged?.reason === "FORBIDDEN_KPI_BUSINESS_SCOPE"
+  ) {
+    safeSetLocalJson(stateKey, localBase);
+    return;
+  }
   if (vercelMerged?.ok && vercelMerged.stateValue && typeof vercelMerged.stateValue === "object") {
     serverMerged = vercelMerged.stateValue as Record<string, unknown>;
   }
@@ -2604,8 +2878,12 @@ export async function mergeKvMapRecord(stateKey: string, recordKey: string, reco
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ kind: "kv-map-merge", stateKey, recordKey, record }),
+      body: JSON.stringify({ kind: "kv-map-merge", stateKey, recordKey, record, actorId }),
     });
+    if (res.status === 403) {
+      safeSetLocalJson(stateKey, localBase);
+      return;
+    }
     if (res.ok) {
       const data = await res.json();
       if (data?.ok && data.stateValue && typeof data.stateValue === "object") {
@@ -3095,6 +3373,17 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
                 ),
               )
             : undefined,
+        isKpiBusinessCreator: Boolean(kvU.isKpiBusinessCreator ?? dbU?.is_kpi_business_creator ?? false),
+        kpiBusinessCreateGroups: Array.isArray(kvU.kpiBusinessCreateGroups)
+          ? Array.from(new Set((kvU.kpiBusinessCreateGroups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+          : Array.isArray(dbU?.kpi_business_create_groups)
+            ? Array.from(new Set((dbU.kpi_business_create_groups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+            : undefined,
+        kpiBusinessCreateUnits: Array.isArray(kvU.kpiBusinessCreateUnits)
+          ? Array.from(new Set((kvU.kpiBusinessCreateUnits as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
+          : Array.isArray(dbU?.kpi_business_create_units)
+            ? Array.from(new Set((dbU.kpi_business_create_units as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
+            : undefined,
         calibrationRoleByUnit:
           kvU.calibrationRoleByUnit && typeof kvU.calibrationRoleByUnit === "object"
             ? (kvU.calibrationRoleByUnit as Record<string, string>)
@@ -3176,6 +3465,13 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
                       .filter(Boolean),
                   ),
                 )
+              : undefined,
+            isKpiBusinessCreator: Boolean(u.is_kpi_business_creator ?? false),
+            kpiBusinessCreateGroups: Array.isArray(u.kpi_business_create_groups)
+              ? Array.from(new Set((u.kpi_business_create_groups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+              : undefined,
+            kpiBusinessCreateUnits: Array.isArray(u.kpi_business_create_units)
+              ? Array.from(new Set((u.kpi_business_create_units as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
               : undefined,
             calibrationRoleByUnit:
               u.calibration_role_by_unit && typeof u.calibration_role_by_unit === "object"
@@ -3261,6 +3557,13 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
               .filter(Boolean),
           ),
         )
+      : undefined,
+    isKpiBusinessCreator: Boolean(u.is_kpi_business_creator ?? false),
+    kpiBusinessCreateGroups: Array.isArray(u.kpi_business_create_groups)
+      ? Array.from(new Set((u.kpi_business_create_groups as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean)))
+      : undefined,
+    kpiBusinessCreateUnits: Array.isArray(u.kpi_business_create_units)
+      ? Array.from(new Set((u.kpi_business_create_units as unknown[]).map((x) => canonicalizeDbCompanyUnit(x)).filter(Boolean)))
       : undefined,
     calibrationRoleByUnit:
       u.calibration_role_by_unit && typeof u.calibration_role_by_unit === "object"

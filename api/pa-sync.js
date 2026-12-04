@@ -64,6 +64,34 @@ function canonicalizeUnitName(raw) {
   return s;
 }
 
+function canonicalizeGroupNameServer(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const u = s.toUpperCase().replace(/\s+/g, " ");
+  if (u === "RSUP GROUP" || u === "KPI RSUP GROUP") return "RSUP Group";
+  if (u === "SAMBU GROUP" || u === "KPI SAMBU GROUP") return "Sambu Group";
+  return s;
+}
+
+function isSameUnitServer(a, b) {
+  const ca = canonicalizeUnitName(a).toLowerCase();
+  const cb = canonicalizeUnitName(b).toLowerCase();
+  return Boolean(ca && cb && ca === cb);
+}
+
+function normEmpKeyServer(id) {
+  const s = String(id ?? "").trim().toUpperCase();
+  if (!s) return "";
+  const m = s.replace(/^EMP-MI-/i, "").match(/^(?:EMP-?|E)0*(\d+)$/i);
+  return m ? `EMP-${m[1].padStart(3, "0")}` : s;
+}
+
+function sameEmpServer(a, b) {
+  const na = normEmpKeyServer(a);
+  const nb = normEmpKeyServer(b);
+  return Boolean(na && nb && na === nb);
+}
+
 function cleanApproverRef(val) {
   const s = String(val ?? "").trim();
   if (!s) return "";
@@ -131,6 +159,16 @@ function toPaUserRow(u, now, mode = "full") {
     : Array.isArray(u.kpi_business_checker_units)
       ? u.kpi_business_checker_units
       : [];
+  const rawKpiBizCreateGroups = Array.isArray(u.kpiBusinessCreateGroups)
+    ? u.kpiBusinessCreateGroups
+    : Array.isArray(u.kpi_business_create_groups)
+      ? u.kpi_business_create_groups
+      : [];
+  const rawKpiBizCreateUnits = Array.isArray(u.kpiBusinessCreateUnits)
+    ? u.kpiBusinessCreateUnits
+    : Array.isArray(u.kpi_business_create_units)
+      ? u.kpi_business_create_units
+      : [];
   const rawCalRoleMap =
     u.calibrationRoleByUnit && typeof u.calibrationRoleByUnit === "object"
       ? u.calibrationRoleByUnit
@@ -157,7 +195,14 @@ function toPaUserRow(u, now, mode = "full") {
       normSoyRoleMap[canonicalizeUnitName(k)] = val;
     }
   }
-  return {
+  const normCreateGroups = Array.from(
+    new Set(rawKpiBizCreateGroups.map((x) => canonicalizeGroupNameServer(x)).filter(Boolean)),
+  );
+  const normCreateUnits = Array.from(
+    new Set(rawKpiBizCreateUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean)),
+  );
+  const explicitCreator = u.isKpiBusinessCreator ?? u.is_kpi_business_creator;
+  const pre20261126Row = {
     ...extended,
     appraisal_status: (u.appraisalStatus ?? u.appraisal_status) === "Inactive" ? "Inactive" : "Active",
     checker_units: Array.from(new Set(rawCheckerUnits.map((x) => canonicalizeUnitName(x)).filter(Boolean))),
@@ -174,6 +219,394 @@ function toPaUserRow(u, now, mode = "full") {
     soy_calibration_role_by_unit: normSoyRoleMap,
     director_calibration_role: String(u.directorCalibrationRole ?? u.director_calibration_role ?? ""),
   };
+  if (mode === "pre20261126") return pre20261126Row;
+  return {
+    ...pre20261126Row,
+    is_kpi_business_creator:
+      typeof explicitCreator === "boolean"
+        ? explicitCreator
+        : normCreateGroups.length > 0 || normCreateUnits.length > 0,
+    kpi_business_create_groups: normCreateGroups,
+    kpi_business_create_units: normCreateUnits,
+  };
+}
+
+async function loadServerAuthContext(cfg) {
+  const [kvRes, usersRes] = await Promise.all([
+    pgRest(
+      cfg,
+      "pa_kv_state?select=state_key,state_value&state_key=in.(pa_managed_users_v1,pa_approval_delegations_v2,pa_approval_takeovers_v1)",
+    ),
+    pgRest(cfg, "pa_users?select=*"),
+  ]);
+  const kvRows = kvRes.ok ? await kvRes.json() : [];
+  const dbUsers = usersRes.ok ? await usersRes.json() : [];
+  const kvMap = {};
+  if (Array.isArray(kvRows)) {
+    for (const r of kvRows) {
+      if (r && r.state_key) kvMap[r.state_key] = r.state_value;
+    }
+  }
+  const dbByEmp = new Map();
+  if (Array.isArray(dbUsers)) {
+    for (const du of dbUsers) {
+      const k = normEmpKeyServer(du && du.employee_id);
+      if (k) dbByEmp.set(k, du);
+    }
+  }
+  const rawKvUsers = Array.isArray(kvMap.pa_managed_users_v1) ? kvMap.pa_managed_users_v1 : [];
+  const users = [];
+  const seenEmpUnit = new Set();
+  for (const ku of rawKvUsers) {
+    if (!ku || typeof ku !== "object") continue;
+    const empId = String(ku.employeeId ?? ku.employee_id ?? "").trim();
+    if (!empId) continue;
+    const dbU = dbByEmp.get(normEmpKeyServer(empId));
+    const comp = canonicalizeUnitName(ku.company ?? dbU?.company ?? "");
+    const createGroups = Array.isArray(ku.kpiBusinessCreateGroups)
+      ? ku.kpiBusinessCreateGroups
+      : Array.isArray(dbU?.kpi_business_create_groups)
+        ? dbU.kpi_business_create_groups
+        : [];
+    const createUnits = Array.isArray(ku.kpiBusinessCreateUnits)
+      ? ku.kpiBusinessCreateUnits
+      : Array.isArray(dbU?.kpi_business_create_units)
+        ? dbU.kpi_business_create_units
+        : [];
+    const expCreator = ku.isKpiBusinessCreator ?? dbU?.is_kpi_business_creator;
+    const role = String(ku.role ?? dbU?.role ?? "Employee");
+    const expVal = ku.isHrIcfValidator ?? dbU?.is_hr_icf_validator;
+    users.push({
+      employeeId: empId,
+      regNo: String(ku.regNo ?? dbU?.reg_no ?? empId).trim(),
+      name: String(ku.name ?? dbU?.name ?? ""),
+      company: comp,
+      role,
+      status: String(ku.status ?? dbU?.status ?? "Active"),
+      regNoAp1: cleanApproverRef(ku.regNoAp1 ?? dbU?.reg_no_ap1),
+      regNoAp2: cleanApproverRef(ku.regNoAp2 ?? dbU?.reg_no_ap2),
+      isHrIcfValidator: typeof expVal === "boolean" ? expVal : role === "HR ICF" || role === "Administrator" || role === "HR Admin",
+      isKpiBusinessChecker: Boolean(ku.isKpiBusinessChecker ?? dbU?.is_kpi_business_checker ?? false),
+      kpiBusinessCheckerUnits: Array.isArray(ku.kpiBusinessCheckerUnits)
+        ? ku.kpiBusinessCheckerUnits
+        : Array.isArray(dbU?.kpi_business_checker_units)
+          ? dbU.kpi_business_checker_units
+          : [],
+      isKpiBusinessCreator:
+        typeof expCreator === "boolean" ? expCreator : createGroups.length > 0 || createUnits.length > 0,
+      kpiBusinessCreateGroups: createGroups.map((g) => canonicalizeGroupNameServer(g)).filter(Boolean),
+      kpiBusinessCreateUnits: createUnits.map((u) => canonicalizeUnitName(u)).filter(Boolean),
+    });
+    seenEmpUnit.add(`${normEmpKeyServer(empId)}::${comp.toLowerCase()}`);
+  }
+  if (Array.isArray(dbUsers)) {
+    for (const du of dbUsers) {
+      const empId = String(du?.employee_id ?? "").trim();
+      if (!empId) continue;
+      const comp = canonicalizeUnitName(du?.company ?? "");
+      const sig = `${normEmpKeyServer(empId)}::${comp.toLowerCase()}`;
+      if (seenEmpUnit.has(sig)) continue;
+      const createGroups = Array.isArray(du?.kpi_business_create_groups) ? du.kpi_business_create_groups : [];
+      const createUnits = Array.isArray(du?.kpi_business_create_units) ? du.kpi_business_create_units : [];
+      const expCreator = du?.is_kpi_business_creator;
+      const role = String(du?.role ?? "Employee");
+      const expVal = du?.is_hr_icf_validator;
+      users.push({
+        employeeId: empId,
+        regNo: String(du?.reg_no ?? empId).trim(),
+        name: String(du?.name ?? ""),
+        company: comp,
+        role,
+        status: String(du?.status ?? "Active"),
+        regNoAp1: cleanApproverRef(du?.reg_no_ap1),
+        regNoAp2: cleanApproverRef(du?.reg_no_ap2),
+        isHrIcfValidator: typeof expVal === "boolean" ? expVal : role === "HR ICF" || role === "Administrator" || role === "HR Admin",
+        isKpiBusinessChecker: Boolean(du?.is_kpi_business_checker ?? false),
+        kpiBusinessCheckerUnits: Array.isArray(du?.kpi_business_checker_units) ? du.kpi_business_checker_units : [],
+        isKpiBusinessCreator:
+          typeof expCreator === "boolean" ? expCreator : createGroups.length > 0 || createUnits.length > 0,
+        kpiBusinessCreateGroups: createGroups.map((g) => canonicalizeGroupNameServer(g)).filter(Boolean),
+        kpiBusinessCreateUnits: createUnits.map((u) => canonicalizeUnitName(u)).filter(Boolean),
+      });
+    }
+  }
+  const delegations =
+    kvMap.pa_approval_delegations_v2 && typeof kvMap.pa_approval_delegations_v2 === "object"
+      ? Object.values(kvMap.pa_approval_delegations_v2)
+      : [];
+  const takeovers =
+    kvMap.pa_approval_takeovers_v1 && typeof kvMap.pa_approval_takeovers_v1 === "object"
+      ? Object.values(kvMap.pa_approval_takeovers_v1)
+      : [];
+  return { users, delegations, takeovers };
+}
+
+function doesUserMatchRefServer(user, refVal, allUsers) {
+  const ref = String(refVal ?? "").trim().toLowerCase();
+  if (!ref || !user) return false;
+  const reg = String(user.regNo ?? "").trim().toLowerCase();
+  const emp = String(user.employeeId ?? "").trim().toLowerCase();
+  if ((reg && reg === ref) || (emp && emp === ref)) return true;
+  if (/^(?:emp-?|e)\d+$/i.test(ref) && /^(?:emp-?|e)\d+$/i.test(emp)) {
+    return sameEmpServer(ref, emp);
+  }
+  const nm = String(user.name ?? "").trim().toLowerCase();
+  if (nm && nm === ref) {
+    const idCollision = allUsers.some(
+      (u) => String(u.regNo ?? "").trim().toLowerCase() === ref || String(u.employeeId ?? "").trim().toLowerCase() === ref,
+    );
+    if (idCollision) return false;
+    return allUsers.filter((u) => String(u.name ?? "").trim().toLowerCase() === ref).length === 1;
+  }
+  return false;
+}
+
+function resolveEffectiveIdentitiesServer(actorId, phase, mode, ctx) {
+  const modKey = phase === "setting" ? "kpiSetting" : "kpiTracking";
+  const directUsers = ctx.users.filter((u) => sameEmpServer(u.employeeId, actorId));
+  const out = [...directUsers];
+  for (const d of ctx.delegations) {
+    if (!d || !d.active || !d[modKey]) continue;
+    if (!sameEmpServer(d.delegateEmployeeId, actorId)) continue;
+    const acc = d.access || {};
+    const allowed =
+      mode === "approve"
+        ? Boolean(acc.approve)
+        : Boolean(acc.create || acc.edit);
+    if (!allowed) continue;
+    for (const du of ctx.users) {
+      if (sameEmpServer(du.employeeId, d.delegatorEmployeeId)) out.push(du);
+    }
+  }
+  if (mode === "approve") {
+    for (const t of ctx.takeovers) {
+      if (!t || !t.active) continue;
+      if (!sameEmpServer(t.takeOverByEmployeeId, actorId)) continue;
+      const mods = Array.isArray(t.modules) && t.modules.length > 0 ? t.modules : [modKey];
+      if (!mods.includes(modKey)) continue;
+      for (const su of ctx.users) {
+        if (sameEmpServer(su.employeeId, t.subordinateEmployeeId)) out.push(su);
+      }
+    }
+  }
+  return out;
+}
+
+function canIdentityCreateOrTrackScopeServer(u, scopeType, scopeName) {
+  if (!u || !u.isKpiBusinessCreator) return false;
+  if (scopeType === "group") {
+    const g = canonicalizeGroupNameServer(scopeName).toLowerCase();
+    return (u.kpiBusinessCreateGroups || []).some((x) => canonicalizeGroupNameServer(x).toLowerCase() === g);
+  }
+  return (u.kpiBusinessCreateUnits || []).some((x) => isSameUnitServer(x, scopeName));
+}
+
+function canIdentityCheckUnitServer(u, unitName) {
+  if (!u || !u.isKpiBusinessChecker) return false;
+  const scopes = (u.kpiBusinessCheckerUnits || []).filter(Boolean);
+  if (scopes.length === 0) return true;
+  return scopes.some((s) => s !== "KPI Group" && isSameUnitServer(s, unitName));
+}
+
+function resolveEffectiveStageServer(scopeType, scopeName, rec, allUsers) {
+  if (!rec || typeof rec !== "object") return "unsubmitted";
+  if (rec.approved || rec.stage === "validated") return "validated";
+  if (rec.stage === "revision") return "revision";
+  if (!rec.submitted) return "unsubmitted";
+  if (scopeType === "group") return "pending_validator";
+  const checkedDone = Boolean(
+    rec.checked ||
+      rec.ap1Approved ||
+      rec.ap2Approved ||
+      rec.directorApproved ||
+      rec.stage === "pending_ap1" ||
+      rec.stage === "pending_ap2" ||
+      rec.stage === "pending_director" ||
+      rec.stage === "pending_validator",
+  );
+  if (!checkedDone) return "pending_checker";
+  if (rec.ap2Approved || rec.directorApproved || rec.stage === "pending_validator") return "pending_validator";
+  const owner = resolveUnitOwnerServer(scopeName, rec, allUsers);
+  const ap1Ref = cleanApproverRef(owner?.regNoAp1);
+  const ap2Ref = cleanApproverRef(owner?.regNoAp2);
+  const sameAp = Boolean(ap1Ref && ap2Ref && ap1Ref.toLowerCase() === ap2Ref.toLowerCase());
+  if (rec.ap1Approved) return sameAp || !ap2Ref ? "pending_validator" : "pending_ap2";
+  if (rec.stage === "pending_ap2" && ap2Ref) return "pending_ap2";
+  if (ap1Ref) return "pending_ap1";
+  if (ap2Ref) return "pending_ap2";
+  return "pending_validator";
+}
+
+function resolveUnitOwnerServer(unitName, rec, allUsers) {
+  const canonUnit = canonicalizeUnitName(unitName);
+  if (rec?.submittedRegNo) {
+    const rLow = String(rec.submittedRegNo).trim().toLowerCase();
+    const byReg = allUsers.find((u) => isSameUnitServer(u.company, canonUnit) && String(u.regNo ?? "").toLowerCase() === rLow);
+    if (byReg) return byReg;
+  }
+  if (rec?.submittedById) {
+    const byEmp =
+      allUsers.find((u) => isSameUnitServer(u.company, canonUnit) && sameEmpServer(u.employeeId, rec.submittedById)) ||
+      allUsers.find((u) => sameEmpServer(u.employeeId, rec.submittedById));
+    if (byEmp) return byEmp;
+  }
+  return (
+    allUsers.find((u) => u.status === "Active" && canIdentityCreateOrTrackScopeServer(u, "unit", canonUnit)) ||
+    allUsers.find((u) => u.status === "Active" && u.role === "GM" && isSameUnitServer(u.company, canonUnit))
+  );
+}
+
+function parseSettingScopeKeyServer(recordKey) {
+  const clean = String(recordKey ?? "").trim();
+  if (clean.startsWith("unit-")) {
+    return { scopeType: "unit", scopeName: canonicalizeUnitName(clean.slice("unit-".length)) };
+  }
+  if (clean.startsWith("corporate-unit-")) {
+    return { scopeType: "unit", scopeName: canonicalizeUnitName(clean.slice("corporate-unit-".length)) };
+  }
+  const rawGrp = clean.replace(/^corporate-/, "") || "RSUP Group";
+  return { scopeType: "group", scopeName: canonicalizeGroupNameServer(rawGrp) || rawGrp };
+}
+
+async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKey, prevRec, nextRec, actorId) {
+  const phase = stateKey === "pa_kpi_business_tracking_status_v1" ? "measurement" : "setting";
+  const { scopeType, scopeName } = parseSettingScopeKeyServer(recordKey);
+  const nextStageRaw = String(nextRec?.stage ?? "");
+
+  // Invarian mutlak KPI Group: 2-step saja (Submitted -> Validated), dilarang masuk Checker / AP1 / AP2 / Director
+  if (
+    scopeType === "group" &&
+    (nextStageRaw === "pending_checker" ||
+      nextStageRaw === "pending_ap1" ||
+      nextStageRaw === "pending_ap2" ||
+      nextStageRaw === "pending_director")
+  ) {
+    return { ok: false, error: "Alur KPI Group hanya memiliki 2 tahap (Submitted -> Validated oleh HR ICF)." };
+  }
+
+  const ctx = await loadServerAuthContext(cfg);
+  if (ctx.users.length === 0) {
+    return { ok: true };
+  }
+
+  const prevStage = resolveEffectiveStageServer(scopeType, scopeName, prevRec, ctx.users);
+  const nextStage = resolveEffectiveStageServer(scopeType, scopeName, nextRec, ctx.users);
+  const cleanActorId = String(actorId || nextRec?.validatedById || nextRec?.ap2ApprovedById || nextRec?.ap1ApprovedById || nextRec?.checkedById || nextRec?.submittedActorId || nextRec?.submittedById || "").trim();
+
+  // 1. Submit baru / Resubmit dari unsubmitted / revision / validated (siklus bulan tracking berikutnya)
+  if (
+    nextRec?.submitted &&
+    !nextRec?.approved &&
+    ((scopeType === "group" && nextStage === "pending_validator" && !prevRec?.submitted) ||
+      (scopeType === "unit" && nextStage === "pending_checker" && (!prevRec?.submitted || prevStage === "validated" || prevStage === "revision")) ||
+      (scopeType === "group" && nextStage === "pending_validator" && (prevStage === "validated" || prevStage === "revision")))
+  ) {
+    if (!cleanActorId) return { ok: true };
+    const workIds = resolveEffectiveIdentitiesServer(cleanActorId, phase, "work", ctx);
+    const isAdminOrHr = workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF");
+    const allowed =
+      isAdminOrHr ||
+      workIds.some((u) => canIdentityCreateOrTrackScopeServer(u, scopeType, scopeName));
+    if (!allowed) {
+      return { ok: false, error: `Aktor ${cleanActorId} tidak memiliki akses Create & Tracking pada ${scopeName}.` };
+    }
+    return { ok: true };
+  }
+
+  // 2. Cancel Submit -> kembali ke unsubmitted (hanya bila belum diproses approver)
+  if (!nextRec?.submitted && nextStage === "unsubmitted") {
+    if (prevStage === "pending_ap1" || prevStage === "pending_ap2" || (scopeType === "unit" && prevStage === "pending_validator" && prevRec?.checked)) {
+      return { ok: false, error: "Cancel Submit tidak diizinkan karena pengajuan sudah diproses oleh tahap sebelumnya." };
+    }
+    if (!cleanActorId) return { ok: true };
+    const workIds = resolveEffectiveIdentitiesServer(cleanActorId, phase, "work", ctx);
+    const isAdminOrHr = workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF");
+    const allowed =
+      isAdminOrHr ||
+      sameEmpServer(cleanActorId, prevRec?.submittedById) ||
+      sameEmpServer(cleanActorId, prevRec?.submittedActorId) ||
+      workIds.some((u) => canIdentityCreateOrTrackScopeServer(u, scopeType, scopeName));
+    return allowed ? { ok: true } : { ok: false, error: "Aktor tidak berwenang membatalkan submit ini." };
+  }
+
+  const approveIds = cleanActorId ? resolveEffectiveIdentitiesServer(cleanActorId, phase, "approve", ctx) : [];
+  const owner = scopeType === "unit" ? resolveUnitOwnerServer(scopeName, prevRec?.submitted ? prevRec : nextRec, ctx.users) : null;
+  const ap1Ref = cleanApproverRef(owner?.regNoAp1);
+  const ap2Ref = cleanApproverRef(owner?.regNoAp2);
+
+  const canActOnPrevStage = () => {
+    if (!cleanActorId) return true;
+    if (prevStage === "pending_checker") {
+      return scopeType === "unit" && approveIds.some((u) => canIdentityCheckUnitServer(u, scopeName));
+    }
+    if (prevStage === "pending_ap1") {
+      return scopeType === "unit" && Boolean(ap1Ref) && approveIds.some((u) => doesUserMatchRefServer(u, ap1Ref, ctx.users));
+    }
+    if (prevStage === "pending_ap2") {
+      return scopeType === "unit" && Boolean(ap2Ref) && approveIds.some((u) => doesUserMatchRefServer(u, ap2Ref, ctx.users));
+    }
+    if (prevStage === "pending_validator") {
+      return approveIds.some((u) => Boolean(u.isHrIcfValidator));
+    }
+    return false;
+  };
+
+  // 3. Revision
+  if (nextStage === "revision") {
+    if (prevStage === "unsubmitted" || prevStage === "validated") {
+      return { ok: false, error: "Pengajuan tidak sedang berada pada tahap approval aktif untuk direvisi." };
+    }
+    if (!String(nextRec?.revisionNote ?? "").trim()) {
+      return { ok: false, error: "Catatan revisi wajib diisi." };
+    }
+    if (!canActOnPrevStage()) {
+      return { ok: false, error: "Aktor tidak berwenang meminta revisi pada tahap aktif saat ini." };
+    }
+    return { ok: true };
+  }
+
+  // 4. Forward progression (Checked -> AP1 -> AP2 -> Validated)
+  if (prevStage === "pending_checker") {
+    if (scopeType !== "unit" || !nextRec?.checked || nextRec?.approved) {
+      return { ok: false, error: "Transisi dari tahap Checker tidak valid." };
+    }
+    if (!canActOnPrevStage()) {
+      return { ok: false, error: "Aktor bukan Checker KPI Business yang berwenang untuk unit ini." };
+    }
+    return { ok: true };
+  }
+
+  if (prevStage === "pending_ap1") {
+    if (scopeType !== "unit" || !nextRec?.ap1Approved || nextRec?.approved) {
+      return { ok: false, error: "Transisi dari tahap AP1 tidak valid." };
+    }
+    if (!canActOnPrevStage()) {
+      return { ok: false, error: "Aktor bukan Approver 1 (atau penerima delegasi/takeover sah) untuk Owner KPI Unit ini." };
+    }
+    return { ok: true };
+  }
+
+  if (prevStage === "pending_ap2") {
+    if (scopeType !== "unit" || !nextRec?.ap2Approved || nextRec?.approved) {
+      return { ok: false, error: "Transisi dari tahap AP2 tidak valid." };
+    }
+    if (!canActOnPrevStage()) {
+      return { ok: false, error: "Aktor bukan Approver 2 (atau penerima delegasi/takeover sah) untuk Owner KPI Unit ini." };
+    }
+    return { ok: true };
+  }
+
+  if (prevStage === "pending_validator") {
+    if (nextStage !== "validated") {
+      return { ok: false, error: "Tahap HR ICF Validator hanya dapat menghasilkan status Validated atau Revision." };
+    }
+    if (!canActOnPrevStage()) {
+      return { ok: false, error: "Aktor tidak memiliki kewenangan Approval Validate HR ICF." };
+    }
+    return { ok: true };
+  }
+
+  return { ok: true };
 }
 
 export default async function handler(req, res) {
@@ -287,6 +720,23 @@ export default async function handler(req, res) {
         const prevObj = prevRows && prevRows[0] && typeof prevRows[0].state_value === "object" && !Array.isArray(prevRows[0].state_value)
           ? prevRows[0].state_value
           : {};
+        if (
+          (stateKey === "pa_kpi_business_status_v1" || stateKey === "pa_kpi_business_tracking_status_v1") &&
+          body.record &&
+          typeof body.record === "object"
+        ) {
+          const check = await validateKpiBusinessStatusTransitionServer(
+            cfg,
+            stateKey,
+            recordKey,
+            prevObj[recordKey],
+            body.record,
+            body.actorId,
+          );
+          if (!check.ok) {
+            return res.status(403).json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_TRANSITION", error: check.error });
+          }
+        }
         const nextObj = { ...prevObj, [recordKey]: body.record };
         const up = await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
           method: "POST",
@@ -294,6 +744,142 @@ export default async function handler(req, res) {
           body: JSON.stringify({ state_key: stateKey, state_value: nextObj, updated_at: now }),
         });
         return res.status(200).json({ ok: up.ok, status: up.status, stateValue: nextObj });
+      }
+
+      if (kind === "kpi-business-status" && body.stateKey && body.recordKey && body.record) {
+        const stateKey = String(body.stateKey);
+        const recordKey = String(body.recordKey);
+        const prevRes = await pgRest(cfg, `pa_kv_state?select=state_value&state_key=eq.${encodeURIComponent(stateKey)}&limit=1`);
+        const prevRows = prevRes.ok ? await prevRes.json() : [];
+        const prevObj =
+          prevRows && prevRows[0] && typeof prevRows[0].state_value === "object" && !Array.isArray(prevRows[0].state_value)
+            ? prevRows[0].state_value
+            : {};
+        const mergedRecord = { ...(prevObj[recordKey] || {}), ...body.record };
+        const check = await validateKpiBusinessStatusTransitionServer(
+          cfg,
+          stateKey,
+          recordKey,
+          prevObj[recordKey],
+          mergedRecord,
+          body.actorId,
+        );
+        if (!check.ok) {
+          return res.status(403).json({ ok: false, reason: "FORBIDDEN_KPI_BUSINESS_TRANSITION", error: check.error });
+        }
+        const nextObj = { ...prevObj, [recordKey]: mergedRecord };
+        const up = await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({ state_key: stateKey, state_value: nextObj, updated_at: now }),
+        });
+        if (stateKey === "pa_kpi_business_status_v1" && Array.isArray(body.submittedSettingItems) && body.submittedSettingItems.length > 0) {
+          const statusText = mergedRecord.approved
+            ? "Validated"
+            : mergedRecord.stage === "revision"
+            ? "Revision"
+            : mergedRecord.ap2Approved || mergedRecord.directorApproved
+            ? "Approved by Approver"
+            : mergedRecord.ap1Approved
+            ? "Approved by Approver 1"
+            : mergedRecord.checked
+            ? "Checked by Checker"
+            : mergedRecord.submitted
+            ? "Submitted"
+            : "Draft";
+          await pgRest(cfg, "pa_kpi_business?on_conflict=id", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify({
+              id: recordKey,
+              period: "2026",
+              items: body.submittedSettingItems,
+              status: statusText,
+              updated_at: now,
+            }),
+          });
+        }
+        if (body.audit && typeof body.audit === "object") {
+          const a = body.audit;
+          await pgRest(cfg, "pa_audit_trail", {
+            method: "POST",
+            headers: { Prefer: "return=minimal" },
+            body: JSON.stringify({
+              timestamp: String(a.timestamp ?? now.slice(0, 19).replace("T", " ")),
+              user_id: String(a.userId ?? body.actorId ?? "SYSTEM"),
+              user_name: String(a.userName ?? "System"),
+              role: String(a.role ?? "Employee"),
+              action: String(a.action ?? "Update"),
+              module: String(a.module ?? "KPI Business"),
+              sub_module: String(a.subModule ?? recordKey),
+              description: String(a.description ?? ""),
+              ip_address: "10.0.1.15",
+              status: "Success",
+            }),
+          });
+        }
+        return res.status(200).json({ ok: up.ok, status: up.status, stateValue: nextObj, record: mergedRecord });
+      }
+
+      if (kind === "master-kpi-biz-history" && body.scopeKey && Array.isArray(body.entries)) {
+        const scopeKey = String(body.scopeKey).trim();
+        const incoming = body.entries.filter((e) => e && typeof e === "object" && e.id);
+        const histKey = "pa_master_kpi_biz_history_v1";
+        const prevRes = await pgRest(cfg, `pa_kv_state?select=state_value&state_key=eq.${histKey}&limit=1`);
+        const prevRows = prevRes.ok ? await prevRes.json() : [];
+        const prevMap =
+          prevRows && prevRows[0] && typeof prevRows[0].state_value === "object" && !Array.isArray(prevRows[0].state_value)
+            ? prevRows[0].state_value
+            : {};
+        const existingList = Array.isArray(prevMap[scopeKey]) ? prevMap[scopeKey] : [];
+        const seenIds = new Set();
+        const mergedScopeList = [];
+        for (const item of [...incoming, ...existingList]) {
+          if (!item || !item.id || seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+          mergedScopeList.push(item);
+          if (mergedScopeList.length >= 500) break;
+        }
+        const nextAll = { ...prevMap, [scopeKey]: mergedScopeList };
+        const [kvUp, catUp] = await Promise.all([
+          pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify({ state_key: histKey, state_value: nextAll, updated_at: now }),
+          }),
+          pgRest(cfg, "pa_master_catalogs?on_conflict=catalog_key", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify({ catalog_key: histKey, data: nextAll, updated_at: now }),
+          }),
+        ]);
+        if (incoming.length > 0) {
+          try {
+            const sqlRows = incoming.map((e) => ({
+              id: String(e.id),
+              scope_key: scopeKey,
+              updated_by: String(e.updatedBy ?? ""),
+              source: String(e.source ?? "Master KPI"),
+              update_date: String(e.date ?? ""),
+              update_time: String(e.time ?? ""),
+              timestamp_iso: String(e.timestampIso ?? now),
+              section_update: String(e.sectionUpdate ?? ""),
+              perspektif_update: String(e.perspektifUpdate ?? ""),
+              kpi_update: String(e.kpiUpdate ?? ""),
+              column_update: String(e.columnUpdate ?? ""),
+              value_change: String(e.valueChange ?? ""),
+              created_at: now,
+            }));
+            await pgRest(cfg, "pa_master_kpi_business_history?on_conflict=id", {
+              method: "POST",
+              headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+              body: JSON.stringify(sqlRows),
+            });
+          } catch {
+            // Tabel relasional opsional bila migrasi SQL 20261126 belum dijalankan
+          }
+        }
+        return res.status(200).json({ ok: kvUp.ok || catUp.ok, stateValue: nextAll });
       }
 
       if ((kind === "users-batch" || kind === "users-replace" || kind === "users-replace-unit") && Array.isArray(body.users)) {
@@ -352,6 +938,14 @@ export default async function handler(req, res) {
             body: JSON.stringify(fullRows),
           });
           if (!up.ok) {
+            const preRows = sqlUsers.map((u) => toPaUserRow(u, now, "pre20261126"));
+            up = await pgRest(cfg, "pa_users?on_conflict=employee_id", {
+              method: "POST",
+              headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+              body: JSON.stringify(preRows),
+            });
+          }
+          if (!up.ok) {
             const legacyRows = sqlUsers.map((u) => toPaUserRow(u, now, "legacy"));
             up = await pgRest(cfg, "pa_users?on_conflict=employee_id", {
               method: "POST",
@@ -395,6 +989,14 @@ export default async function handler(req, res) {
           body: JSON.stringify(fullRow),
         });
         if (!up.ok) {
+          const preRow = toPaUserRow(body.user, now, "pre20261126");
+          up = await pgRest(cfg, "pa_users?on_conflict=employee_id", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify(preRow),
+          });
+        }
+        if (!up.ok) {
           const legacyRow = toPaUserRow(body.user, now, "legacy");
           up = await pgRest(cfg, "pa_users?on_conflict=employee_id", {
             method: "POST",
@@ -409,6 +1011,46 @@ export default async function handler(req, res) {
             headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
             body: JSON.stringify(minRow),
           });
+        }
+        // Sinkronkan juga ke pa_managed_users_v1 di pa_kv_state agar field baru tetap tersimpan meskipun migrasi SQL belum dijalankan
+        try {
+          const kvRes = await pgRest(cfg, "pa_kv_state?select=state_value&state_key=eq.pa_managed_users_v1&limit=1");
+          if (kvRes.ok) {
+            const kvRows = await kvRes.json();
+            const existingList = Array.isArray(kvRows?.[0]?.state_value) ? kvRows[0].state_value : null;
+            if (Array.isArray(existingList)) {
+              const u = body.user;
+              const targetId = String(u.id ?? "").trim();
+              const targetUnit = canonicalizeUnitName(u.company ?? "").toLowerCase();
+              const origUnit = canonicalizeUnitName(body.previousCompany || u.company || "").toLowerCase();
+              const prevRegLow = String(body.previousRegNo ?? "").trim().toLowerCase();
+              const nextRegLow = String(u.regNo ?? "").trim().toLowerCase();
+              const matchFn = (it) => {
+                if (!it || typeof it !== "object") return false;
+                const itUnit = canonicalizeUnitName(it.company ?? "").toLowerCase();
+                const itReg = String(it.regNo ?? "").trim().toLowerCase();
+                if (targetId && String(it.id ?? "").trim() === targetId && itUnit === origUnit) return true;
+                if (prevRegLow && itUnit === origUnit && itReg === prevRegLow) return true;
+                if (nextRegLow && itUnit === targetUnit && itReg === nextRegLow) return true;
+                if ((!nextRegLow || !itReg) && sameEmpServer(it.employeeId, nextEmpId) && itUnit === targetUnit) return true;
+                return false;
+              };
+              const firstIdx = existingList.findIndex(matchFn);
+              const nextList =
+                firstIdx >= 0
+                  ? existingList
+                      .map((it, idx) => (idx === firstIdx ? { ...it, ...u, id: String(u.id || it.id || "") } : it))
+                      .filter((it, idx) => idx === firstIdx || !matchFn(it))
+                  : [...existingList, u];
+              await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+                method: "POST",
+                headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+                body: JSON.stringify({ state_key: "pa_managed_users_v1", state_value: nextList, updated_at: now }),
+              });
+            }
+          }
+        } catch {
+          // ignore optional kv mirror failure
         }
         return res.status(200).json({ ok: up.ok, status: up.status });
       }
@@ -549,9 +1191,10 @@ export default async function handler(req, res) {
         const ev = body.evidence;
         let finalUrl = String(ev.url ?? ev.public_url ?? "");
         const rawDataUrl = String(ev.dataUrl ?? "");
+        const safeOwnerFolder = String(ev.employeeId || "EMP").replace(/[^a-zA-Z0-9._-]/g, "_");
         const storagePath = String(
           ev.storagePath ??
-            `${ev.period || "2026"}/${String(ev.moduleType || "Evidence").replace(/\s+/g, "_")}/${ev.employeeId || "EMP"}/${ev.id}_${String(ev.fileName || "file").replace(/[^a-zA-Z0-9._-]/g, "_")}`,
+            `${ev.period || "2026"}/${String(ev.moduleType || "Evidence").replace(/\s+/g, "_")}/${safeOwnerFolder}/${ev.id}_${String(ev.fileName || "file").replace(/[^a-zA-Z0-9._-]/g, "_")}`,
         );
         if (rawDataUrl.startsWith("data:") && (!finalUrl || finalUrl.startsWith("data:"))) {
           try {
@@ -769,6 +1412,25 @@ export default async function handler(req, res) {
       }
 
       if (kind === "kpi-tracking" && body.docKey) {
+        const docKeyStr = String(body.docKey);
+        if (docKeyStr.startsWith("business:") && body.actorId) {
+          const ctx = await loadServerAuthContext(cfg);
+          if (ctx.users.length > 0) {
+            const rawScope = String(body.employeeId ?? "").trim();
+            const scopeType = rawScope.startsWith("unit:") ? "unit" : "group";
+            const scopeName = rawScope.replace(/^(?:group|unit):/, "");
+            const workIds = resolveEffectiveIdentitiesServer(String(body.actorId), "measurement", "work", ctx);
+            const isAdminOrHr = workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF");
+            const allowed = isAdminOrHr || workIds.some((u) => canIdentityCreateOrTrackScopeServer(u, scopeType, scopeName));
+            if (!allowed) {
+              return res.status(403).json({
+                ok: false,
+                reason: "FORBIDDEN_KPI_BUSINESS_SCOPE",
+                error: `Aktor ${body.actorId} tidak memiliki akses Tracking pada ${scopeName}.`,
+              });
+            }
+          }
+        }
         const r = await pgRest(cfg, "pa_kpi_trackings?on_conflict=doc_key", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
@@ -787,11 +1449,28 @@ export default async function handler(req, res) {
       }
 
       if (kind === "kpi-business" && Array.isArray(body.items)) {
+        const bizId = String(body.id ?? "corporate-2026");
+        if (body.actorId) {
+          const ctx = await loadServerAuthContext(cfg);
+          if (ctx.users.length > 0) {
+            const { scopeType, scopeName } = parseSettingScopeKeyServer(bizId);
+            const workIds = resolveEffectiveIdentitiesServer(String(body.actorId), "setting", "work", ctx);
+            const isAdminOrHr = workIds.some((u) => u.role === "Administrator" || u.role === "HR Admin" || u.role === "HR ICF");
+            const allowed = isAdminOrHr || workIds.some((u) => canIdentityCreateOrTrackScopeServer(u, scopeType, scopeName));
+            if (!allowed) {
+              return res.status(403).json({
+                ok: false,
+                reason: "FORBIDDEN_KPI_BUSINESS_SCOPE",
+                error: `Aktor ${body.actorId} tidak memiliki akses KPI Business pada ${scopeName}.`,
+              });
+            }
+          }
+        }
         const r = await pgRest(cfg, "pa_kpi_business?on_conflict=id", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
           body: JSON.stringify({
-            id: String(body.id ?? "corporate-2026"),
+            id: bizId,
             period: String(body.period ?? "2026"),
             items: body.items ?? [],
             status: String(body.status ?? "Submitted"),

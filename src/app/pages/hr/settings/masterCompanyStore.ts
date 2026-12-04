@@ -474,6 +474,12 @@ function propagateMasterCompanyRenames(
           const nextBizChecker = Array.isArray(u.kpiBusinessCheckerUnits)
             ? (u.kpiBusinessCheckerUnits as string[]).map((x) => (x === "KPI Group" ? x : mapUnit(x)))
             : u.kpiBusinessCheckerUnits;
+          const nextBizCreateGroups = Array.isArray(u.kpiBusinessCreateGroups)
+            ? (u.kpiBusinessCreateGroups as string[]).map(mapGroup)
+            : u.kpiBusinessCreateGroups;
+          const nextBizCreateUnits = Array.isArray(u.kpiBusinessCreateUnits)
+            ? (u.kpiBusinessCreateUnits as string[]).map(mapUnit)
+            : u.kpiBusinessCreateUnits;
           const nextCal = remapRecordKeys(u.calibrationRoleByUnit as Record<string, unknown> | undefined);
           const nextSoy = remapRecordKeys(u.soyCalibrationRoleByUnit as Record<string, unknown> | undefined);
           if (nextComp !== u.company || JSON.stringify(nextManaged) !== JSON.stringify(u.managedUnits)) {
@@ -485,6 +491,8 @@ function propagateMasterCompanyRenames(
             managedUnits: nextManaged,
             checkerUnits: nextChecker,
             kpiBusinessCheckerUnits: nextBizChecker,
+            kpiBusinessCreateGroups: nextBizCreateGroups,
+            kpiBusinessCreateUnits: nextBizCreateUnits,
             calibrationRoleByUnit: nextCal,
             soyCalibrationRoleByUnit: nextSoy,
           };

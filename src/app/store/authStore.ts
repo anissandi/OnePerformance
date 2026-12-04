@@ -102,6 +102,12 @@ export interface ManagedUser {
   isKpiBusinessChecker?: boolean;
   /** Cakupan yang di-allow untuk diperiksa oleh Checker Khusus KPI Business ("KPI Group" dan/atau nama Company Unit) */
   kpiBusinessCheckerUnits?: string[];
+  /** Setup oleh Administrator: memberi akses Create & Tracking KPI Business (KPI Group & KPI Unit) */
+  isKpiBusinessCreator?: boolean;
+  /** Daftar Nama Group yang di-allow untuk Create & Tracking KPI Group (mis. ["RSUP Group", "Sambu Group"]) */
+  kpiBusinessCreateGroups?: string[];
+  /** Daftar Nama Unit Usaha yang di-allow untuk Create & Tracking KPI Unit (mis. ["PT RSUP (Industry)", "PT RSTM"]) */
+  kpiBusinessCreateUnits?: string[];
   /** Peran khusus pada Calibration Approval: "approver" | "mengetahui" | "readonly" | "" */
   directorCalibrationRole?: CalibrationUnitRole;
   /** Mapping Peran Approval Calibration (EOY) per Company Unit ("approver" | "mengetahui" | "readonly" | "") */
@@ -173,6 +179,25 @@ export function canonicalizeCompanyUnitName(raw?: string | null): string {
   return resolveMasterCompanyUnitName(raw);
 }
 
+/** Normalisasi nama Company Group secara dinamis mengacu pada Master Company (/settings/master/company). */
+export function canonicalizeCompanyGroupName(raw?: string | null): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const low = s.toLowerCase();
+  const groups = getMasterCompanyGroups();
+  const found = groups.find(
+    (g) =>
+      g.name.toLowerCase() === low ||
+      g.id.toLowerCase() === low ||
+      g.slug.toLowerCase() === low ||
+      g.abbGroup.toLowerCase() === low,
+  );
+  if (found) return found.name;
+  if (low === "rsup" || low === "rsup group" || low === "kpi rsup group") return "RSUP Group";
+  if (low === "sambu" || low === "sambu group" || low === "kpi sambu group") return "Sambu Group";
+  return s;
+}
+
 /**
  * Aturan Approver 1 & Approver 2 per karyawan (berlaku pada Upload Excel maupun Add/Edit User):
  * - Jika salah satu dari Reg No AP1 atau Reg No AP2 kosong, maka field yang memiliki Reg No
@@ -237,6 +262,28 @@ function normalizeManagedUserUnits(user: ManagedUser): ManagedUser {
         ),
       )
     : user.kpiBusinessCheckerUnits;
+  const kpiBusinessCreateGroups = Array.isArray(user.kpiBusinessCreateGroups)
+    ? Array.from(
+        new Set(
+          user.kpiBusinessCreateGroups
+            .map((x) => canonicalizeCompanyGroupName(x))
+            .filter(Boolean),
+        ),
+      )
+    : user.kpiBusinessCreateGroups;
+  const kpiBusinessCreateUnits = Array.isArray(user.kpiBusinessCreateUnits)
+    ? Array.from(
+        new Set(
+          user.kpiBusinessCreateUnits
+            .map((x) => canonicalizeCompanyUnitName(x))
+            .filter(Boolean),
+        ),
+      )
+    : user.kpiBusinessCreateUnits;
+  const isKpiBusinessCreator =
+    typeof user.isKpiBusinessCreator === "boolean"
+      ? user.isKpiBusinessCreator
+      : Boolean((kpiBusinessCreateGroups && kpiBusinessCreateGroups.length > 0) || (kpiBusinessCreateUnits && kpiBusinessCreateUnits.length > 0));
   let calibrationRoleByUnit = user.calibrationRoleByUnit;
   if (calibrationRoleByUnit && typeof calibrationRoleByUnit === "object") {
     const nextCal: Record<string, CalibrationUnitRole> = {};
@@ -286,12 +333,61 @@ function normalizeManagedUserUnits(user: ManagedUser): ManagedUser {
     managedBagians,
     checkerUnits,
     kpiBusinessCheckerUnits,
+    isKpiBusinessCreator,
+    kpiBusinessCreateGroups,
+    kpiBusinessCreateUnits,
     calibrationRoleByUnit,
     soyCalibrationRoleByUnit,
   };
 }
 
 export const KPI_BUSINESS_GROUP_SCOPE_TOKEN = "KPI Group";
+
+/** Mengembalikan daftar Nama Group yang di-allow bagi user untuk Create & Tracking KPI Group (hanya sesuai ceklist di User Management). */
+export function getAllowedKpiBusinessGroupsForUser(user?: ManagedUser | null): string[] {
+  if (!user || !user.isKpiBusinessCreator) return [];
+  return Array.from(
+    new Set(
+      (user.kpiBusinessCreateGroups ?? [])
+        .map((g) => canonicalizeCompanyGroupName(g))
+        .filter(Boolean),
+    ),
+  );
+}
+
+/** Mengembalikan daftar Nama Unit Usaha yang di-allow bagi user untuk Create & Tracking KPI Unit (hanya sesuai ceklist di User Management). */
+export function getAllowedKpiBusinessUnitsForUser(user?: ManagedUser | null): string[] {
+  if (!user || !user.isKpiBusinessCreator) return [];
+  return Array.from(
+    new Set(
+      (user.kpiBusinessCreateUnits ?? [])
+        .map((u) => canonicalizeCompanyUnitName(u))
+        .filter(Boolean),
+    ),
+  );
+}
+
+/** Mengecek apakah user memiliki minimal 1 Group atau 1 Unit Usaha yang diceklist untuk Create & Tracking KPI Business. */
+export function hasDirectKpiBusinessCreateAccess(user?: ManagedUser | null): boolean {
+  return (
+    getAllowedKpiBusinessGroupsForUser(user).length > 0 ||
+    getAllowedKpiBusinessUnitsForUser(user).length > 0
+  );
+}
+
+/** Mengecek apakah user diberi hak langsung Create/Tracking pada Group atau Unit Usaha spesifik. */
+export function canUserCreateOrTrackKpiBusinessScope(
+  user: ManagedUser | null | undefined,
+  scopeType: "group" | "unit",
+  scopeName: string,
+): boolean {
+  if (!user || !scopeName) return false;
+  if (scopeType === "group") {
+    const canonTarget = canonicalizeCompanyGroupName(scopeName).toLowerCase();
+    return getAllowedKpiBusinessGroupsForUser(user).some((g) => g.toLowerCase() === canonTarget);
+  }
+  return getAllowedKpiBusinessUnitsForUser(user).some((u) => isSameCompanyUnit(u, scopeName));
+}
 
 /** Mengecek apakah user di-setup sebagai Checker Khusus KPI Business (KPI Group & KPI Unit). */
 export function canUserAccessKpiBusinessChecker(user?: ManagedUser | null): boolean {

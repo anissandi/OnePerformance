@@ -10,10 +10,13 @@ import {
   KPI_BUSINESS_GROUP_SCOPE_TOKEN,
   canUserResetPassword,
   canUserValidateHrIcf,
+  canonicalizeCompanyGroupName,
   canonicalizeCompanyUnitName,
   defaultAllowedModulesForGrouping,
   formatLastLoginDDMMYYYY,
   getActiveUser,
+  getAllowedKpiBusinessGroupsForUser,
+  getAllowedKpiBusinessUnitsForUser,
   getEffectiveCheckerUnits,
   isSameCompanyUnit,
   loadManagedUsers,
@@ -176,6 +179,19 @@ function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
               label: "Checker KPI Business",
               value: user.isKpiBusinessChecker
                 ? (user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits.join(", ") : "KPI Group & Semua Unit")
+                : "—",
+            },
+            {
+              label: "Create & Tracking KPI Business",
+              value: user.isKpiBusinessCreator
+                ? [
+                    ...(getAllowedKpiBusinessGroupsForUser(user).length
+                      ? [`Group: ${getAllowedKpiBusinessGroupsForUser(user).join(", ")}`]
+                      : []),
+                    ...(getAllowedKpiBusinessUnitsForUser(user).length
+                      ? [`Unit: ${getAllowedKpiBusinessUnitsForUser(user).join(", ")}`]
+                      : []),
+                  ].join(" · ") || "—"
                 : "—",
             },
             { label: "Status Akun", value: <StatusBadge status={user.status} /> },
@@ -361,6 +377,7 @@ function EditModal({
         division: "", department: "", bagian: "", joinDate: "", telegramNo: "", grade: "Grade 5", role: "Employee",
         groupings: availableGroups[0] ?? GROUPINGS_SCORES[0], status: "Active", lastLogin: "", email: "", regNoAp1: "", regNoAp2: "",
         isHrUnitChecker: false, isHrIcfValidator: false, checkerUnits: [],
+        isKpiBusinessCreator: false, kpiBusinessCreateGroups: [], kpiBusinessCreateUnits: [],
         employeeStatus: "", employeeStatusNote: "", effectiveDate: "",
       };
     }
@@ -806,6 +823,24 @@ function EditModal({
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={Boolean(form.isKpiBusinessCreator)}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      isKpiBusinessCreator: e.target.checked,
+                      kpiBusinessCreateGroups: e.target.checked ? (p.kpiBusinessCreateGroups ?? []) : [],
+                      kpiBusinessCreateUnits: e.target.checked ? (p.kpiBusinessCreateUnits ?? []) : [],
+                    }))
+                  }
+                  className="rounded border-gray-300"
+                />
+                <span>
+                  <strong>Create &amp; Tracking KPI Business (KPI Group &amp; KPI Unit)</strong> (User hanya dapat membuat Setting &amp; mengisi Tracking KPI Business sesuai Group / Unit Usaha yang diceklist)
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={Boolean(form.isKpiBusinessChecker)}
                   onChange={(e) =>
                     setForm((p) => ({
@@ -814,17 +849,44 @@ function EditModal({
                       kpiBusinessCheckerUnits: e.target.checked
                         ? p.kpiBusinessCheckerUnits && p.kpiBusinessCheckerUnits.length > 0
                           ? p.kpiBusinessCheckerUnits
-                          : [KPI_BUSINESS_GROUP_SCOPE_TOKEN, ...COMPANIES]
+                          : [...COMPANIES]
                         : [],
                     }))
                   }
                   className="rounded border-gray-300"
                 />
                 <span>
-                  <strong>Approval Check KPI Business (KPI Group &amp; KPI Unit)</strong> (Checker khusus sebelum masuk ke Approver — otomatis memunculkan submenu KPI Business di /approvals/settings/kpi)
+                  <strong>Approval Check KPI Business (KPI Group &amp; KPI Unit)</strong> (Checker khusus KPI Unit pada Setting &amp; Tracking sebelum masuk ke Approver AP1/AP2 — otomatis memunculkan submenu KPI Business di /approvals/settings/kpi)
                 </span>
               </label>
             </div>
+            {Boolean(form.isKpiBusinessCreator) && (
+              <div className="pt-2.5 border-t border-gray-200 space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <MultiCheckboxDropdown
+                      label="Ceklist Nama Group (KPI Group — Setting & Tracking)"
+                      options={HIERARCHICAL_COMPANY_GROUPS.map((g) => g.groupName)}
+                      selected={form.kpiBusinessCreateGroups ?? []}
+                      onChange={(next) => setForm((p) => ({ ...p, kpiBusinessCreateGroups: next }))}
+                      placeholder="— Pilih Nama Group —"
+                    />
+                  </div>
+                  <div>
+                    <MultiCheckboxDropdown
+                      label="Ceklist Nama Unit Usaha (KPI Unit — Setting & Tracking)"
+                      options={COMPANIES}
+                      selected={form.kpiBusinessCreateUnits ?? []}
+                      onChange={(next) => setForm((p) => ({ ...p, kpiBusinessCreateUnits: next }))}
+                      placeholder="— Pilih Nama Unit Usaha —"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-gray-500">
+                  User ini hanya dapat melakukan <strong>Create Setting &amp; Tracking KPI Business</strong> sesuai <strong>Nama Group</strong> dan/atau <strong>Nama Unit Usaha</strong> yang diceklist di atas. Jika didelegasikan, penerima delegasi mewarisi hak yang sama sesuai modul &amp; akses delegasi yang diberikan.
+                </p>
+              </div>
+            )}
             {(form.isHrUnitChecker || form.role === "HR Unit") && (
               <div className="pt-2.5 border-t border-gray-200 space-y-1.5">
                 <MultiCheckboxDropdown
@@ -842,18 +904,18 @@ function EditModal({
             {Boolean(form.isKpiBusinessChecker) && (
               <div className="pt-2.5 border-t border-gray-200 space-y-1.5">
                 <MultiCheckboxDropdown
-                  label="Cakupan KPI Business yang Di-Allow untuk Checker Khusus"
-                  options={[KPI_BUSINESS_GROUP_SCOPE_TOKEN, ...COMPANIES]}
+                  label="Cakupan Unit Usaha KPI Business yang Di-Allow untuk Checker Khusus"
+                  options={COMPANIES}
                   selected={
                     form.kpiBusinessCheckerUnits && form.kpiBusinessCheckerUnits.length > 0
-                      ? form.kpiBusinessCheckerUnits
-                      : [KPI_BUSINESS_GROUP_SCOPE_TOKEN, ...COMPANIES]
+                      ? form.kpiBusinessCheckerUnits.filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
+                      : [...COMPANIES]
                   }
                   onChange={(next) => setForm((p) => ({ ...p, kpiBusinessCheckerUnits: next }))}
-                  placeholder="— Pilih KPI Group / Unit Usaha —"
+                  placeholder="— Pilih Unit Usaha —"
                 />
                 <p className="text-[11px] text-gray-500">
-                  User ini memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> pada menu <strong>/approvals/settings/kpi</strong>. Setelah menekan Checked, pengajuan otomatis diteruskan ke Approver selanjutnya.
+                  User ini memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> untuk <strong>KPI Unit (Setting &amp; Tracking)</strong> pada menu <strong>/approvals/settings/kpi</strong> sebelum diteruskan ke Approver AP1/AP2 lalu HR ICF Validate.
                 </p>
               </div>
             )}
@@ -1150,6 +1212,52 @@ function EditModal({
                 );
                 return;
               }
+              const isKpiBizCreatorActive = Boolean(form.isKpiBusinessCreator);
+              const cleanKpiBizCreateGroups = isKpiBizCreatorActive
+                ? Array.from(
+                    new Set(
+                      (form.kpiBusinessCreateGroups ?? [])
+                        .map((g) => canonicalizeCompanyGroupName(g))
+                        .filter(Boolean),
+                    ),
+                  )
+                : [];
+              const cleanKpiBizCreateUnits = isKpiBizCreatorActive
+                ? Array.from(
+                    new Set(
+                      (form.kpiBusinessCreateUnits ?? [])
+                        .map((u) => canonicalizeCompanyUnitName(u))
+                        .filter(Boolean),
+                    ),
+                  )
+                : [];
+              if (
+                isKpiBizCreatorActive &&
+                cleanKpiBizCreateGroups.length === 0 &&
+                cleanKpiBizCreateUnits.length === 0
+              ) {
+                setFormError(
+                  "Pilih minimal 1 Nama Group atau 1 Nama Unit Usaha pada 'Create & Tracking KPI Business', atau lepaskan centang akses tersebut.",
+                );
+                return;
+              }
+              const isKpiBizCheckerActive = Boolean(form.isKpiBusinessChecker);
+              const cleanKpiBizCheckerUnits = isKpiBizCheckerActive
+                ? Array.from(
+                    new Set(
+                      (form.kpiBusinessCheckerUnits ?? [])
+                        .filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
+                        .map((u) => canonicalizeCompanyUnitName(u))
+                        .filter(Boolean),
+                    ),
+                  )
+                : [];
+              if (isKpiBizCheckerActive && cleanKpiBizCheckerUnits.length === 0) {
+                setFormError(
+                  "Pilih minimal 1 Unit Usaha pada 'Cakupan Unit Usaha KPI Business yang Di-Allow untuk Checker Khusus', atau lepaskan centang tersebut.",
+                );
+                return;
+              }
               const ap = normalizeApproverPair(form.regNoAp1, form.regNoAp2);
               const cleanEmpStatus = String(form.employeeStatus ?? "").trim();
               onSave({
@@ -1168,6 +1276,11 @@ function EditModal({
                 regNoAp2: ap.regNoAp2,
                 isHrUnitChecker: isCheckerActive,
                 checkerUnits: cleanCheckerUnits,
+                isKpiBusinessCreator: isKpiBizCreatorActive,
+                kpiBusinessCreateGroups: cleanKpiBizCreateGroups,
+                kpiBusinessCreateUnits: cleanKpiBizCreateUnits,
+                isKpiBusinessChecker: isKpiBizCheckerActive,
+                kpiBusinessCheckerUnits: cleanKpiBizCheckerUnits,
                 divisionRoleScopes:
                   form.role === "Division"
                     ? Array.from(new Set((form.divisionRoleScopes ?? []).map((d) => d.trim()).filter(Boolean)))
@@ -3168,11 +3281,28 @@ export function UserManagementPage() {
                       {Boolean(user.isKpiBusinessChecker) && (
                         <span
                           className="text-[10px] px-1.5 py-0.2 rounded bg-teal-100 text-teal-800 font-medium"
-                          title={(user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits : [KPI_BUSINESS_GROUP_SCOPE_TOKEN, ...COMPANIES]).join(", ")}
+                          title={(user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits : [...COMPANIES]).join(", ")}
                         >
                           Checker KPI Business
                         </span>
                       )}
+                      {Boolean(user.isKpiBusinessCreator) &&
+                        (getAllowedKpiBusinessGroupsForUser(user).length > 0 ||
+                          getAllowedKpiBusinessUnitsForUser(user).length > 0) && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 font-medium"
+                            title={[
+                              ...(getAllowedKpiBusinessGroupsForUser(user).length
+                                ? [`Group: ${getAllowedKpiBusinessGroupsForUser(user).join(", ")}`]
+                                : []),
+                              ...(getAllowedKpiBusinessUnitsForUser(user).length
+                                ? [`Unit: ${getAllowedKpiBusinessUnitsForUser(user).join(", ")}`]
+                                : []),
+                            ].join(" · ")}
+                          >
+                            Create KPI Business
+                          </span>
+                        )}
                       {(user.role === "Director" || user.directorCalibrationRole) && (
                         <span className={`text-[10px] px-1.5 py-0.2 rounded font-medium ${
                           (user.directorCalibrationRole ?? "approver") === "mengetahui"
