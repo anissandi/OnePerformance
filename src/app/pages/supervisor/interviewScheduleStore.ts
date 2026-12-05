@@ -44,6 +44,7 @@ export interface InterviewSchedule {
 }
 
 const SCHEDULES_STORAGE_KEY = "pa_interview_schedules_v1";
+const SCHEDULES_DELETED_IDS_KEY = "pa_interview_schedules_deleted_ids_v1";
 
 const SEED_ENTRIES: ScheduleEntry[] = [];
 
@@ -298,6 +299,68 @@ export function cancelEntry(id: string): void {
 
 export async function cancelEntryAsync(id: string): Promise<void> {
   await updateEntryAsync(id, { status: "Cancelled" });
+}
+
+export function deleteEntry(id: string): boolean {
+  const target = getEntries().find((e) => e.id === id);
+  if (!target || target.status !== "Cancelled") return false;
+  _entries = getEntries().filter((e) => e.id !== id);
+  const prevDel = loadPersistedState<string[]>(SCHEDULES_DELETED_IDS_KEY, []);
+  const nextDel = Array.from(new Set([id, ...(Array.isArray(prevDel) ? prevDel : [])])).slice(0, 500);
+  safeSetLocalJson(SCHEDULES_DELETED_IDS_KEY, nextDel);
+  _listeners.forEach((fn) => fn());
+  savePersistedState(SCHEDULES_STORAGE_KEY, _entries, {
+    kind: "interview-schedule-delete",
+    scheduleId: id,
+    audit: {
+      action: "Delete",
+      module: "Management Interview",
+      subModule: "Schedule",
+      description: `Deleted Cancelled Management Interview schedule for ${target.companyUnit} (${target.scheduledDate} ${target.scheduledTime})`,
+    },
+  });
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("appraisal-updated"));
+  }
+  return true;
+}
+
+export async function deleteEntryAsync(id: string): Promise<boolean> {
+  const target = getEntries().find((e) => e.id === id);
+  if (!target || target.status !== "Cancelled") return false;
+  _entries = getEntries().filter((e) => e.id !== id);
+  const prevDel = loadPersistedState<string[]>(SCHEDULES_DELETED_IDS_KEY, []);
+  const nextDel = Array.from(new Set([id, ...(Array.isArray(prevDel) ? prevDel : [])])).slice(0, 500);
+  safeSetLocalJson(SCHEDULES_STORAGE_KEY, _entries);
+  safeSetLocalJson(SCHEDULES_DELETED_IDS_KEY, nextDel);
+  _listeners.forEach((fn) => fn());
+  await Promise.all([
+    syncToSupabase({
+      kind: "interview-schedule-delete",
+      scheduleId: id,
+      audit: {
+        action: "Delete",
+        module: "Management Interview",
+        subModule: "Schedule",
+        description: `Deleted Cancelled Management Interview schedule for ${target.companyUnit} (${target.scheduledDate} ${target.scheduledTime})`,
+      },
+    }),
+    syncToSupabase({
+      kind: "kv-state",
+      stateKey: SCHEDULES_STORAGE_KEY,
+      stateValue: _entries,
+    }),
+    syncToSupabase({
+      kind: "kv-state",
+      stateKey: SCHEDULES_DELETED_IDS_KEY,
+      stateValue: nextDel,
+    }),
+  ]);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("appraisal-updated"));
+  }
+  _listeners.forEach((fn) => fn());
+  return true;
 }
 
 export function subscribe(fn: () => void): () => void {

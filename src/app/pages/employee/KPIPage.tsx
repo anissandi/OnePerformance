@@ -227,7 +227,7 @@ export interface KPIItem {
   monthlyTargets?: Record<string, string>;
   /** Fixed target value per sub-row index for complex KPIs */
   subRowTargets?: Record<number, string>;
-  /** Per-month target map per sub-row index for dynamic "KPI Sub" (1–5 sub-indicators) */
+  /** Per-month target map per sub-row index for dynamic "Sub KPI" (2–6 sub-indicators) */
   subRowMonthlyTargets?: Record<number, Record<string, string>>;
   hasKpiSub?: boolean;
   kpiSubCount?: number;
@@ -770,7 +770,7 @@ export function computeTotal2026(
   }
   if (!vals.length) return "—";
 
-  const fmtSamples = kpi.target2026 ? [...rawSamples, kpi.target2026] : rawSamples;
+  const fmtSamples = !kpi.hasKpiSub && kpi.target2026 ? [...rawSamples, kpi.target2026] : rawSamples;
   if (kpi.formula === "Jumlah") {
     return formatComputedKpiNumber(vals.reduce((a, b) => a + b, 0), fmtSamples);
   }
@@ -981,7 +981,7 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
     const rawSubsList = Array.isArray(r.kpiSubs) ? (r.kpiSubs as Array<Record<string, unknown>>) : [];
     const isMultiSubKpi = Boolean(r.hasKpiSub) && rawSubsList.length > 0 && !isRatio && !isColor;
     const mappedKpiSubs: KpiSubConfigItem[] = isMultiSubKpi
-      ? rawSubsList.slice(0, 5).map((s, sIdx) => ({
+      ? rawSubsList.slice(0, 6).map((s, sIdx) => ({
           id: String(s.id ?? `sub-${sIdx + 1}`),
           name: String(s.name ?? "").trim() || `Sub ${sIdx + 1}`,
           monthlyTargets:
@@ -1605,8 +1605,36 @@ export function resolveKpiMonthTarget(kpi: KPIItem, monthLabel: string): string 
   return "";
 }
 
+export const TRACKING_SUB_KPI_TAG_CLASSES = [
+  "bg-sky-50 text-sky-800 border-sky-200",
+  "bg-teal-50 text-teal-800 border-teal-200",
+  "bg-amber-50 text-amber-800 border-amber-200",
+  "bg-emerald-50 text-emerald-800 border-emerald-200",
+  "bg-cyan-50 text-cyan-800 border-cyan-200",
+  "bg-slate-100 text-slate-700 border-slate-200",
+] as const;
+
+export function isMonthBlockedForKpiSubRow(kpi: KPIItem, subIdx: number, monthOrIdx: string | number): boolean {
+  if (kpi.hasKpiSub && Array.isArray(kpi.kpiSubs) && kpi.kpiSubs.length > 0) {
+    const grpIdx = Math.floor(subIdx / 3);
+    const subCfg = kpi.kpiSubs[grpIdx];
+    if (subCfg) {
+      return isMonthBlockedForKpi(
+        {
+          trackingPeriod: kpi.trackingPeriod,
+          periodicTargetBlock: subCfg.periodicTargetBlock ?? kpi.periodicTargetBlock,
+          blockedMonths: subCfg.blockedMonths ?? kpi.blockedMonths,
+          monthlyTargets: subCfg.monthlyTargets,
+        },
+        monthOrIdx,
+      );
+    }
+  }
+  return isMonthBlockedForKpi(kpi, monthOrIdx);
+}
+
 export function resolveKpiSubRowMonthTarget(kpi: KPIItem, subIdx: number, monthLabel: string): string {
-  if (isMonthBlockedForKpi(kpi, monthLabel)) {
+  if (isMonthBlockedForKpiSubRow(kpi, subIdx, monthLabel)) {
     return "";
   }
   const subMt = kpi.subRowMonthlyTargets?.[subIdx];
@@ -1637,8 +1665,7 @@ export function resolveKpiSubRowMonthTarget(kpi: KPIItem, subIdx: number, monthL
 function getPrefilledCells(monthLabel: string, itemsList: KPIItem[] = KPI_ITEMS): Record<CellKey, string> {
   const cells: Record<CellKey, string> = {};
   itemsList.forEach((kpi) => {
-    if (isMonthBlockedForKpi(kpi, monthLabel)) return;
-    // 1. Dynamic per-month per-sub targets ("KPI Sub")
+    // 1. Dynamic per-month per-sub targets ("Sub KPI")
     if (kpi.subRowMonthlyTargets) {
       Object.keys(kpi.subRowMonthlyTargets).forEach((siStr) => {
         const si = Number(siStr);
@@ -1649,6 +1676,7 @@ function getPrefilledCells(monthLabel: string, itemsList: KPIItem[] = KPI_ITEMS)
       });
       return;
     }
+    if (isMonthBlockedForKpi(kpi, monthLabel)) return;
     // Fill specific sub-row targets (complex KPIs)
     if (kpi.subRowTargets) {
       Object.entries(kpi.subRowTargets).forEach(([si, val]) => {
@@ -3287,7 +3315,7 @@ const PERSP_COLOR: Record<string, string> = {
 function KPITable({
   months,
   editable,
-  editableMonthId,
+  editableMonthIds,
   onRemoveMonth,
   onAddMonth,
   cells,
@@ -3307,7 +3335,7 @@ function KPITable({
 }: {
   months: MonthEntry[];
   editable: boolean;
-  editableMonthId?: string | null;
+  editableMonthIds: Set<string>;
   onRemoveMonth?: (id: string) => void;
   onAddMonth?: () => void;
   cells: Record<string, Record<CellKey, string>>;
@@ -3442,6 +3470,18 @@ function KPITable({
                 <td rowSpan={rs} className="border border-gray-200 align-top py-2 px-3 bg-white"
                   style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                   <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{kpi.kpi}</p>
+                  {Boolean(kpi.hasKpiSub && kpi.kpiSubs && kpi.kpiSubs.length > 0) && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {kpi.kpiSubs!.map((sub, sIdx) => (
+                        <span
+                          key={sub.id || sIdx}
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
+                        >
+                          {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </td>
                 <td rowSpan={rs} className="border border-gray-200 align-top py-2 px-3 text-xs text-gray-600" style={{ minWidth: 110 }}>{kpi.satuan}</td>
                 <td rowSpan={rs} className="border border-gray-200 align-top py-2 px-3 text-xs text-gray-600 text-center" style={{ minWidth: 90 }}>{kpi.formula}</td>
@@ -3547,7 +3587,7 @@ function KPITable({
               }
               const val = getCellDisplay(kpi, m.id, si);
               const isLockedAutoSecA = Boolean(readOnlySectionA && isSecARow);
-              const isMthEditable = !isLockedAutoSecA && editable && m.id === editableMonthId;
+              const isMthEditable = !isLockedAutoSecA && editable && editableMonthIds.has(m.id);
               const isTargetRow = !sub.compute && sub.label.toLowerCase().startsWith("target");
               const isApproved = !isLockedAutoSecA && !isComputed && !isTargetRow && (approvedEditCells?.has(`${kpi.no}::${m.id}`) ?? false);
               const isCellEditable = (isMthEditable && !isTargetRow) || isApproved;
@@ -3573,7 +3613,7 @@ function KPITable({
                       ) : <span className="text-gray-300 text-[11px]">—</span>;
                     })()
                   ) : kpi.colorIndicator && !isComputed ? (
-                    /* Realisasi sub-row for color-indicator KPI: color select (only editable for last month) */
+                    /* Realisasi sub-row for color-indicator KPI */
                     (() => {
                       const cellVal = normalizeKpiColorBandValue(effectiveCells[m.id]?.[ck(kpi.no, si)] ?? "");
                       const cm = kpiColorBandMeta(cellVal);
@@ -3817,7 +3857,7 @@ function KPITable({
             <th className="border border-[#1A284F]/30 py-3 px-3 text-center font-semibold" style={{ minWidth: 120 }}>Periode Tracking</th>
             <th className="border border-[#1A284F]/30 py-3 px-3 text-center font-semibold" style={{ minWidth: 170 }}>Tracking</th>
             {months.map((m) => {
-              const isEditableMth = editable && m.id === editableMonthId;
+              const isEditableMth = editable && editableMonthIds.has(m.id);
               return (
                 <th key={m.id} className={`border border-[#1A284F]/30 py-3 px-2 text-center font-semibold ${isEditableMth ? "bg-blue-700" : ""}`} style={{ minWidth: 120 }}>
                   <div className="flex flex-col items-center gap-1">
@@ -3825,7 +3865,7 @@ function KPITable({
                     {isEditableMth && (
                       <span className="text-[9px] font-bold bg-white/20 text-white px-1.5 py-0.5 rounded-full tracking-wide">editable</span>
                     )}
-                    {editable && onRemoveMonth && (
+                    {isEditableMth && onRemoveMonth && (
                       <button onClick={() => onRemoveMonth(m.id)} className="text-white/40 hover:text-red-300 transition-colors" title="Remove">
                         <X className="w-3 h-3" />
                       </button>
@@ -5630,7 +5670,10 @@ function KPIWorkspace({
             }
             const val = isComp
               ? computeCell(kpi.subRows, (idx) => effectiveExportMap[m.id]?.[ck(kpi.no, idx)] ?? "", si, kpi.polaritas)
-              : (effectiveExportMap[m.id]?.[ck(kpi.no, si)] ?? (sub.label.toLowerCase().startsWith("target") ? (kpi.monthlyTargets?.[m.label] ?? kpi.target2026 ?? "") : ""));
+              : (effectiveExportMap[m.id]?.[ck(kpi.no, si)] ??
+                  (sub.label.toLowerCase().startsWith("target")
+                    ? (resolveKpiSubRowMonthTarget(kpi, si, m.label) || kpi.monthlyTargets?.[m.label] || kpi.target2026 || "")
+                    : ""));
             return {
               value: val,
               style: isComp ? inferSystemCellStyle("Achievement", val, kIdx) : { bg: rowBg, fg: EXCEL_THEME.textDark, align: "center" },
@@ -5779,14 +5822,16 @@ function KPIWorkspace({
       merges.push({ sRow: bannerIdx, sCol: 0, eRow: bannerIdx, eCol: totalColCount - 1 });
 
       secKpis.forEach((kpi, kIdx) => {
-        const nonComputedSubs = kpi.subRows.filter((sr) => !sr.compute);
+        const nonComputedSubs = kpi.subRows
+          .map((sr, origSi) => ({ sr, origSi }))
+          .filter(({ sr }) => !sr.compute);
         const rs = nonComputedSubs.length;
         if (rs === 0) return;
         const startRow = rowsOut.length;
         const pTrack = deriveTrackingPeriodeLabel(kpi.satuan, kpi.trackingPeriod);
         const maskRowExport = Boolean(maskConfidentialNetProfit && isSectionANetProfitRow(kpi));
 
-        nonComputedSubs.forEach((sub, subOutIdx) => {
+        nonComputedSubs.forEach(({ sr: sub, origSi }, subOutIdx) => {
           const isTargetRow = sub.label.trim().toLowerCase().startsWith("target");
           const rowBg = isTargetRow ? "F8FAFC" : kIdx % 2 === 0 ? EXCEL_THEME.zebraEven : EXCEL_THEME.zebraOdd;
           const fixedVals = [
@@ -5818,13 +5863,17 @@ function KPIWorkspace({
                 style: { bg: "FEF3C7", fg: "B45309", bold: true, align: "center", vAlign: "center", textFormat: true },
               };
             }
-            if (isMonthBlockedForKpi(kpi, mIdx)) {
+            if (isMonthBlockedForKpiSubRow(kpi, origSi, mIdx)) {
               return {
                 value: "Inactive",
                 style: { bg: "F1F5F9", fg: "94A3B8", italic: true, align: "center", vAlign: "center", textFormat: true },
               };
             }
-            const prefilledTarget = resolveKpiMonthTarget(kpi, sysMonthLbl) || kpi.target2026 || "";
+            const prefilledTarget =
+              resolveKpiSubRowMonthTarget(kpi, origSi, sysMonthLbl) ||
+              resolveKpiMonthTarget(kpi, sysMonthLbl) ||
+              kpi.target2026 ||
+              "";
             const val = isTargetRow ? prefilledTarget : "";
             return {
               value: val,
@@ -5866,6 +5915,7 @@ function KPIWorkspace({
       "Catatan Penting Pengisian Template KPI Tracking Personal:",
       "1. Format penulisan Actual harus sesuai format penulisan Target (termasuk titik atau koma jika ada);",
       "2. Silahkan hapus kolom Bulan lainnya jika tidak diperlukan.",
+      "3. Untuk KPI yang memiliki Sub KPI, isi nilai realisasi (Actual) pada masing-masing baris nama Sub KPI; baris Target Sub KPI & % Pencapaian dihitung otomatis oleh sistem.",
     ];
     noteRows.forEach((noteText, nIdx) => {
       const rI = rowsOut.length;
@@ -6036,7 +6086,9 @@ function KPIWorkspace({
           };
         }
 
-        const shouldAppendPct = isPercentSatuan(kpiObj.satuan) || cleanTgt.endsWith("%");
+        const shouldAppendPct = kpiObj.hasKpiSub
+          ? cleanTgt.endsWith("%")
+          : (isPercentSatuan(kpiObj.satuan) || cleanTgt.endsWith("%"));
         const finalVal = shouldAppendPct && !cleanAct.endsWith("%") ? `${cleanAct}%` : cleanAct;
         return { ok: true, normalizedValue: finalVal };
       };
@@ -6075,7 +6127,7 @@ function KPIWorkspace({
         const trackingLabel = String(r[trackingColIdx] ?? "").trim();
         if (
           /^catatan(\s*penting)?/i.test(firstVal) ||
-          /^\d+\.\s*(format\s+penulisan\s+actual|silahkan\s+hapus\s+kolom\s+bulan)/i.test(firstVal) ||
+          /^\d+\.\s*(format\s+penulisan\s+actual|silahkan\s+hapus\s+kolom\s+bulan|untuk\s+kpi\s+yang\s+memiliki\s+sub\s+kpi)/i.test(firstVal) ||
           /^note\b/i.test(firstVal)
         ) {
           currentKpiNo = "";
@@ -6123,18 +6175,24 @@ function KPIWorkspace({
           }
           const mId = labelToMonthId[normLbl] ?? pendingMonthMeta[normLbl]?.id;
           if (!mId) return;
-          if (isMonthBlockedForKpi(kpiObj, normLbl)) return;
+          if (isMonthBlockedForKpiSubRow(kpiObj, si, normLbl)) return;
           const cellVal = String(r[monthStartIdx + li] ?? "").trim();
           if (!cellVal || /^inactive$/i.test(cellVal) || /^confidential$/i.test(cellVal)) return;
 
-          if (!isBusinessWorkspace && validatedMonthLabels.has(normLbl)) {
+          const existingMonth = months.find((month) => month.label === normLbl);
+          if (existingMonth && !editableMonthIds.has(existingMonth.id)) {
             validationIssues.push(
-              `KPI #${kpiObj.no} (${kpiObj.kpi.split("\n")[0]}) [${normLbl}]: Bulan ${normLbl} sudah berstatus Validated sehingga tidak dapat ditimpa.`,
+              `KPI #${kpiObj.no} (${kpiObj.kpi.split("\n")[0]}) [${normLbl}]: Bulan ini sudah diajukan atau disetujui dan tidak dapat ditimpa melalui upload.`,
             );
             return;
           }
 
-          const expectedTarget = resolveKpiMonthTarget(kpiObj, normLbl) || kpiObj.target2026 || "";
+          const expectedTarget =
+            (kpiObj.hasKpiSub ? resolveKpiSubRowMonthTarget(kpiObj, si + 1, normLbl) : "") ||
+            resolveKpiSubRowMonthTarget(kpiObj, si, normLbl) ||
+            resolveKpiMonthTarget(kpiObj, normLbl) ||
+            kpiObj.target2026 ||
+            "";
           const fmtRes = validateActualMatchesTargetFormat(cellVal, expectedTarget, kpiObj, si);
           if (!fmtRes.ok) {
             validationIssues.push(
@@ -6307,6 +6365,14 @@ function KPIWorkspace({
   const submitMonthLabels = months.filter((m) => !validatedMonthLabels.has(m.label)).map((m) => m.label);
   // Bulan yang boleh diupload Evidence: belum diajukan atau sedang Revisi (termasuk bulan tracking baru)
   const monthStateByLabel = new Map(kpiMonthStatuses.map((m) => [m.label, m.state] as const));
+  // Older workflow records may lack per-month submission metadata: fail closed.
+  const hasKnownSubmittedMonths = kpiMonthStatuses.some((m) => m.state !== "not_submitted");
+  const editableMonthIds = new Set(
+    months.filter((m) => {
+      const state = monthStateByLabel.get(m.label) ?? "not_submitted";
+      return state === "revision" || (state === "not_submitted" && (!submitted || hasKnownSubmittedMonths));
+    }).map((m) => m.id),
+  );
   const evidenceUploadMonths = months
     .map((m) => m.label)
     .filter((label) => {
@@ -7307,8 +7373,8 @@ function KPIWorkspace({
             <KPITable
               kpiItems={activeTrackingList}
               months={months}
-              editable={view === "input" && !submitted && !isLockedByDeadline && !isViewOnly}
-              editableMonthId={(!submitted && !isLockedByDeadline && !isViewOnly && (canEdit || canCreate) && months.length > 0 && !validatedMonthLabels.has(months[months.length - 1].label)) ? months[months.length - 1].id : null}
+              editable={view === "input" && !isLockedByDeadline && !isViewOnly && (canEdit || canCreate)}
+              editableMonthIds={editableMonthIds}
               onRemoveMonth={canDelete ? removeMonth : undefined}
               onAddMonth={canCreate && !editRequestApproved ? () => setShowAddModal(true) : undefined}
               cells={isBusinessWorkspace ? businessCellsMap : cellsMap}

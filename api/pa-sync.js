@@ -1168,6 +1168,41 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: up.ok || kvOk, status: up.status });
       }
 
+      if (kind === "interview-schedule-delete" && body.scheduleId) {
+        const schedId = String(body.scheduleId ?? "").trim();
+        if (!schedId) {
+          return res.status(400).json({ ok: false, error: "Missing scheduleId" });
+        }
+        const delSql = await pgRest(cfg, `pa_interview_schedules?id=eq.${encodeURIComponent(schedId)}`, {
+          method: "DELETE",
+        });
+        let kvOk = false;
+        try {
+          const prevRes = await pgRest(cfg, "pa_kv_state?select=state_value&state_key=eq.pa_interview_schedules_v1&limit=1");
+          const prevRows = prevRes.ok ? await prevRes.json() : [];
+          const prevList = Array.isArray(prevRows?.[0]?.state_value) ? prevRows[0].state_value : [];
+          const nextList = prevList.filter((x) => String(x?.id ?? "") !== schedId);
+          const kvUp = await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify({ state_key: "pa_interview_schedules_v1", state_value: nextList, updated_at: now }),
+          });
+          const delIdsRes = await pgRest(cfg, "pa_kv_state?select=state_value&state_key=eq.pa_interview_schedules_deleted_ids_v1&limit=1");
+          const delIdsRows = delIdsRes.ok ? await delIdsRes.json() : [];
+          const prevDelIds = Array.isArray(delIdsRows?.[0]?.state_value) ? delIdsRows[0].state_value : [];
+          const nextDelIds = Array.from(new Set([schedId, ...prevDelIds.map((id) => String(id ?? "")).filter(Boolean)])).slice(0, 500);
+          await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
+            method: "POST",
+            headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            body: JSON.stringify({ state_key: "pa_interview_schedules_deleted_ids_v1", state_value: nextDelIds, updated_at: now }),
+          });
+          kvOk = kvUp.ok;
+        } catch {
+          kvOk = false;
+        }
+        return res.status(200).json({ ok: delSql.ok || kvOk, status: delSql.status });
+      }
+
       if (kind === "mi-clear-all") {
         await pgRest(cfg, "pa_interview_schedules?id=neq.__NONE__", { method: "DELETE" });
         await pgRest(cfg, "pa_interview_assessments?employee_id=neq.__NONE__", { method: "DELETE" });

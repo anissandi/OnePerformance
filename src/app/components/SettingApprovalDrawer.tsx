@@ -25,7 +25,7 @@ import {
 } from "../services/supabaseClient";
 import { FORMS } from "../pages/employee/AppraisalForm";
 import { MS_ITEMS } from "../pages/supervisor/ManagerialSkillCheckIn";
-import { KPI_ITEMS as FULL_KPI_ITEMS } from "../pages/employee/KPIPage";
+import { KPI_ITEMS as FULL_KPI_ITEMS, TRACKING_SUB_KPI_TAG_CLASSES } from "../pages/employee/KPIPage";
 import { getActiveUser, loadManagedUsers, resolveEffectiveUserGrouping, type ManagedUser } from "../store/authStore";
 import { normalizeDateDDMMYYYY } from "../utils/dateFormat";
 import {
@@ -1036,9 +1036,9 @@ function KPIContent({ employeeId }: { employeeId: string }) {
                                 {((kpi as unknown as { kpiSubs: Array<{ name?: string }> }).kpiSubs).map((sub, sIdx) => (
                                   <span
                                     key={sIdx}
-                                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
                                   >
-                                    Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                                    {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
                                   </span>
                                 ))}
                               </div>

@@ -1,5 +1,9 @@
 # Batch Update V5 Checklist — Summary, Management Interview, KPI Setting (Upload Target & KPI Sub), dan Terjemahan ID
 
+## KPI Tracking — edit per bulan
+- [ ] Semua bulan draft yang belum disubmit dapat diedit; bulan submitted, dalam approval, atau approved tetap terkunci kecuali melalui edit request yang disetujui. Pertahankan data dan alur revisi yang ada.
+  - Implementasi pemeriksaan per bulan dan pemeriksaan upload telah ditambahkan; typecheck lulus. Verifikasi interaksi dan persistensi backend masih diperlukan.
+
 Dokumen pelacak eksekusi seluruh poin permintaan sebelum dan selama implementasi, mematuhi **Zero-Data-Loss Rule #4** (`AGENTS.md`).
 
 ## 1. SUMMARY (`/summary`)
@@ -47,3 +51,22 @@ Dokumen pelacak eksekusi seluruh poin permintaan sebelum dan selama implementasi
   - `Approval Tracking & Bottleneck` -> `Pelacakan Persetujuan & Hambatan`
   - `Score / Grade Distribution` -> `Distribusi Skor / Nilai`
   - `Module Completion Overview` -> `Gambaran Umum Penyelesaian Modul`
+
+## 5. REFINEMENT LANJUTAN V5.1 (SUB KPI, VALIDASI UPLOAD EXCEL, MANAGEMENT INTERVIEW DELETE, DATA SYNC & USER MANAGEMENT)
+- [x] **Management Interview — Hapus Jadwal Cancelled**:
+  - Setelah jadwal berstatus `Cancelled`, tampilkan tombol ikon tong sampah (`Delete`) dengan konfirmasi dua langkah yang menghapus hanya jadwal tersebut secara aman dari state lokal, tabel SQL `pa_interview_schedules`, dan KV `pa_interview_schedules_v1` (`interview-schedule-delete`) tanpa menyentuh jadwal lainnya.
+- [x] **Data Sync (`/hr/settings/data-sync`) — Kolom ID Kary AP1 & ID Kary AP2**:
+  - Ubah header file Download Excel Data Karyawan dari `Reg No AP1` / `Reg No AP2` menjadi `ID Kary AP1` / `ID Kary AP2` yang berisi `employeeId` approver (dengan fallback aman), tetap menyertakan `Nama AP1` & `Nama AP2`, serta mendukung kompatibilitas penuh saat Import Excel baik untuk kolom `ID Kary AP1` / `ID Kary AP2` maupun `Reg No AP1` / `Reg No AP2`.
+- [x] **User Management (`/hr/settings/user-management`) — Kolom Jabatan, AP1, AP2**:
+  - Tambahkan kolom `Jabatan`, `AP1`, dan `AP2` (menampilkan nama approver) tepat setelah kolom `Departement`, serta hapus tampilan teks AP1/AP2 di bawah kolom `Reg No`.
+- [x] **Rename `KPI Sub` -> `Sub KPI`, Opsi `2–6`, Syarat Satuan `%`, & Tag Nama Warna Lembut**:
+  - Ubah seluruh label tampilan, pesan validasi, dan tooltip dari `KPI Sub` menjadi `Sub KPI`.
+  - Ubah opsi jumlah menjadi **`2–6`** (hapus opsi `1`).
+  - Tampilkan ceklist `Sub KPI` hanya apabila satuan KPI menggunakan persentase (`%`), dan nonaktifkan otomatis `Sub KPI` bila satuan diubah ke non-persen.
+  - Pada tabel KPI Setting / Approval / Tracking, tampilkan tag `Sub KPI` hanya berupa nama sub (contoh: `Biaya Listrik`, `Biaya Air`) dengan warna latar lembut berbeda per tag (tanpa ungu/pink).
+- [x] **Petunjuk Format Excel & Adaptasi Otomatis KPI Tracking untuk `Sub KPI`**:
+  - Tambahkan instruksi pada Template/Export Excel KPI Setting mengenai: (1) jika KPI memiliki `Sub KPI` dan ditracking bulanan per Sub KPI, upload KPI terlebih dahulu tanpa Sub KPI lalu tambahkan Sub KPI secara manual di sistem; (2) rekomendasi untuk tidak melakukan tracking per Sub KPI karena berpotensi menambah kewajiban RCA.
+  - Pastikan Download Template, Export Excel, dan Import Excel di `KPI Tracking` (`KPIPage.tsx`) otomatis beradaptasi ketika KPI Setting memiliki `Sub KPI` (baris nama sub & target per bulan sub terisi dan divalidasi sesuai format target masing-masing sub).
+- [x] **Validasi Format Upload Excel di Modal Edit KPI & Penghalusan Warna Kuning**:
+  - Saat klik ikon Edit di kolom Target untuk baris hasil Upload Excel yang tidak sesuai Master KPI, tampilkan mark merah lembut pada field yang bermasalah di dalam drawer/modal, blokir `Simpan Perubahan` hingga seluruh ketidaksesuaian diperbaiki, dan tampilkan daftar field bermasalah pada tooltip tombol `Simpan Perubahan`.
+  - Haluskan intensitas warna kuning penyesuaian target (`amber-50/45` / `yellow-50/55`, border tipis) dan ubah teks panduan menjadi `"Silakan isi target bulanan sesuai rencana pencapaian Anda."`.

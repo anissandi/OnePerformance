@@ -57,6 +57,7 @@ import {
 } from "../../../store/kpiBusinessWorkflowStore";
 import {
   mapStoredSettingRowsToTrackingItems,
+  TRACKING_SUB_KPI_TAG_CLASSES,
   type KPIItem,
   type MonthEntry,
 } from "../../employee/KPIPage";
@@ -99,6 +100,8 @@ interface KPISetting {
   gmAsd?: string;
   gmRstm?: string;
   gmGhs?: string;
+  hasKpiSub?: boolean;
+  kpiSubs?: Array<{ id?: string; name?: string }>;
 }
 
 
@@ -410,6 +413,18 @@ function BusinessKPITable({ items }: { items: KPISetting[] }) {
                         <td className="border border-gray-200 py-2 px-2"
                           style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, background: stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{item.kpi}</p>
+                          {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {item.kpiSubs!.map((sub, sIdx) => (
+                                <span
+                                  key={sub.id || sIdx}
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
+                                >
+                                  {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5">
                           <span className="text-[11px] text-gray-600">{item.satuan || "—"}</span>
@@ -569,6 +584,18 @@ function GMKPITable({ items }: { items: KPISetting[] }) {
                         <td className="border border-gray-200 py-2 px-2"
                           style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, background: stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{item.kpi}</p>
+                          {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {item.kpiSubs!.map((sub, sIdx) => (
+                                <span
+                                  key={sub.id || sIdx}
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
+                                >
+                                  {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5">
                           <span className="text-[11px] text-gray-600">{item.satuan || "—"}</span>

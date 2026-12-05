@@ -1036,6 +1036,19 @@ mainAppRoutes.post("/sync", async (c) => {
           : [normEntry, ...prevList];
         await writeBackendKv(client, "pa_interview_schedules_v1", nextList, now);
       }
+    } else if (kind === "interview-schedule-delete" && body.scheduleId) {
+      const schedId = String(body.scheduleId ?? "").trim();
+      if (schedId) {
+        await client.from("pa_interview_schedules").delete().eq("id", schedId);
+        const prevRaw = await readSingleBackendKv(client, "pa_interview_schedules_v1");
+        const prevList = Array.isArray(prevRaw) ? (prevRaw as Array<Record<string, unknown>>) : [];
+        const nextList = prevList.filter((x) => String(x?.id ?? "") !== schedId);
+        await writeBackendKv(client, "pa_interview_schedules_v1", nextList, now);
+        const prevDelRaw = await readSingleBackendKv(client, "pa_interview_schedules_deleted_ids_v1");
+        const prevDelList = Array.isArray(prevDelRaw) ? (prevDelRaw as unknown[]) : [];
+        const nextDelIds = Array.from(new Set([schedId, ...prevDelList.map((id) => String(id ?? "")).filter(Boolean)])).slice(0, 500);
+        await writeBackendKv(client, "pa_interview_schedules_deleted_ids_v1", nextDelIds, now);
+      }
     } else if (kind === "mi-clear-all") {
       await client.from("pa_interview_schedules").delete().neq("id", "__NONE__");
       await client.from("pa_interview_assessments").delete().neq("employee_id", "__NONE__");

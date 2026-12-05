@@ -3,13 +3,14 @@ import { DatePickerID } from "../../components/DatePickerID";
 import {
   MessageSquare, Calendar, Clock, Save, X, Plus, Edit2,
   ChevronDown, Eye, Ban, Info, Check, Building2, User, Users,
-  Paperclip, FileText, Image as ImageIcon, File, Loader2,
+  Paperclip, FileText, Image as ImageIcon, File, Loader2, Trash2,
 } from "lucide-react";
 import {
   getEntries,
   addEntryAsync,
   updateEntryAsync,
   cancelEntryAsync,
+  deleteEntryAsync,
   subscribe,
   refreshSchedulesLive,
   isUserAppointedOnSchedule,
@@ -404,6 +405,7 @@ export function SupervisorManagementInterviewCheckIn() {
   const [sending, setSending] = useState(false);
   const [tableConfirming, setTableConfirming] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showForm, setShowForm]   = useState(false);
   const [editId, setEditId]       = useState<string | null>(null);
   const [form, setForm]           = useState<FormState>(EMPTY_FORM);
@@ -419,6 +421,7 @@ export function SupervisorManagementInterviewCheckIn() {
   const [viewEntry, setViewEntry] = useState<ScheduleEntry | null>(null);
   const [savedToast, setSavedToast]   = useState(false);
   const [cancelConfirm, setCancelConfirm] = useState<string | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshSchedulesLive();
@@ -546,6 +549,22 @@ export function SupervisorManagementInterviewCheckIn() {
     } finally {
       setCancellingId(null);
       setCancelConfirm(null);
+    }
+  };
+
+  const handleDeleteCancelled = async (id: string) => {
+    setDeletingId(id);
+    try {
+      const ok = await deleteEntryAsync(id);
+      setEntries(getEntries());
+      if (ok) {
+        toast.success("Jadwal interview berstatus Cancelled berhasil dihapus.");
+      } else {
+        toast.error("Hanya jadwal berstatus Cancelled yang dapat dihapus.");
+      }
+    } finally {
+      setDeletingId(null);
+      setDeleteConfirm(null);
     }
   };
 
@@ -799,6 +818,16 @@ export function SupervisorManagementInterviewCheckIn() {
                             <Ban className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        {entry.status === "Cancelled" && (
+                          <button
+                            onClick={() => setDeleteConfirm(entry.id)}
+                            disabled={deletingId === entry.id}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-40"
+                            title="Hapus Jadwal Cancelled"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-gray-800 font-medium whitespace-nowrap">{entry.companyUnit}</td>
@@ -876,6 +905,42 @@ export function SupervisorManagementInterviewCheckIn() {
               <button onClick={() => handleCancel(cancelConfirm)}
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-semibold transition-colors">
                 Ya, Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Cancelled confirm */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm mx-4 p-6 flex flex-col gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+              </div>
+              <div>
+                <h3 className="font-bold text-gray-900 text-sm">Hapus Jadwal Cancelled?</h3>
+                <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
+                  Jadwal berstatus Cancelled ini akan dihapus dari daftar jadwal Management Interview.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <button
+                disabled={Boolean(deletingId)}
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 border border-gray-200 text-gray-700 rounded-xl text-sm font-medium hover:bg-gray-50 transition-colors disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                disabled={Boolean(deletingId)}
+                onClick={() => void handleDeleteCancelled(deleteConfirm)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-50"
+              >
+                {deletingId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Ya, Hapus
               </button>
             </div>
           </div>

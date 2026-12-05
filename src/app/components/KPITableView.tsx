@@ -8,6 +8,7 @@ import {
   findMatchingRcaForSubItem,
   parseBobotDecimal,
   resolveKpiSubRowMonthTarget,
+  TRACKING_SUB_KPI_TAG_CLASSES,
   type KPIItem,
 } from "../pages/employee/KPIPage";
 import type { MonthEntry } from "../pages/employee/KPIPage";
@@ -337,6 +338,18 @@ export function KPITableView({
                       <td rowSpan={rs} className="border border-gray-200 py-2 px-3 text-gray-700"
                         style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, background: stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                         <p className="font-medium text-gray-800 whitespace-pre-line leading-relaxed">{kpi.kpi}</p>
+                        {Boolean(kpi.hasKpiSub && kpi.kpiSubs && kpi.kpiSubs.length > 0) && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {kpi.kpiSubs!.map((sub, sIdx) => (
+                              <span
+                                key={sub.id || sIdx}
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
+                              >
+                                {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
                       <td rowSpan={rs} className="border border-gray-200 py-2 px-3 text-gray-700">
                         {kpi.satuan}

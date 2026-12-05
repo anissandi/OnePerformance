@@ -22,6 +22,7 @@ import {
   loadManagedUsers,
   loadUnitGroupRules,
   normalizeApproverPair,
+  resolveUniqueUserByApproverRef,
   saveManagedUsers,
   saveUnitGroupRules,
   type ManagedUser,
@@ -3095,7 +3096,7 @@ export function UserManagementPage() {
           </div>
         )}
 
-        {/* USER_MGMT.1: Urutan kolom: Checklist | No | Action | Reg No | ID Employee | Name | Division | Departement | Role | Groupings | Status | Last Login */}
+        {/* USER_MGMT.1: Urutan kolom: Checklist | No | Action | Reg No | ID Employee | Name | Division | Departement | Jabatan | AP1 | AP2 | Role | Groupings | Status | Last Login */}
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -3110,6 +3111,9 @@ export function UserManagementPage() {
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Name</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Division</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Departement</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Jabatan</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">AP1</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">AP2</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Role</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Groupings</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">Status Karyawan</th>
@@ -3119,11 +3123,25 @@ export function UserManagementPage() {
             </thead>
             <tbody>
               {paginated.length === 0 ? (
-                <tr><td colSpan={13} className="text-center text-gray-400 py-14">No users match the current filter.</td></tr>
+                <tr><td colSpan={16} className="text-center text-gray-400 py-14">No users match the current filter.</td></tr>
               ) : paginated.map((user, idx) => {
                 const userUnitCfg = getUnitLoginConfig(user.company);
                 const isUserUnitPwdMode = userUnitCfg.enabledMethods.includes("password");
                 const userSec = getUserSecurityRecord(user.employeeId, user.regNo, user.company);
+                const resolveApproverForRow = (refVal?: string | null): ManagedUser | undefined => {
+                  const clean = String(refVal ?? "").trim();
+                  if (!clean) return undefined;
+                  const cleanLow = clean.toLowerCase();
+                  const sameUnit = users.find(
+                    (cand) =>
+                      isSameCompanyUnit(cand.company, user.company) &&
+                      ((cand.regNo ?? "").trim().toLowerCase() === cleanLow ||
+                        cand.employeeId.trim().toLowerCase() === cleanLow),
+                  );
+                  return sameUnit ?? resolveUniqueUserByApproverRef(users, clean, false);
+                };
+                const ap1User = resolveApproverForRow(user.regNoAp1);
+                const ap2User = resolveApproverForRow(user.regNoAp2);
                 const dupPeers = duplicateEmployeeIdPeersByUserId.get(user.id) ?? [];
                 const dupTooltipText =
                   dupPeers.length > 0
@@ -3200,18 +3218,6 @@ export function UserManagementPage() {
                     ) : (
                       <div className="font-mono font-semibold text-[#1A284F]">{user.regNo || "—"}</div>
                     )}
-                    {!user.regNoAp1 && !user.regNoAp2 ? (
-                      <div className="mt-0.5">
-                        <span className="inline-flex px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-medium">
-                          Belum ada approver
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-gray-400 mt-0.5">
-                        AP1: <span className="text-gray-600 font-medium">{user.regNoAp1}</span> · AP2:{" "}
-                        <span className="text-gray-600 font-medium">{user.regNoAp2}</span>
-                      </div>
-                    )}
                   </td>
                   {/* ID Employee */}
                   <td className="px-4 py-3 text-xs whitespace-nowrap">
@@ -3250,6 +3256,38 @@ export function UserManagementPage() {
                   </td>
                   <td className="px-4 py-3">
                     <span className="inline-flex px-2 py-0.5 rounded bg-blue-50 text-blue-700 text-xs font-medium">{user.department}</span>
+                  </td>
+                  <td className="px-4 py-3 text-gray-700 text-xs max-w-[180px]">
+                    <span className="block truncate font-medium" title={user.position || "—"}>{user.position || "—"}</span>
+                    {user.bagian && (
+                      <span className="block truncate text-[11px] text-gray-400 mt-0.5" title={user.bagian}>
+                        {user.bagian}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    {user.regNoAp1 ? (
+                      <span
+                        className="inline-flex items-center px-2 py-0.5 rounded bg-slate-50 text-slate-800 border border-slate-200 font-medium text-[11px] max-w-[170px] truncate"
+                        title={ap1User ? `${ap1User.name} (ID: ${ap1User.employeeId} · Reg: ${ap1User.regNo || "—"})` : user.regNoAp1}
+                      >
+                        {ap1User?.name || user.regNoAp1}
+                      </span>
+                    ) : (
+                      <span className="text-gray-300">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    {user.regNoAp2 ? (
+                      <span
+                        className="inline-flex items-center px-2 py-0.5 rounded bg-slate-50 text-slate-800 border border-slate-200 font-medium text-[11px] max-w-[170px] truncate"
+                        title={ap2User ? `${ap2User.name} (ID: ${ap2User.employeeId} · Reg: ${ap2User.regNo || "—"})` : user.regNoAp2}
+                      >
+                        {ap2User?.name || user.regNoAp2}
+                      </span>
+                    ) : (
+                      <span className="text-gray-300">—</span>
+                    )}
                   </td>
 
                   <td className="px-4 py-3">

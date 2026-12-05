@@ -66,9 +66,9 @@ export const EMPLOYEE_EXPORT_HEADERS = [
   "Joindate",
   "No Telegram",
   "Corporate Email",
-  "Reg No AP1",
+  "ID Kary AP1",
   "Nama AP1",
-  "Reg No AP2",
+  "ID Kary AP2",
   "Nama AP2",
   "Role",
   "Groupings",
@@ -325,9 +325,9 @@ export function DataSyncPage() {
   const handleExportCurrentUsers = () => {
     const allKnownUsers = loadManagedUsers();
     const poolForLookup = allKnownUsers.length >= users.length ? allKnownUsers : users;
-    const resolveApproverDisplayName = (ownerCompany: string, refVal?: string | null): string => {
+    const resolveApproverUser = (ownerCompany: string, refVal?: string | null): ManagedUser | undefined => {
       const cleanRef = String(refVal ?? "").trim();
-      if (!cleanRef) return "";
+      if (!cleanRef) return undefined;
       const refLow = cleanRef.toLowerCase();
       const sameUnitMatch = poolForLookup.find(
         (cand) =>
@@ -335,8 +335,16 @@ export function DataSyncPage() {
           ((cand.regNo ?? "").trim().toLowerCase() === refLow ||
             cand.employeeId.trim().toLowerCase() === refLow),
       );
-      if (sameUnitMatch) return sameUnitMatch.name;
-      return resolveUniqueUserByApproverRef(poolForLookup, cleanRef, false)?.name ?? "";
+      if (sameUnitMatch) return sameUnitMatch;
+      return resolveUniqueUserByApproverRef(poolForLookup, cleanRef, false);
+    };
+    const resolveApproverEmployeeId = (ownerCompany: string, refVal?: string | null): string => {
+      const cleanRef = String(refVal ?? "").trim();
+      if (!cleanRef) return "";
+      return resolveApproverUser(ownerCompany, cleanRef)?.employeeId || cleanRef;
+    };
+    const resolveApproverDisplayName = (ownerCompany: string, refVal?: string | null): string => {
+      return resolveApproverUser(ownerCompany, refVal)?.name ?? "";
     };
     const unitFiltered = selectedUnit === "ALL" ? users : users.filter((u) => u.company === selectedUnit);
     const rows = unitFiltered.map((u, idx) => ({
@@ -352,9 +360,9 @@ export function DataSyncPage() {
       "Joindate": u.joinDate ? normalizeDateDDMMYYYY(u.joinDate) : "",
       "No Telegram": u.telegramNo ?? "",
       "Corporate Email": u.email,
-      "Reg No AP1": u.regNoAp1 ?? "",
+      "ID Kary AP1": resolveApproverEmployeeId(u.company, u.regNoAp1),
       "Nama AP1": resolveApproverDisplayName(u.company, u.regNoAp1),
-      "Reg No AP2": u.regNoAp2 ?? "",
+      "ID Kary AP2": resolveApproverEmployeeId(u.company, u.regNoAp2),
       "Nama AP2": resolveApproverDisplayName(u.company, u.regNoAp2),
       "Role": u.role || "Employee",
       "Groupings": u.groupings,
@@ -404,8 +412,8 @@ export function DataSyncPage() {
         const referencedApproverRegNos = new Set<string>();
         rawRows.forEach((r) => {
           const pair = normalizeApproverPair(
-            String(r["Reg No AP1"] ?? r["RegNoAP1"] ?? r["AP1"] ?? ""),
-            String(r["Reg No AP2"] ?? r["RegNoAP2"] ?? r["AP2"] ?? ""),
+            String(r["Reg No AP1"] ?? r["ID Kary AP1"] ?? r["ID Karyawan AP1"] ?? r["IDKaryAP1"] ?? r["RegNoAP1"] ?? r["AP1"] ?? ""),
+            String(r["Reg No AP2"] ?? r["ID Kary AP2"] ?? r["ID Karyawan AP2"] ?? r["IDKaryAP2"] ?? r["RegNoAP2"] ?? r["AP2"] ?? ""),
           );
           if (pair.regNoAp1) referencedApproverRegNos.add(pair.regNoAp1.toUpperCase());
           if (pair.regNoAp2) referencedApproverRegNos.add(pair.regNoAp2.toUpperCase());
@@ -462,8 +470,8 @@ export function DataSyncPage() {
           const telegramNo = String(r["No Telegram"] ?? r["Telegram"] ?? "").trim();
           const email = String(r["Corporate Email"] ?? r["Email"] ?? "").trim();
           const { regNoAp1, regNoAp2 } = normalizeApproverPair(
-            String(r["Reg No AP1"] ?? r["RegNoAP1"] ?? r["AP1"] ?? ""),
-            String(r["Reg No AP2"] ?? r["RegNoAP2"] ?? r["AP2"] ?? ""),
+            String(r["Reg No AP1"] ?? r["ID Kary AP1"] ?? r["ID Karyawan AP1"] ?? r["IDKaryAP1"] ?? r["RegNoAP1"] ?? r["AP1"] ?? ""),
+            String(r["Reg No AP2"] ?? r["ID Kary AP2"] ?? r["ID Karyawan AP2"] ?? r["IDKaryAP2"] ?? r["RegNoAP2"] ?? r["AP2"] ?? ""),
           );
           const rawRole = String(r["Role"] ?? r["User Role"] ?? "").trim();
           const rawGrouping = String(r["Groupings"] ?? r["Grouping"] ?? r["User Groupings"] ?? "").trim();
@@ -513,7 +521,9 @@ export function DataSyncPage() {
                   return u.employeeId.trim().toLowerCase() === effectiveEmpId.toLowerCase();
                 });
 
-          const isApproverByChain = referencedApproverRegNos.has(regNo.toUpperCase());
+          const isApproverByChain =
+            referencedApproverRegNos.has(regNo.toUpperCase()) ||
+            referencedApproverRegNos.has(effectiveEmpId.toUpperCase());
           const explicitRole = normalizeImportedRole(rawRole);
           const inferredRole =
             explicitRole ||

@@ -705,6 +705,22 @@ async function syncDirectToPostgrest(payload: Record<string, unknown>): Promise<
       },
       "id",
     );
+  } else if (kind === "interview-schedule-delete" && payload.scheduleId) {
+    const schedId = encodeURIComponent(String(payload.scheduleId ?? "").trim());
+    if (schedId) {
+      try {
+        const res = await fetch(`${SUPABASE_REST_BASE}/pa_interview_schedules?id=eq.${schedId}`, {
+          method: "DELETE",
+          headers: {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+        });
+        ok = res.ok;
+      } catch {
+        ok = false;
+      }
+    }
   } else if (kind === "master-catalog" && payload.catalogKey) {
     ok = await restUpsert(
       "pa_master_catalogs",
@@ -1366,6 +1382,7 @@ export async function syncToSupabase(payload: Record<string, unknown>): Promise<
       kind === "user-delete" ||
       kind === "workflow-delete" ||
       kind === "interview-schedule" ||
+      kind === "interview-schedule-delete" ||
       kind === "mi-clear-all" ||
       kind === "bod-personal-kpi-clear" ||
       kind === "evidence-delete" ||
@@ -3667,6 +3684,7 @@ export async function fetchInterviewSchedulesLive<TEntry = Record<string, unknow
       restSelect<Record<string, unknown>>("pa_interview_schedules", "select=*&order=updated_at.desc"),
       refreshKvKeysFromBackend([
         "pa_interview_schedules_v1",
+        "pa_interview_schedules_deleted_ids_v1",
         "pa_mi_supervisor_assessments_v1",
         "pa_mi_assessments_by_interviewer_v1",
         "pa_mi_penilai1_scores_v1",
@@ -3680,6 +3698,22 @@ export async function fetchInterviewSchedulesLive<TEntry = Record<string, unknow
         : Array.isArray(vercelResp?.interviewSchedules)
           ? (vercelResp.interviewSchedules as Array<Record<string, unknown>>)
           : [];
+    const deletedIdsSet = new Set<string>(
+      (Array.isArray(kvMap.pa_interview_schedules_deleted_ids_v1)
+        ? (kvMap.pa_interview_schedules_deleted_ids_v1 as unknown[])
+        : (() => {
+            try {
+              const rawDel = safeGetLocalRaw("pa_interview_schedules_deleted_ids_v1");
+              const parsedDel = rawDel ? JSON.parse(rawDel) : [];
+              return Array.isArray(parsedDel) ? parsedDel : [];
+            } catch {
+              return [];
+            }
+          })()
+      )
+        .map((x) => String(x ?? "").trim())
+        .filter(Boolean),
+    );
     const kvList = Array.isArray(kvMap.pa_interview_schedules_v1)
       ? (kvMap.pa_interview_schedules_v1 as Array<Record<string, unknown>>)
       : (() => {
@@ -3702,16 +3736,16 @@ export async function fetchInterviewSchedulesLive<TEntry = Record<string, unknow
 
     const byId = new Map<string, Record<string, unknown>>();
     for (const item of localCurrent) {
-      if (item && item.id) byId.set(String(item.id), { ...item });
+      if (item && item.id && !deletedIdsSet.has(String(item.id))) byId.set(String(item.id), { ...item });
     }
     for (const item of kvList) {
-      if (item && item.id) {
+      if (item && item.id && !deletedIdsSet.has(String(item.id))) {
         const prev = byId.get(String(item.id)) ?? {};
         byId.set(String(item.id), { ...prev, ...item });
       }
     }
     for (const s of effectiveSqlRows) {
-      if (!s || !s.id) continue;
+      if (!s || !s.id || deletedIdsSet.has(String(s.id))) continue;
       const sid = String(s.id);
       const prev = byId.get(sid) ?? {};
       byId.set(sid, {
@@ -4079,15 +4113,26 @@ export async function hydrateAllStoresFromSupabase(): Promise<void> {
       }));
       // Gabungkan dengan data KV (lampiran, ID peserta) yang tidak tersimpan di kolom tabel
       let kvSchedules: Array<Record<string, unknown>> = [];
+      let deletedIdsHydrate = new Set<string>();
       try {
         kvSchedules = JSON.parse(safeGetLocalRaw("pa_interview_schedules_v1") ?? "[]");
+        const parsedDel = JSON.parse(safeGetLocalRaw("pa_interview_schedules_deleted_ids_v1") ?? "[]");
+        if (Array.isArray(parsedDel)) {
+          deletedIdsHydrate = new Set(parsedDel.map((x) => String(x ?? "").trim()).filter(Boolean));
+        }
       } catch {
         kvSchedules = [];
       }
       const kvById = new Map((Array.isArray(kvSchedules) ? kvSchedules : []).map((k) => [String(k.id), k] as const));
-      const mergedSchedules = mappedSchedules.map((m) => ({ ...(kvById.get(m.id) ?? {}), ...m }));
+      const mergedSchedules = mappedSchedules
+        .filter((m) => !deletedIdsHydrate.has(String(m.id)))
+        .map((m) => ({ ...(kvById.get(m.id) ?? {}), ...m }));
       const mergedIds = new Set(mergedSchedules.map((m) => m.id));
-      for (const k of kvById.values()) if (!mergedIds.has(String(k.id))) mergedSchedules.push(k as (typeof mergedSchedules)[number]);
+      for (const k of kvById.values()) {
+        if (!mergedIds.has(String(k.id)) && !deletedIdsHydrate.has(String(k.id))) {
+          mergedSchedules.push(k as (typeof mergedSchedules)[number]);
+        }
+      }
       safeSetLocalJson("pa_interview_schedules_v1", mergedSchedules);
     }
 

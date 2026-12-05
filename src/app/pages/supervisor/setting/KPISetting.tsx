@@ -362,7 +362,7 @@ export interface KPISetting {
   uploadedExcelTargetRef?: string;
   /** Penanda baris hasil Upload Excel yang wajib disesuaikan Monthly Target-nya sebelum Submit KPI */
   needsUploadTargetAdjustment?: boolean;
-  /** Aktif apabila indikator memiliki beberapa KPI Sub (1–5 sub) dengan rata-rata pencapaian */
+  /** Aktif apabila indikator memiliki beberapa Sub KPI (2–6 sub) dengan rata-rata pencapaian */
   hasKpiSub?: boolean;
   kpiSubCount?: number;
   kpiSubs?: Array<{
@@ -1023,15 +1023,28 @@ function inferFieldTone(label: string): FieldTone {
   return "indigo";
 }
 
-function Field({ label, tone, children }: { label: string; tone?: FieldTone; children: React.ReactNode }) {
+export const SUB_KPI_SOFT_TAG_CLASSES = [
+  "bg-sky-50 text-sky-800 border-sky-200",
+  "bg-teal-50 text-teal-800 border-teal-200",
+  "bg-amber-50 text-amber-800 border-amber-200",
+  "bg-emerald-50 text-emerald-800 border-emerald-200",
+  "bg-cyan-50 text-cyan-800 border-cyan-200",
+  "bg-slate-100 text-slate-700 border-slate-200",
+] as const;
+
+function Field({ label, tone, errorText, children }: { label: string; tone?: FieldTone; errorText?: string; children: React.ReactNode }) {
   const t = FIELD_TONE_STYLES[tone ?? inferFieldTone(label)];
+  const hasErr = Boolean(errorText);
   return (
-    <div className={`flex flex-col gap-1.5 rounded-xl border p-3.5 transition-all shadow-2xs ${t.wrap}`}>
-      <label className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${t.label}`}>
-        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${t.dot}`} />
+    <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 transition-all shadow-2xs ${hasErr ? "bg-rose-50/75 border border-rose-300 ring-1 ring-rose-100" : `border ${t.wrap}`}`}>
+      <label className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${hasErr ? "text-rose-800" : t.label}`}>
+        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${hasErr ? "bg-rose-500" : t.dot}`} />
         <span>{label}</span>
       </label>
       {children}
+      {hasErr && (
+        <p className="text-[11px] font-medium text-rose-700 leading-snug mt-0.5">{errorText}</p>
+      )}
     </div>
   );
 }
@@ -1054,9 +1067,10 @@ function sortSatuanPeriodeOptions(opts: string[]): string[] {
   return unique.sort((a, b) => a.localeCompare(b, "id"));
 }
 
-function SatuanField({ value, onChange, unitOptions, periodeOptions }: {
+function SatuanField({ value, onChange, unitOptions, periodeOptions, errorText }: {
   value: string; onChange: (v: string) => void;
   unitOptions?: string[]; periodeOptions?: string[];
+  errorText?: string;
 }) {
   const sep = value.indexOf("/");
   const unit   = sep >= 0 ? value.slice(0, sep).trim() : value.trim();
@@ -1068,18 +1082,19 @@ function SatuanField({ value, onChange, unitOptions, periodeOptions }: {
   const uOpts = unit && !baseUOpts.includes(unit) ? [unit, ...baseUOpts] : baseUOpts;
   const basePOpts = sortSatuanPeriodeOptions(periodeOptions ?? SATUAN_PERIODE_OPTIONS);
   const pOpts = periode && !basePOpts.includes(periode) ? [periode, ...basePOpts] : basePOpts;
+  const hasErr = Boolean(errorText);
 
   return (
-    <div className={`flex flex-col gap-1.5 rounded-xl border p-3.5 transition-all shadow-2xs ${FIELD_TONE_STYLES.violet.wrap}`}>
-      <label className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${FIELD_TONE_STYLES.violet.label}`}>
-        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${FIELD_TONE_STYLES.violet.dot}`} />
+    <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 transition-all shadow-2xs ${hasErr ? "bg-rose-50/75 border border-rose-300 ring-1 ring-rose-100" : `border ${FIELD_TONE_STYLES.violet.wrap}`}`}>
+      <label className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${hasErr ? "text-rose-800" : FIELD_TONE_STYLES.violet.label}`}>
+        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${hasErr ? "bg-rose-500" : FIELD_TONE_STYLES.violet.dot}`} />
         <span>Satuan / Periode *</span>
       </label>
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
         <select
           value={unit}
           onChange={(e) => combine(e.target.value, e.target.value ? (periode || "Bulan") : "")}
-          className={inputCls}
+          className={`${inputCls} ${hasErr ? "border-rose-300 bg-white text-rose-900" : ""}`}
         >
           <option value="">— Satuan —</option>
           {uOpts.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -1091,11 +1106,14 @@ function SatuanField({ value, onChange, unitOptions, periodeOptions }: {
             if (unit) combine(unit, e.target.value);
             else onChange(`/${e.target.value}`);
           }}
-          className={inputCls}
+          className={`${inputCls} ${hasErr ? "border-rose-300 bg-white text-rose-900" : ""}`}
         >
           {pOpts.map((p) => <option key={p} value={p}>{p}</option>)}
         </select>
       </div>
+      {hasErr && (
+        <p className="text-[11px] font-medium text-rose-700 leading-snug mt-0.5">{errorText}</p>
+      )}
     </div>
   );
 }
@@ -2777,7 +2795,7 @@ function Target2026Field({
     ? "border-2 border-orange-300 bg-orange-50/50 ring-2 ring-orange-100"
     : "";
   const yellowWrapCls = softYellowHighlight
-    ? "border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90"
+    ? "border border-amber-200/90 bg-amber-50/45 ring-1 ring-amber-100/70"
     : "";
   const activeHighlightWrap = softYellowHighlight ? yellowWrapCls : softOrangeHighlight ? orangeWrapCls : "";
   const targetYearLabel = `Target ${KPI_CYCLE_YEAR}`;
@@ -2790,12 +2808,12 @@ function Target2026Field({
         <div className="flex items-center justify-between gap-2">
           <label className={`text-[11px] font-bold uppercase tracking-wide ${softYellowHighlight ? "text-amber-800" : "text-gray-500"}`}>{targetYearLabel}</label>
           {softYellowHighlight && !hasValue && (
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-100 text-amber-800 border border-yellow-300">
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
               Belum diisi · Wajib dilengkapi
             </span>
           )}
         </div>
-        <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border ${softYellowHighlight ? (hasValue ? "border-yellow-300 bg-white" : "border-yellow-300 bg-yellow-50/70") : softOrangeHighlight ? "border-orange-300 bg-white" : "border-purple-200 bg-purple-50/40"}`}>
+        <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border ${softYellowHighlight ? (hasValue ? "border-amber-200 bg-white" : "border-amber-200 bg-amber-50/45") : softOrangeHighlight ? "border-orange-300 bg-white" : "border-purple-200 bg-purple-50/40"}`}>
           <span className="text-xl font-black text-purple-700 tracking-tight">
             {hasValue ? value : "—:—"}
           </span>
@@ -2807,9 +2825,9 @@ function Target2026Field({
           <span className="ml-auto text-[10px] text-purple-400 font-medium">auto</span>
         </div>
         {softYellowHighlight && (
-          <p className="text-[11px] font-medium text-amber-800 bg-yellow-100/75 border border-yellow-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
+          <p className="text-[11px] font-medium text-amber-800 bg-amber-50/60 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            {targetYearLabel} dikosongkan dari {softYellowSourceLabel || "KPI Business"} — silakan lengkapi Monthly Target agar {targetYearLabel} terisi otomatis.
+            Silakan lengkapi Monthly Target agar {targetYearLabel} terisi otomatis.
           </p>
         )}
         {!softYellowHighlight && softOrangeHighlight && (
@@ -2830,7 +2848,7 @@ function Target2026Field({
           <span>{targetYearLabel}</span>
         </label>
         {softYellowHighlight && !value.trim() && (
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-100 text-amber-800 border border-yellow-300">
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
             Belum diisi · Wajib dilengkapi
           </span>
         )}
@@ -2881,8 +2899,8 @@ function Target2026Field({
             className={`text-sm rounded-lg px-3 py-2 pr-14 outline-none w-full text-[#1A284F] font-bold ${onChange ? "focus:border-[#1A284F]" : "cursor-default"} ${
               softYellowHighlight
                 ? value.trim()
-                  ? "border-2 border-yellow-300 bg-white"
-                  : "border-2 border-yellow-300 bg-yellow-50/75"
+                  ? "border border-amber-200 bg-white"
+                  : "border border-amber-200 bg-amber-50/45"
                 : softOrangeHighlight
                 ? "border-2 border-orange-300 bg-white"
                 : "border border-gray-200 bg-gray-50"
@@ -2893,9 +2911,9 @@ function Target2026Field({
         </div>
       )}
       {softYellowHighlight && (
-        <p className="text-[11px] font-medium text-amber-800 bg-yellow-100/75 border border-yellow-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
+        <p className="text-[11px] font-medium text-amber-800 bg-amber-50/60 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
           <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-          {targetYearLabel} dikosongkan dari {softYellowSourceLabel || "KPI Business"} — silakan lengkapi Monthly Target agar {targetYearLabel} terisi otomatis.
+          Silakan lengkapi Monthly Target agar {targetYearLabel} terisi otomatis.
         </p>
       )}
       {!softYellowHighlight && softOrangeHighlight && (
@@ -3085,7 +3103,7 @@ function MonthlyTargetTable({
   const hasAnyEmptyMonth = activeIndices.some((idx) => !(monthlyTargets[MONTHS_LIST[idx]] ?? "").trim());
 
   return (
-    <div className={`flex flex-col gap-1.5 ${softYellowHighlight ? "rounded-xl border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90 p-3.5" : softOrangeHighlight ? "rounded-xl border-2 border-orange-300 bg-orange-50/50 ring-2 ring-orange-100 p-3.5" : ""}`}>
+    <div className={`flex flex-col gap-1.5 ${softYellowHighlight ? "rounded-xl border border-amber-200/90 bg-amber-50/45 ring-1 ring-amber-100/70 p-3.5" : softOrangeHighlight ? "rounded-xl border-2 border-orange-300 bg-orange-50/50 ring-2 ring-orange-100 p-3.5" : ""}`}>
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <label className={`text-[11px] font-bold uppercase tracking-wide ${softYellowHighlight ? "text-amber-800" : softOrangeHighlight ? "text-orange-800" : "text-gray-500"}`}>Monthly Target</label>
@@ -3114,7 +3132,7 @@ function MonthlyTargetTable({
             Klik tag <strong className="text-emerald-700">Active</strong> / <strong className="text-rose-700">Inactive</strong> di atas kolom bulan untuk mengatur bulan aktif (bulan Inactive bernilai 0 pada rumus Target, read-only &amp; tidak memicu RCA saat tracking)
           </span>
           {softYellowHighlight && hasAnyEmptyMonth && (
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-100 text-amber-800 border border-yellow-300">
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
               Belum diisi · Wajib dilengkapi
             </span>
           )}
@@ -3129,7 +3147,7 @@ function MonthlyTargetTable({
           </span>
         )}
       </div>
-      <div className={`overflow-x-auto rounded-xl ${softYellowHighlight ? "border-2 border-yellow-300 bg-white" : softOrangeHighlight ? "border-2 border-orange-300 bg-white" : "border border-gray-200"}`}>
+      <div className={`overflow-x-auto rounded-xl ${softYellowHighlight ? "border border-amber-200 bg-white" : softOrangeHighlight ? "border-2 border-orange-300 bg-white" : "border border-gray-200"}`}>
         <table className="border-collapse w-full text-xs" style={{ minWidth: 680 }}>
           <thead>
               <tr className="bg-slate-50/90 border-b border-gray-200">
@@ -3208,26 +3226,26 @@ function MonthlyTargetTable({
                   const isLocked = ratioType !== "custom" && i !== firstActiveIdx && !!monthlyTargets[firstActiveKey];
                   if (ratioType === "custom") {
                     return (
-                      <td key={key} className={`border border-gray-200 p-1 ${softYellowHighlight && !selected ? "bg-yellow-50/80" : "bg-indigo-50/25"}`}>
+                      <td key={key} className={`border border-gray-200 p-1 ${softYellowHighlight && !selected ? "bg-amber-50/45" : "bg-indigo-50/25"}`}>
                         <input
                           type="text"
                           value={selected}
                           onChange={(e) => handleChange(key, e.target.value)}
                           placeholder="2%:10%"
                           className={`w-full text-[10px] font-semibold border rounded-md px-1 py-1.5 outline-none text-center text-indigo-800 focus:border-indigo-500 ${
-                            softYellowHighlight && !selected ? "border-yellow-300 bg-yellow-50/70" : "border-indigo-200 bg-white"
+                            softYellowHighlight && !selected ? "border-amber-200 bg-amber-50/40" : "border-indigo-200 bg-white"
                           }`}
                         />
                       </td>
                     );
                   }
                   return (
-                    <td key={key} className={`border border-gray-200 p-1 ${softYellowHighlight && !selected ? "bg-yellow-50/80" : isLocked ? "bg-purple-50/10" : "bg-purple-50/20"}`}>
+                    <td key={key} className={`border border-gray-200 p-1 ${softYellowHighlight && !selected ? "bg-amber-50/45" : isLocked ? "bg-purple-50/10" : "bg-purple-50/20"}`}>
                       <select
                         value={selected}
                         onChange={(e) => handleChange(key, e.target.value)}
                         disabled={isLocked}
-                        className={`w-full text-[10px] font-semibold border rounded-md px-0.5 py-1.5 outline-none cursor-pointer text-purple-700 focus:border-purple-400 ${softYellowHighlight && !selected ? "border-yellow-300 bg-yellow-50/70" : "border-purple-200 bg-white"} ${isLocked ? "opacity-70 cursor-not-allowed" : ""}`}
+                        className={`w-full text-[10px] font-semibold border rounded-md px-0.5 py-1.5 outline-none cursor-pointer text-purple-700 focus:border-purple-400 ${softYellowHighlight && !selected ? "border-amber-200 bg-amber-50/40" : "border-purple-200 bg-white"} ${isLocked ? "opacity-70 cursor-not-allowed" : ""}`}
                       >
                         <option value="">—</option>
                         {RATIO_OPTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
@@ -3259,7 +3277,7 @@ function MonthlyTargetTable({
                 const isCellEmptyYellow = softYellowHighlight && !cellVal.trim();
                 const isActivePeriodicCell = hasAnyBlockedMonth && activeIdxSet.has(i);
                 return (
-                  <td key={key} className={`border border-gray-200 p-1 ${isCellEmptyYellow ? "bg-yellow-50/85" : isActivePeriodicCell ? "bg-teal-50/35" : i === 11 ? "bg-amber-50/40" : "bg-white"}`}>
+                  <td key={key} className={`border border-gray-200 p-1 ${isCellEmptyYellow ? "bg-amber-50/45" : isActivePeriodicCell ? "bg-teal-50/35" : i === 11 ? "bg-amber-50/40" : "bg-white"}`}>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -3284,7 +3302,7 @@ function MonthlyTargetTable({
                         }
                       }}
                       placeholder={isStabilize ? (pctSatuan ? "min%-max%" : "min-max") : pctSatuan ? "—%" : "—"}
-                      className={`w-full text-xs text-center border rounded-md px-1 py-1.5 outline-none focus:border-[#1A284F] ${isCellEmptyYellow ? "border-yellow-300 bg-yellow-50/75" : isActivePeriodicCell ? "border-teal-300 bg-white font-semibold text-[#1A284F]" : i === 11 ? "border-amber-200 bg-amber-50/60" : "border-gray-200 bg-white"}`}
+                      className={`w-full text-xs text-center border rounded-md px-1 py-1.5 outline-none focus:border-[#1A284F] ${isCellEmptyYellow ? "border-amber-200 bg-amber-50/40" : isActivePeriodicCell ? "border-teal-300 bg-white font-semibold text-[#1A284F]" : i === 11 ? "border-amber-200 bg-amber-50/60" : "border-gray-200 bg-white"}`}
                     />
                   </td>
                 );
@@ -3302,9 +3320,9 @@ function MonthlyTargetTable({
         <p className="text-[10px] text-amber-700 font-medium">December (highlighted) is used as the final target value.</p>
       )}
       {softYellowHighlight && (
-        <p className="text-[11px] font-medium text-amber-800 bg-yellow-100/75 border border-yellow-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
+        <p className="text-[11px] font-medium text-amber-800 bg-amber-50/60 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
           <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-          Monthly Target dikosongkan dari {softYellowSourceLabel || "KPI Business"} — silakan isi target bulanan sesuai rencana pencapaian Anda.
+          Silakan isi target bulanan sesuai rencana pencapaian Anda.
         </p>
       )}
       {!softYellowHighlight && softOrangeHighlight && (
@@ -3327,23 +3345,27 @@ function ensurePercentValueOrDefault(raw?: string | null, fallback = "100%"): st
   return `${sanitizeKpiNumericInput(numPart) || "100"}%`;
 }
 
-function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "target2026" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths">): string[] {
+function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "target2026" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths" | "satuan">): string[] {
   if (!form.hasKpiSub) return [];
   const errs: string[] = [];
+  if (form.satuan !== undefined && !isPercentSatuan(form.satuan)) {
+    errs.push("Sub KPI hanya berlaku untuk Satuan Persentase (%)");
+    return errs;
+  }
   const count = Number(form.kpiSubCount ?? 0);
-  if (!count || count < 1 || count > 5) {
-    errs.push("Jumlah KPI Sub (pilih 1–5)");
+  if (!count || count < 2 || count > 6) {
+    errs.push("Jumlah Sub KPI (pilih 2–6)");
     return errs;
   }
   const subs = (form.kpiSubs ?? []).slice(0, count);
   if (subs.length < count) {
-    errs.push("Konfigurasi KPI Sub belum lengkap");
+    errs.push("Konfigurasi Sub KPI belum lengkap");
     return errs;
   }
   subs.forEach((sub, idx) => {
     const nm = String(sub.name ?? "").trim();
     if (!nm) {
-      errs.push(`Nama KPI Sub ${idx + 1} (Target:)`);
+      errs.push(`Nama Sub KPI ${idx + 1} (Target:)`);
     }
     const activeIdx = getActiveMonthIndicesForKpi({
       trackingPeriod: form.trackingPeriod,
@@ -3353,7 +3375,7 @@ function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubC
     });
     const hasAnyTarget = activeIdx.some((mIdx) => Boolean(String(sub.monthlyTargets?.[MONTHS_LIST[mIdx]] ?? "").trim()));
     if (!hasAnyTarget) {
-      errs.push(`Monthly Target untuk ${nm || `KPI Sub ${idx + 1}`}`);
+      errs.push(`Monthly Target untuk ${nm || `Sub KPI ${idx + 1}`}`);
     }
   });
   const tgt = String(form.target2026 ?? "").trim();
@@ -3363,7 +3385,7 @@ function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubC
   return errs;
 }
 
-function hasFilledActiveMonthlyTargets(item: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "monthlyTargets" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths" | "target2026">): boolean {
+function hasFilledActiveMonthlyTargets(item: Pick<KPISetting, "hasKpiSub" | "kpiSubCount" | "kpiSubs" | "monthlyTargets" | "trackingPeriod" | "periodicTargetBlock" | "blockedMonths" | "target2026" | "satuan">): boolean {
   if (item.hasKpiSub) {
     return validateKpiSubDraftFields(item).length === 0;
   }
@@ -3428,11 +3450,13 @@ function PeriodeTrackingAndSubTargetBlock({
   uploadedExcelTargetRef?: string;
   onUpdateFields: (patch: Partial<KPISetting>) => void;
 }) {
-  const effectiveCount = hasKpiSub ? Math.min(5, Math.max(0, Number(kpiSubCount ?? 0))) : 0;
+  const allowSubKpi = !colorMode && !ratioMode && isPercentSatuan(satuan);
+  const rawCountNum = Number(kpiSubCount ?? 0);
+  const effectiveCount = hasKpiSub && allowSubKpi && rawCountNum >= 2 ? Math.min(6, rawCountNum) : 0;
   const visibleSubs = (kpiSubs ?? []).slice(0, effectiveCount);
 
   const handleToggleHasKpiSub = (checked: boolean) => {
-    if (!checked) {
+    if (!checked || !allowSubKpi) {
       const recomputed = computeTarget2026(monthlyTargets, formula, {
         trackingPeriod,
         periodicTargetBlock,
@@ -3449,14 +3473,14 @@ function PeriodeTrackingAndSubTargetBlock({
     }
     onUpdateFields({
       hasKpiSub: true,
-      kpiSubCount: kpiSubCount && kpiSubCount >= 1 && kpiSubCount <= 5 ? kpiSubCount : 0,
+      kpiSubCount: kpiSubCount && kpiSubCount >= 2 && kpiSubCount <= 6 ? kpiSubCount : 0,
       kpiSubs: kpiSubs ?? [],
       target2026: ensurePercentValueOrDefault(target2026, "100%"),
     });
   };
 
   const handleSubCountChange = (nextCount: number) => {
-    const clamped = Math.min(5, Math.max(0, nextCount));
+    const clamped = nextCount >= 2 ? Math.min(6, nextCount) : 0;
     const nextSubs: KpiSubItemDraft[] = [];
     for (let i = 0; i < clamped; i++) {
       const prev = kpiSubs?.[i];
@@ -3483,11 +3507,11 @@ function PeriodeTrackingAndSubTargetBlock({
   return (
     <div ref={anchorRef} className="flex flex-col gap-4 scroll-mt-6">
       {uploadedExcelTargetRef && (
-        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-100/80 border border-amber-300 text-amber-950 text-xs">
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 text-xs">
           <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <div className="leading-relaxed">
             <span className="font-bold">Referensi Target dari File Upload Excel:</span>{" "}
-            <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-amber-300 font-extrabold text-[#1A284F] mx-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-amber-200 font-extrabold text-[#1A284F] mx-1">
               {uploadedExcelTargetRef}
             </span>
             — gunakan nilai ini sebagai acuan untuk menentukan <strong>Periode Tracking</strong> &amp; <strong>Monthly Target</strong> bulanan Anda.
@@ -3495,7 +3519,7 @@ function PeriodeTrackingAndSubTargetBlock({
         </div>
       )}
 
-      {/* 1 Line: Periode Tracking (diperkecil) + Ceklist KPI Sub */}
+      {/* 1 Line: Periode Tracking (diperkecil) + Ceklist Sub KPI (hanya bila Satuan %) */}
       <div className="flex items-end gap-3 flex-wrap sm:flex-nowrap">
         <div className="flex-1 min-w-[180px]">
           <Field label="Periode Tracking *">
@@ -3510,7 +3534,7 @@ function PeriodeTrackingAndSubTargetBlock({
             </select>
           </Field>
         </div>
-        {!colorMode && !ratioMode && (
+        {allowSubKpi && (
           <label
             className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg border text-xs font-bold cursor-pointer select-none transition-colors shrink-0 h-[38px] ${
               hasKpiSub
@@ -3524,23 +3548,23 @@ function PeriodeTrackingAndSubTargetBlock({
               onChange={(e) => handleToggleHasKpiSub(e.target.checked)}
               className="w-4 h-4 rounded accent-[#1A284F] cursor-pointer"
             />
-            <span>KPI Sub</span>
+            <span>Sub KPI</span>
           </label>
         )}
       </div>
 
-      {hasKpiSub && !colorMode && !ratioMode ? (
+      {hasKpiSub && allowSubKpi ? (
         <div className="flex flex-col gap-4 rounded-xl border border-sky-200 bg-sky-50/35 p-4">
           <div className="max-w-xs">
-            <Field label="Jumlah KPI Sub *">
+            <Field label="Jumlah Sub KPI *">
               <select
                 value={effectiveCount > 0 ? String(effectiveCount) : ""}
                 onChange={(e) => handleSubCountChange(Number(e.target.value) || 0)}
                 className={inputCls}
               >
-                <option value="">— Pilih Jumlah KPI Sub (1–5) —</option>
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n} value={n}>{n} KPI Sub</option>
+                <option value="">— Pilih Jumlah Sub KPI (2–6) —</option>
+                {[2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>{n} Sub KPI</option>
                 ))}
               </select>
             </Field>
@@ -3553,7 +3577,7 @@ function PeriodeTrackingAndSubTargetBlock({
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-[#1A284F]">
-                        KPI Sub {idx + 1} *
+                        Sub KPI {idx + 1} *
                       </span>
                       <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full">
                         % Pencapaian {sub.name.trim() || `Sub ${idx + 1}`} (auto)
@@ -3567,7 +3591,7 @@ function PeriodeTrackingAndSubTargetBlock({
                         type="text"
                         value={sub.name}
                         onChange={(e) => updateSingleSub(idx, { name: e.target.value })}
-                        placeholder={idx === 0 ? "Contoh: Biaya Listrik" : idx === 1 ? "Contoh: Biaya Steam" : `Nama KPI Sub ${idx + 1}`}
+                        placeholder={idx === 0 ? "Contoh: Biaya Listrik" : idx === 1 ? "Contoh: Biaya Steam" : `Nama Sub KPI ${idx + 1}`}
                         className="flex-1 text-sm px-3 py-2 outline-none text-gray-800 bg-white"
                       />
                     </div>
@@ -3602,13 +3626,13 @@ function PeriodeTrackingAndSubTargetBlock({
               ))}
 
               {/* Target {{tahun}} bisa diedit (wajib persentase %) dengan default 100% */}
-              <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 border ${softYellowHighlight ? "border-yellow-300 bg-yellow-50/75" : "border-amber-200 bg-amber-50/40"}`}>
+              <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 border ${softYellowHighlight ? "border-amber-200 bg-amber-50/45" : "border-amber-200 bg-amber-50/40"}`}>
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
                     Target {KPI_CYCLE_YEAR} * (Wajib Persentase %)
                   </label>
                   <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                    Formula Skor: Rata-rata % Pencapaian seluruh KPI Sub
+                    Formula Skor: Rata-rata % Pencapaian seluruh Sub KPI
                   </span>
                 </div>
                 <input
@@ -4761,6 +4785,7 @@ export function AddKPIModal({
     indicatorMode: mode,
     ratioType: mode === "ratio" ? (chosenRatioType ?? p.ratioType ?? "default") : undefined,
     colorIndicator: mode === "color",
+    hasKpiSub: mode === "numeric" && isPercentSatuan(p.satuan) ? p.hasKpiSub : false,
     monthlyTargets: {},
     baseline2025: "",
     target2026: "",
@@ -4809,6 +4834,18 @@ export function AddKPIModal({
     setTab("subsection");
   };
 
+  const uploadFormatIssues = isEditMode && editingItem?._uploadedCheck
+    ? validateKpiRowStandard(
+        {
+          ...form,
+          id: editingItem.id,
+          _uploadedCheck: true,
+          target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+        } as KPISetting,
+        master,
+      )
+    : [];
+  const findUploadIssue = (prefix: string) => uploadFormatIssues.find((msg) => msg.toLowerCase().includes(prefix.toLowerCase()));
   const missingSubFields: string[] = (() => {
     const miss: string[] = [];
     if (!form.no.trim()) miss.push("No");
@@ -4833,13 +4870,28 @@ export function AddKPIModal({
       miss.push("Monthly Target bulanan wajib dilengkapi");
     }
     if (!form.detailFormula.trim()) miss.push("Detail Formula Pencapaian");
+    uploadFormatIssues.forEach((iss) => {
+      if (!miss.includes(iss)) miss.push(iss);
+    });
     return miss;
   })();
-  const canClickAddPersonal = missingSubFields.length === 0 && !isSectionQuotaFull && (subUsedInSection + parsePctNum(form.bobot) <= activeSectionLimitNum + 1e-6);
+  const hasPersonalDupNo = Boolean(
+    normalizeKpiNoKey(form.no) &&
+      peerItems.some((x) => normalizeKpiNoKey(x.no) === normalizeKpiNoKey(form.no)),
+  );
+  const canClickAddPersonal =
+    missingSubFields.length === 0 &&
+    uploadFormatIssues.length === 0 &&
+    !hasPersonalDupNo &&
+    !isSectionQuotaFull &&
+    (subUsedInSection + parsePctNum(form.bobot) <= activeSectionLimitNum + 1e-6);
 
   const handleAdd = () => {
     if (!canClickAddPersonal) {
       setAddTipOpen(true);
+      if (uploadFormatIssues.length > 0) {
+        toast.error(`Perbaiki field yang belum sesuai standar Master KPI: ${uploadFormatIssues.join(", ")}`);
+      }
       return;
     }
     const bobot = parsePctNum(form.bobot);
@@ -4886,14 +4938,15 @@ export function AddKPIModal({
         monthlyTargets: form.monthlyTargets,
       }),
     ).sort((a, b) => a - b);
-    const normalizedSubs = form.hasKpiSub
-      ? (form.kpiSubs ?? []).slice(0, Math.min(5, Math.max(1, Number(form.kpiSubCount ?? 1))))
+    const effectiveHasSub = Boolean(form.hasKpiSub) && isPercentSatuan(form.satuan) && (form.indicatorMode ?? "numeric") === "numeric";
+    const normalizedSubs = effectiveHasSub
+      ? (form.kpiSubs ?? []).slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
       : undefined;
     const finalItem: KPISetting = {
       ...form,
-      target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
-      hasKpiSub: Boolean(form.hasKpiSub),
-      kpiSubCount: form.hasKpiSub ? normalizedSubs?.length : undefined,
+      target2026: effectiveHasSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+      hasKpiSub: effectiveHasSub,
+      kpiSubCount: effectiveHasSub ? normalizedSubs?.length : undefined,
       kpiSubs: normalizedSubs,
       needsUploadTargetAdjustment: false,
       sectionBobot: pinnedSectionBobot,
@@ -5228,12 +5281,18 @@ export function AddKPIModal({
                 </div>
               )}
 
+              {uploadFormatIssues.length > 0 && (
+                <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-50/85 border border-rose-200 text-rose-800 text-xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <span className="font-bold text-rose-900">Format belum sesuai standar Master KPI (wajib diperbaiki sebelum menyimpan):</span>{" "}
+                    {uploadFormatIssues.join(" · ")}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 {(() => {
-                  const hasDupNo = Boolean(
-                    normalizeKpiNoKey(form.no) &&
-                      existingItems.some((x) => normalizeKpiNoKey(x.no) === normalizeKpiNoKey(form.no)),
-                  );
+                  const hasDupNo = hasPersonalDupNo;
                   const showSoftYellowNo = !hasDupNo && isCopiedPersonalKpi && Boolean(form.no.trim());
                   return (
                     <div
@@ -5290,8 +5349,8 @@ export function AddKPIModal({
                     </div>
                   );
                 })()}
-                <Field label="Perspektif">
-                  <select value={form.perspektif} onChange={(e) => set("perspektif", e.target.value)} className={inputCls}>
+                <Field label="Perspektif" errorText={findUploadIssue("perspektif")}>
+                  <select value={form.perspektif} onChange={(e) => set("perspektif", e.target.value)} className={`${inputCls} ${findUploadIssue("perspektif") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
                     <option value="">— Perspektif —</option>
                     {form.perspektif && !master.perspektif.includes(form.perspektif) && (
                       <option value={form.perspektif}>{form.perspektif}</option>
@@ -5301,13 +5360,17 @@ export function AddKPIModal({
                 </Field>
               </div>
 
-              <Field label="KPI *"><textarea rows={3} value={form.kpi} onChange={(e) => set("kpi", e.target.value)} placeholder="KPI name / description" className={inputCls + " resize-none"} /></Field>
+              <Field label="KPI *" errorText={findUploadIssue("nama kpi")}>
+                <textarea rows={3} value={form.kpi} onChange={(e) => set("kpi", e.target.value)} placeholder="KPI name / description" className={`${inputCls} resize-none ${findUploadIssue("nama kpi") ? "border-rose-300 bg-white text-rose-900" : ""}`} />
+              </Field>
               <SatuanField
                 value={form.satuan}
+                errorText={findUploadIssue("satuan")}
                 onChange={(v) =>
                   setForm((p) => {
                     if ((p.indicatorMode ?? "numeric") !== "numeric") return { ...p, satuan: v };
                     const wantPct = isPercentSatuan(v);
+                    const nextHasSub = wantPct ? Boolean(p.hasKpiSub) : false;
                     const nextMt: Record<string, string> = {};
                     Object.entries(p.monthlyTargets ?? {}).forEach(([mk, mv]) => {
                       nextMt[mk] = syncPercentSuffixOnValue(mv, wantPct);
@@ -5324,9 +5387,12 @@ export function AddKPIModal({
                     return {
                       ...p,
                       satuan: v,
+                      hasKpiSub: nextHasSub,
                       baseline2025: nextBase,
                       monthlyTargets: nextMt,
-                      target2026: nextTgt || syncPercentSuffixOnValue(p.target2026, wantPct),
+                      target2026: nextHasSub
+                        ? ensurePercentValueOrDefault(p.target2026, "100%")
+                        : (nextTgt || syncPercentSuffixOnValue(p.target2026, wantPct)),
                     };
                   })
                 }
@@ -5334,10 +5400,14 @@ export function AddKPIModal({
                 periodeOptions={master.period}
               />
 
-              <Field label="Formula Pencapaian">
+              <Field label="Formula Pencapaian" errorText={findUploadIssue("formula")}>
                 {colorMode || ratioMode
                   ? <div className={inputCls + " bg-gray-50 text-[#1A284F] font-semibold cursor-default select-none"}>{form.formula}</div>
-                  : <select value={form.formula} onChange={(e) => set("formula", e.target.value)} className={inputCls}>
+                  : <select value={form.formula} onChange={(e) => set("formula", e.target.value)} className={`${inputCls} ${findUploadIssue("formula") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
+                      <option value="">— Pilih Formula —</option>
+                      {form.formula && !formulaOpts.includes(form.formula) && (
+                        <option value={form.formula}>{form.formula}</option>
+                      )}
                       {formulaOpts.map((f) => <option key={f}>{f}</option>)}
                     </select>}
               </Field>
@@ -5345,15 +5415,16 @@ export function AddKPIModal({
               <div className="grid grid-cols-2 gap-4">
                 {(() => {
                   const bobotExceedsRemaining = parsePctNum(form.bobot) > subRemainingInSection + 1e-6;
-                  const showSoftRedBobot = bobotExceedsRemaining;
-                  const showSoftYellowBobot = !bobotExceedsRemaining && isCopiedPersonalKpi && Boolean(form.bobot);
+                  const bobotFmtIssue = findUploadIssue("bobot");
+                  const showSoftRedBobot = bobotExceedsRemaining || Boolean(bobotFmtIssue);
+                  const showSoftYellowBobot = !showSoftRedBobot && isCopiedPersonalKpi && Boolean(form.bobot);
                   return (
                     <div
                       className={`flex flex-col gap-1.5 rounded-xl p-3.5 transition-all shadow-2xs ${
                         showSoftRedBobot
-                          ? "bg-rose-50/90 border-2 border-rose-300 ring-2 ring-rose-100"
+                          ? "bg-rose-50/75 border border-rose-300 ring-1 ring-rose-100"
                           : showSoftYellowBobot
-                          ? "bg-yellow-50/85 border-2 border-yellow-300 ring-2 ring-yellow-100/90"
+                          ? "bg-amber-50/45 border border-amber-200 ring-1 ring-amber-100/70"
                           : `border ${FIELD_TONE_STYLES.emerald.wrap}`
                       }`}
                     >
@@ -5398,6 +5469,9 @@ export function AddKPIModal({
                         }`}
                       >
                         <option value="">— Pilih Bobot (Sisa {formatPctNum(subRemainingInSection)}%) —</option>
+                        {form.bobot && !availableSubBobotOpts.includes(form.bobot) && (
+                          <option value={form.bobot}>{form.bobot}</option>
+                        )}
                         {availableSubBobotOpts.map((b) => {
                           const bNum = parsePctNum(b);
                           return (
@@ -5414,7 +5488,9 @@ export function AddKPIModal({
                       </select>
                       {showSoftRedBobot && (
                         <p className="text-[11px] font-medium text-rose-700 leading-snug mt-0.5">
-                          {`Bobot (${form.bobot}) melebihi sisa bobot Section ${form.section} (${formatPctNum(subRemainingInSection)}%). Sesuaikan bobot agar tidak melebihi sisa kuota.`}
+                          {bobotExceedsRemaining
+                            ? `Bobot (${form.bobot}) melebihi sisa bobot Section ${form.section} (${formatPctNum(subRemainingInSection)}%). Sesuaikan bobot agar tidak melebihi sisa kuota.`
+                            : bobotFmtIssue}
                         </p>
                       )}
                       {showSoftYellowBobot && (
@@ -5430,14 +5506,20 @@ export function AddKPIModal({
                     </div>
                   );
                 })()}
-                <Field label="Polaritas">
-                  <select value={form.polaritas} onChange={(e) => set("polaritas", e.target.value as Polaritas)} className={inputCls}>
+                <Field label="Polaritas" errorText={findUploadIssue("polaritas")}>
+                  <select value={form.polaritas} onChange={(e) => set("polaritas", e.target.value as Polaritas)} className={`${inputCls} ${findUploadIssue("polaritas") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
+                    <option value="">— Pilih Polaritas —</option>
+                    {form.polaritas && !polaritasOpts.some((p) => p.value === form.polaritas) && (
+                      <option value={form.polaritas}>{form.polaritas}</option>
+                    )}
                     {polaritasOpts.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
                   </select>
                 </Field>
               </div>
 
-              <Field label="Definisi / Deskripsi"><textarea rows={3} value={form.definisi} onChange={(e) => set("definisi", e.target.value)} className={inputCls + " resize-none"} /></Field>
+              <Field label="Definisi / Deskripsi" errorText={findUploadIssue("definisi")}>
+                <textarea rows={3} value={form.definisi} onChange={(e) => set("definisi", e.target.value)} className={`${inputCls} resize-none ${findUploadIssue("definisi") ? "border-rose-300 bg-white text-rose-900" : ""}`} />
+              </Field>
               <Field label="Source"><input value={form.source} onChange={(e) => set("source", e.target.value)} placeholder="e.g. Laporan HRD" className={inputCls} /></Field>
 
               <ColorIndicatorRadio value={indicatorMode} ratioType={form.ratioType ?? "default"} onChange={setIndicatorMode} />
@@ -5445,7 +5527,7 @@ export function AddKPIModal({
               <div
                 className={
                   isUploadTargetAdjustMode
-                    ? "rounded-2xl border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90 p-4 flex flex-col gap-4"
+                    ? "rounded-2xl border border-amber-200/90 bg-amber-50/45 ring-1 ring-amber-100/70 p-4 flex flex-col gap-4"
                     : "flex flex-col gap-4"
                 }
               >
@@ -5469,7 +5551,7 @@ export function AddKPIModal({
                   )}
                 </Field>
               ) : (
-                <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}>
+                <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`} errorText={findUploadIssue("pemisah ribuan")}>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -5489,7 +5571,7 @@ export function AddKPIModal({
                       }
                     }}
                     placeholder="Contoh: 10.000 / 10,5 / 10.00,01"
-                    className={isUploadTargetAdjustMode ? `${inputCls} border-yellow-300 bg-white` : inputCls}
+                    className={findUploadIssue("pemisah ribuan") ? `${inputCls} border-rose-300 bg-white text-rose-900` : isUploadTargetAdjustMode ? `${inputCls} border-amber-200 bg-white` : inputCls}
                   />
                 </Field>
               )}
@@ -5559,7 +5641,9 @@ export function AddKPIModal({
               </TooltipTrigger>
               {!canClickAddPersonal && (
                 <TooltipContent side="top" align="end" className="max-w-sm bg-[#1A284F] text-white p-3 rounded-xl shadow-xl z-[80]">
-                  <p className="text-xs font-bold text-amber-300 mb-1">Lengkapi field mandatory berikut:</p>
+                  <p className="text-xs font-bold text-amber-300 mb-1">
+                    {uploadFormatIssues.length > 0 ? "Perbaiki field yang belum sesuai standar / mandatory:" : "Lengkapi field mandatory berikut:"}
+                  </p>
                   <p className="text-[11px] leading-relaxed text-white/95">{missingSubFields.join(", ") || "Periksa kuota bobot Section."}</p>
                 </TooltipContent>
               )}
@@ -6249,6 +6333,7 @@ export function AddCorporateKPIModal({
     indicatorMode: mode,
     ratioType: mode === "ratio" ? (chosenRatioType ?? p.ratioType ?? "default") : undefined,
     colorIndicator: mode === "color",
+    hasKpiSub: mode === "numeric" && isPercentSatuan(p.satuan) ? p.hasKpiSub : false,
     monthlyTargets: {},
     baseline2025: "",
     target2026: "",
@@ -6256,6 +6341,7 @@ export function AddCorporateKPIModal({
   }));
 
   const [bobotError, setBobotError] = useState<BobotViolation | null>(null);
+  const [corpSaveTipOpen, setCorpSaveTipOpen] = useState(false);
 
   const corpPeerItems = isEditMode && editingItem ? existingItems.filter((i) => i.id !== editingItem.id) : existingItems;
   const isExistingSection = Boolean(form.section && (corpPeerItems.some((i) => i.section === form.section) || (isEditMode && editingItem?.section === form.section)));
@@ -6314,12 +6400,57 @@ export function AddCorporateKPIModal({
     setTab("subsection");
   };
 
+  const corpUploadFormatIssues = isEditMode && editingItem?._uploadedCheck
+    ? validateKpiRowStandard(
+        {
+          ...form,
+          id: editingItem.id,
+          _uploadedCheck: true,
+          target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+        } as KPISetting,
+        master,
+      )
+    : [];
+  const findCorpUploadIssue = (prefix: string) => corpUploadFormatIssues.find((msg) => msg.toLowerCase().includes(prefix.toLowerCase()));
+  const hasCorpDupNo = Boolean(
+    normalizeKpiNoKey(form.no) &&
+      corpPeerItems.some((x) => normalizeKpiNoKey(x.no) === normalizeKpiNoKey(form.no)),
+  );
+  const corpBlockingReasons = (() => {
+    const errs: string[] = [];
+    if (!form.no.trim()) errs.push("No");
+    if (hasCorpDupNo) errs.push("No KPI duplikat");
+    if (!form.kpi.trim()) errs.push("KPI");
+    if (!form.bobot) errs.push("Bobot");
+    if (form.hasKpiSub) {
+      errs.push(...validateKpiSubDraftFields(form));
+    } else if (isUploadTargetAdjustMode && !hasFilledActiveMonthlyTargets(form)) {
+      errs.push("Monthly Target bulanan wajib dilengkapi");
+    }
+    corpUploadFormatIssues.forEach((iss) => {
+      if (!errs.includes(iss)) errs.push(iss);
+    });
+    return errs;
+  })();
+  const canClickSaveCorp =
+    corpBlockingReasons.length === 0 &&
+    !isSectionQuotaFull &&
+    (subUsedInSection + parsePctNum(form.bobot) <= activeSectionLimitNum + 1e-6);
+
   const handleAdd = () => {
-    if (!form.no.trim() || !form.kpi.trim() || !form.bobot) return;
+    if (!canClickSaveCorp) {
+      setCorpSaveTipOpen(true);
+      if (corpUploadFormatIssues.length > 0) {
+        toast.error(`Perbaiki field yang belum sesuai standar Master KPI: ${corpUploadFormatIssues.join(", ")}`);
+      } else if (corpBlockingReasons.length > 0) {
+        toast.error(`Lengkapi field berikut: ${corpBlockingReasons.join(", ")}`);
+      }
+      return;
+    }
     if (form.hasKpiSub) {
       const subErrs = validateKpiSubDraftFields(form);
       if (subErrs.length > 0) {
-        toast.error(`Lengkapi konfigurasi KPI Sub: ${subErrs.join(", ")}`);
+        toast.error(`Lengkapi konfigurasi Sub KPI: ${subErrs.join(", ")}`);
         return;
       }
     } else if (isUploadTargetAdjustMode && !hasFilledActiveMonthlyTargets(form)) {
@@ -6345,14 +6476,15 @@ export function AddCorporateKPIModal({
         monthlyTargets: form.monthlyTargets,
       }),
     ).sort((a, b) => a - b);
-    const normalizedSubs = form.hasKpiSub
-      ? (form.kpiSubs ?? []).slice(0, Math.min(5, Math.max(1, Number(form.kpiSubCount ?? 1))))
+    const effectiveCorpHasSub = Boolean(form.hasKpiSub) && isPercentSatuan(form.satuan) && (form.indicatorMode ?? "numeric") === "numeric";
+    const normalizedSubs = effectiveCorpHasSub
+      ? (form.kpiSubs ?? []).slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
       : undefined;
     const finalCorpItem: KPISetting = {
       ...form,
-      target2026: form.hasKpiSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
-      hasKpiSub: Boolean(form.hasKpiSub),
-      kpiSubCount: form.hasKpiSub ? normalizedSubs?.length : undefined,
+      target2026: effectiveCorpHasSub ? ensurePercentValueOrDefault(form.target2026, "100%") : form.target2026,
+      hasKpiSub: effectiveCorpHasSub,
+      kpiSubCount: effectiveCorpHasSub ? normalizedSubs?.length : undefined,
       kpiSubs: normalizedSubs,
       needsUploadTargetAdjustment: false,
       sectionBobot: `${formatPctNum(sectionLimit)}%`,
@@ -6596,14 +6728,20 @@ export function AddCorporateKPIModal({
                   Kuota bobot pada section ini sudah penuh ({formatPctNum(activeSectionLimitNum)}%). Tidak dapat menambahkan Sub Section baru.
                 </div>
               )}
+              {corpUploadFormatIssues.length > 0 && (
+                <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-50/85 border border-rose-200 text-rose-800 text-xs">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <span className="font-bold text-rose-900">Format belum sesuai standar Master KPI (wajib diperbaiki sebelum menyimpan):</span>{" "}
+                    {corpUploadFormatIssues.join(" · ")}
+                  </div>
+                </div>
+              )}
 
               {/* No (narrow) + Perspektif */}
               <div className="grid grid-cols-2 gap-3">
                 {(() => {
-                  const hasDupNo = Boolean(
-                    normalizeKpiNoKey(form.no) &&
-                      existingItems.some((x) => normalizeKpiNoKey(x.no) === normalizeKpiNoKey(form.no)),
-                  );
+                  const hasDupNo = hasCorpDupNo;
                   const showSoftYellowNo = !hasDupNo && fromCopiedCorpKpi && Boolean(form.no.trim());
                   return (
                     <div
@@ -6656,24 +6794,29 @@ export function AddCorporateKPIModal({
                     </div>
                   );
                 })()}
-                <Field label="Perspektif">
-                  <select value={form.perspektif} onChange={(e) => set("perspektif", e.target.value)} className={inputCls}>
+                <Field label="Perspektif" errorText={findCorpUploadIssue("perspektif")}>
+                  <select value={form.perspektif} onChange={(e) => set("perspektif", e.target.value)} className={`${inputCls} ${findCorpUploadIssue("perspektif") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
                     <option value="">— Perspektif —</option>
+                    {form.perspektif && !master.perspektif.includes(form.perspektif) && (
+                      <option value={form.perspektif}>{form.perspektif}</option>
+                    )}
                     {master.perspektif.map((p) => <option key={p}>{p}</option>)}
                   </select>
                 </Field>
               </div>
 
-              <Field label="KPI *">
-                <textarea rows={3} value={form.kpi} onChange={(e) => set("kpi", e.target.value)} placeholder="KPI name / description" className={inputCls + " resize-none"} />
+              <Field label="KPI *" errorText={findCorpUploadIssue("nama kpi")}>
+                <textarea rows={3} value={form.kpi} onChange={(e) => set("kpi", e.target.value)} placeholder="KPI name / description" className={`${inputCls} resize-none ${findCorpUploadIssue("nama kpi") ? "border-rose-300 bg-white text-rose-900" : ""}`} />
               </Field>
 
               <SatuanField
                 value={form.satuan}
+                errorText={findCorpUploadIssue("satuan")}
                 onChange={(v) =>
                   setForm((p) => {
                     if ((p.indicatorMode ?? "numeric") !== "numeric") return { ...p, satuan: v };
                     const wantPct = isPercentSatuan(v);
+                    const nextHasSub = wantPct ? Boolean(p.hasKpiSub) : false;
                     const nextMt: Record<string, string> = {};
                     Object.entries(p.monthlyTargets ?? {}).forEach(([mk, mv]) => {
                       nextMt[mk] = syncPercentSuffixOnValue(mv, wantPct);
@@ -6690,9 +6833,12 @@ export function AddCorporateKPIModal({
                     return {
                       ...p,
                       satuan: v,
+                      hasKpiSub: nextHasSub,
                       baseline2025: nextBase,
                       monthlyTargets: nextMt,
-                      target2026: nextTgt || syncPercentSuffixOnValue(p.target2026, wantPct),
+                      target2026: nextHasSub
+                        ? ensurePercentValueOrDefault(p.target2026, "100%")
+                        : (nextTgt || syncPercentSuffixOnValue(p.target2026, wantPct)),
                     };
                   })
                 }
@@ -6702,10 +6848,14 @@ export function AddCorporateKPIModal({
 
               {/* Formula Setahun | Scope */}
               <div className={`grid gap-3 ${hideScope ? "grid-cols-1" : "grid-cols-2"}`}>
-                <Field label="Formula Setahun">
+                <Field label="Formula Setahun" errorText={findCorpUploadIssue("formula")}>
                   {colorMode || ratioMode
                     ? <div className={inputCls + " bg-gray-50 text-[#1A284F] font-semibold cursor-default select-none"}>{form.formula}</div>
-                    : <select value={form.formula} onChange={(e) => set("formula", e.target.value)} className={inputCls}>
+                    : <select value={form.formula} onChange={(e) => set("formula", e.target.value)} className={`${inputCls} ${findCorpUploadIssue("formula") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
+                        <option value="">— Pilih Formula —</option>
+                        {form.formula && !corpFormulaOpts.includes(form.formula) && (
+                          <option value={form.formula}>{form.formula}</option>
+                        )}
                         {corpFormulaOpts.map((f) => <option key={f}>{f}</option>)}
                       </select>}
                 </Field>
@@ -6721,15 +6871,16 @@ export function AddCorporateKPIModal({
               <div className="grid grid-cols-2 gap-4">
                 {(() => {
                   const bobotExceedsRemaining = parsePctNum(form.bobot) > subRemainingInSection + 1e-6;
-                  const showSoftRedBobot = bobotExceedsRemaining;
-                  const showSoftYellowBobot = !bobotExceedsRemaining && fromCopiedCorpKpi && Boolean(form.bobot);
+                  const bobotFmtIssue = findCorpUploadIssue("bobot");
+                  const showSoftRedBobot = bobotExceedsRemaining || Boolean(bobotFmtIssue);
+                  const showSoftYellowBobot = !showSoftRedBobot && fromCopiedCorpKpi && Boolean(form.bobot);
                   return (
                     <div
                       className={`flex flex-col gap-1.5 rounded-xl p-3.5 transition-all shadow-2xs ${
                         showSoftRedBobot
-                          ? "bg-rose-50/90 border-2 border-rose-300 ring-2 ring-rose-100"
+                          ? "bg-rose-50/75 border border-rose-300 ring-1 ring-rose-100"
                           : showSoftYellowBobot
-                          ? "bg-yellow-50/85 border-2 border-yellow-300 ring-2 ring-yellow-100/90"
+                          ? "bg-amber-50/45 border border-amber-200 ring-1 ring-amber-100/70"
                           : `border ${FIELD_TONE_STYLES.emerald.wrap}`
                       }`}
                     >
@@ -6768,6 +6919,9 @@ export function AddCorporateKPIModal({
                         }`}
                       >
                         <option value="">— Pilih Bobot (Sisa {formatPctNum(subRemainingInSection)}%) —</option>
+                        {form.bobot && !availableCorpSubBobotOpts.includes(form.bobot) && (
+                          <option value={form.bobot}>{form.bobot}</option>
+                        )}
                         {availableCorpSubBobotOpts.map((b) => {
                           const bNum = parsePctNum(b);
                           return (
@@ -6784,7 +6938,9 @@ export function AddCorporateKPIModal({
                       </select>
                       {showSoftRedBobot && (
                         <p className="text-[11px] font-medium text-rose-700 leading-snug mt-0.5">
-                          {`Bobot (${form.bobot}) melebihi sisa bobot Section ${form.section} (${formatPctNum(subRemainingInSection)}%). Sesuaikan bobot agar tidak melebihi sisa kuota.`}
+                          {bobotExceedsRemaining
+                            ? `Bobot (${form.bobot}) melebihi sisa bobot Section ${form.section} (${formatPctNum(subRemainingInSection)}%). Sesuaikan bobot agar tidak melebihi sisa kuota.`
+                            : bobotFmtIssue}
                         </p>
                       )}
                       {showSoftYellowBobot && (
@@ -6800,15 +6956,19 @@ export function AddCorporateKPIModal({
                     </div>
                   );
                 })()}
-                <Field label="Polaritas">
-                  <select value={form.polaritas} onChange={(e) => set("polaritas", e.target.value as Polaritas)} className={inputCls}>
+                <Field label="Polaritas" errorText={findCorpUploadIssue("polaritas")}>
+                  <select value={form.polaritas} onChange={(e) => set("polaritas", e.target.value as Polaritas)} className={`${inputCls} ${findCorpUploadIssue("polaritas") ? "border-rose-300 bg-white text-rose-900" : ""}`}>
+                    <option value="">— Pilih Polaritas —</option>
+                    {form.polaritas && !corpPolaritasOpts.some((p) => p.value === form.polaritas) && (
+                      <option value={form.polaritas}>{form.polaritas}</option>
+                    )}
                     {corpPolaritasOpts.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
                   </select>
                 </Field>
               </div>
 
-              <Field label="Definisi / Deskripsi">
-                <textarea rows={3} value={form.definisi} onChange={(e) => set("definisi", e.target.value)} className={inputCls + " resize-none"} />
+              <Field label="Definisi / Deskripsi" errorText={findCorpUploadIssue("definisi")}>
+                <textarea rows={3} value={form.definisi} onChange={(e) => set("definisi", e.target.value)} className={`${inputCls} resize-none ${findCorpUploadIssue("definisi") ? "border-rose-300 bg-white text-rose-900" : ""}`} />
               </Field>
 
               <Field label="Source">
@@ -6821,7 +6981,7 @@ export function AddCorporateKPIModal({
               <div
                 className={
                   isUploadTargetAdjustMode
-                    ? "rounded-2xl border-2 border-yellow-300 bg-yellow-50/80 ring-2 ring-yellow-100/90 p-4 flex flex-col gap-4"
+                    ? "rounded-2xl border border-amber-200/90 bg-amber-50/45 ring-1 ring-amber-100/70 p-4 flex flex-col gap-4"
                     : "flex flex-col gap-4"
                 }
               >
@@ -6844,7 +7004,7 @@ export function AddCorporateKPIModal({
                       </select>
                     )}
                   </Field>
-                : <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}>
+                : <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`} errorText={findCorpUploadIssue("pemisah ribuan")}>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -6864,7 +7024,7 @@ export function AddCorporateKPIModal({
                         }
                       }}
                       placeholder="Contoh: 10.000 / 10,5 / 10.00,01"
-                      className={isUploadTargetAdjustMode ? `${inputCls} border-yellow-300 bg-white` : inputCls}
+                      className={findCorpUploadIssue("pemisah ribuan") ? `${inputCls} border-rose-300 bg-white text-rose-900` : isUploadTargetAdjustMode ? `${inputCls} border-amber-200 bg-white` : inputCls}
                     />
                   </Field>}
 
@@ -6958,14 +7118,34 @@ export function AddCorporateKPIModal({
             Cancel
           </button>
           {tab === "subsection" && (
-            <button
-              type="button"
-              onClick={handleAdd}
-              disabled={!form.no.trim() || !form.kpi.trim() || !form.bobot || isSectionQuotaFull || (subUsedInSection + parsePctNum(form.bobot) > activeSectionLimitNum + 1e-6)}
-              className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#131d3b] disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {isEditMode ? <><CheckCircle2 className="w-4 h-4" /> Simpan Perubahan</> : <><Plus className="w-4 h-4" /> Add KPI</>}
-            </button>
+            <Tooltip open={!canClickSaveCorp && corpSaveTipOpen} onOpenChange={setCorpSaveTipOpen}>
+              <TooltipTrigger asChild>
+                <span
+                  tabIndex={0}
+                  className="inline-flex"
+                  onMouseEnter={() => { if (!canClickSaveCorp) setCorpSaveTipOpen(true); }}
+                  onMouseLeave={() => setCorpSaveTipOpen(false)}
+                  onClick={() => { if (!canClickSaveCorp) setCorpSaveTipOpen((o) => !o); }}
+                >
+                  <button
+                    type="button"
+                    onClick={handleAdd}
+                    disabled={!canClickSaveCorp}
+                    className="flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#131d3b] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
+                  >
+                    {isEditMode ? <><CheckCircle2 className="w-4 h-4" /> Simpan Perubahan</> : <><Plus className="w-4 h-4" /> Add KPI</>}
+                  </button>
+                </span>
+              </TooltipTrigger>
+              {!canClickSaveCorp && (
+                <TooltipContent side="top" align="end" className="max-w-sm bg-[#1A284F] text-white p-3 rounded-xl shadow-xl z-[80]">
+                  <p className="text-xs font-bold text-amber-300 mb-1">
+                    {corpUploadFormatIssues.length > 0 ? "Perbaiki field yang belum sesuai standar / mandatory:" : "Lengkapi field berikut:"}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-white/95">{corpBlockingReasons.join(", ") || "Periksa kuota bobot Section."}</p>
+                </TooltipContent>
+              )}
+            </Tooltip>
           )}
         </div>
       </div>
@@ -7806,7 +7986,7 @@ export function KPISettingTable({
                         }
                       }}
                       className="p-1.5 rounded-lg hover:bg-[#1A284F]/10 text-[#1A284F]"
-                      title="Edit KPI (Drawer Sub Section / KPI Sub)"
+                      title="Edit KPI (Drawer Sub Section / Sub KPI)"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -7843,7 +8023,7 @@ export function KPISettingTable({
               : <span className={`text-xs font-bold ${PERSP_COLOR[item.perspektif] ?? "text-gray-700"}`}>{item.perspektif}</span>}
           </td>
           {/* KPI */}
-          <td className={`border py-3 px-3 ${isDuplicateKpi ? "border-rose-300 bg-rose-50/95" : item.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/70" : "border-gray-200"}`}
+          <td className={`border py-3 px-3 ${isDuplicateKpi ? "border-rose-300 bg-rose-50/95" : item.needsUploadTargetAdjustment ? "border-amber-200 bg-amber-50/45" : "border-gray-200"}`}
             style={{ position: "sticky", left: leftActionOffset + W_NO + W_PERSP, zIndex: 12, background: isDuplicateKpi ? "#ffe4e6" : item.needsUploadTargetAdjustment ? "#fefce8" : stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
             {isFullFieldEditing
               ? (item._cascadeType === "FC" || item._cascadeType === "PC")
@@ -7858,15 +8038,15 @@ export function KPISettingTable({
                 {item.kpiSubs!.map((sub, sIdx) => (
                   <span
                     key={sub.id || sIdx}
-                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${SUB_KPI_SOFT_TAG_CLASSES[sIdx % SUB_KPI_SOFT_TAG_CLASSES.length]}`}
                   >
-                    Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                    {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
                   </span>
                 ))}
               </div>
             )}
             {item.needsUploadTargetAdjustment && (
-              <div className="mt-1.5 px-2 py-1 rounded-md bg-yellow-100/90 border border-yellow-300 text-[10px] text-amber-900 font-semibold leading-snug">
+              <div className="mt-1.5 px-2 py-1 rounded-md bg-amber-50/80 border border-amber-200 text-[10px] text-amber-800 font-semibold leading-snug">
                 Wajib penyesuaian target bulanan — klik ikon Edit di kolom Target
               </div>
             )}
@@ -9237,7 +9417,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                           : <span className={`text-[11px] font-semibold ${PERSP_COLOR[row.perspektif] ?? "text-gray-700"}`}>{row.perspektif}</span>}
                       </td>
                       {/* KPI */}
-                      <td className={`border py-2 px-2 ${isCorpDuplicateKpi ? "border-rose-300 bg-rose-50/95" : row.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/70" : "border-gray-200"}`}
+                      <td className={`border py-2 px-2 ${isCorpDuplicateKpi ? "border-rose-300 bg-rose-50/95" : row.needsUploadTargetAdjustment ? "border-amber-200 bg-amber-50/45" : "border-gray-200"}`}
                         style={{ position: "sticky", left: leftOffsetBase + W_CORP_NO + W_CORP_PERSP, zIndex: 12, background: isCorpDuplicateKpi ? "#ffe4e6" : row.needsUploadTargetAdjustment ? "#fefce8" : stickyBg, minWidth: W_CORP_KPI, maxWidth: W_CORP_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                         {isEditing && isFieldEditable("kpi")
                           ? <textarea rows={3} value={row.kpi} onChange={(e) => setDraftField({ kpi: e.target.value })} className={cellInput} />
@@ -9247,15 +9427,15 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                             {row.kpiSubs!.map((sub, sIdx) => (
                               <span
                                 key={sub.id || sIdx}
-                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-semibold"
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${SUB_KPI_SOFT_TAG_CLASSES[sIdx % SUB_KPI_SOFT_TAG_CLASSES.length]}`}
                               >
-                                Sub {sIdx + 1}: {sub.name || `Sub ${sIdx + 1}`}
+                                {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
                               </span>
                             ))}
                           </div>
                         )}
                         {row.needsUploadTargetAdjustment && (
-                          <div className="mt-1.5 px-2 py-1 rounded-md bg-yellow-100/90 border border-yellow-300 text-[10px] text-amber-900 font-semibold leading-snug">
+                          <div className="mt-1.5 px-2 py-1 rounded-md bg-amber-50/80 border border-amber-200 text-[10px] text-amber-800 font-semibold leading-snug">
                             Wajib penyesuaian target bulanan — klik ikon Edit di kolom Target
                           </div>
                         )}
@@ -9377,7 +9557,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                             : <span className="text-[11px] text-gray-700 font-medium">{row.baseline2025 || "—"}</span>}
                       </td>
                       {/* Target 2026 — button opens TargetEditMiniModal when editing */}
-                      <td className={`border py-2 px-1.5 text-center ${row.needsUploadTargetAdjustment ? "border-yellow-300 bg-yellow-50/85" : "border-gray-200"}`}>
+                      <td className={`border py-2 px-1.5 text-center ${row.needsUploadTargetAdjustment ? "border-amber-200 bg-amber-50/50" : "border-gray-200"}`}>
                         {row.needsUploadTargetAdjustment && !submitted && !kpiApproved && onOpenSubSectionModal ? (
                           <button
                             type="button"
@@ -10580,13 +10760,44 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       : isUnitWorkspace
       ? `KPI_Unit_${effectiveOwner.company.replace(/[^A-Za-z0-9]+/g, "_")}_2026.xlsx`
       : `KPI_Personal_${effectiveOwner.employeeId}_2026.xlsx`;
-    exportStyledXLSX(fname, {
-      sheetName: isGroupTable ? "KPI (Group)" : isUnitWorkspace ? "KPI (Unit)" : "KPI (Personal)",
-      colWidths,
-      rowHeights,
-      rows: rowsOut,
-      merges,
-    });
+    const instrRows: StyledExcelCell[][] = [
+      [
+        { value: "PETUNJUK PENGISIAN & UPLOAD EXCEL KPI SETTING", style: { bg: EXCEL_THEME.headerNavyBg, fg: EXCEL_THEME.white, bold: true, fontSize: 11, align: "left" as const, vAlign: "center" as const, borderColor: "334155" } },
+        { value: "", style: { bg: EXCEL_THEME.headerNavyBg, fg: EXCEL_THEME.white, bold: true, borderColor: "334155" } },
+      ],
+      [
+        { value: "No", style: { bg: "243860", fg: EXCEL_THEME.white, bold: true, align: "center" as const, vAlign: "center" as const, borderColor: "334155" } },
+        { value: "Ketentuan & Rekomendasi", style: { bg: "243860", fg: EXCEL_THEME.white, bold: true, align: "left" as const, vAlign: "center" as const, borderColor: "334155" } },
+      ],
+      [
+        { value: "1", style: { bg: "FFFBEB", fg: "92400E", bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Apabila terdapat KPI yang memiliki Sub KPI dan dilakukan tracking bulanan per Sub KPI (contoh: KPI HPP Produksi Energy dengan Sub KPI Biaya Listrik & Biaya Steam), maka konfigurasi Sub KPI wajib diinput secara manual di dalam sistem. Silakan upload KPI terlebih dahulu tanpa Sub KPI, kemudian tambahkan Sub KPI secara manual di sistem setelah proses Upload Excel selesai.", style: { bg: "FFFBEB", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+      [
+        { value: "2", style: { bg: "FFFBEB", fg: "92400E", bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Direkomendasikan untuk tidak melakukan tracking KPI dengan Sub KPI per sub indikator apabila tidak mutlak diperlukan, karena pencapaian tiap Sub KPI di bawah 100% berpotensi menimbulkan kewajiban pengisian RCA yang lebih banyak.", style: { bg: "FFFBEB", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+      [
+        { value: "3", style: { bg: "F8FAFC", fg: EXCEL_THEME.headerNavyBg, bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Setelah file Excel di-upload ke KPI Setting, klik tombol ikon Edit di kolom Target pada setiap baris untuk menyesuaikan Periode Tracking dan Monthly Target bulanan sebelum melakukan Submit KPI.", style: { bg: "F8FAFC", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+    ];
+    exportMultiSheetStyledXLSX(fname, [
+      {
+        sheetName: isGroupTable ? "KPI (Group)" : isUnitWorkspace ? "KPI (Unit)" : "KPI (Personal)",
+        colWidths,
+        rowHeights,
+        rows: rowsOut,
+        merges,
+      },
+      {
+        sheetName: "Petunjuk Pengisian",
+        colWidths: [8, 95],
+        rowHeights: { 0: 28, 1: 24, 2: 44, 3: 38, 4: 34 },
+        rows: instrRows,
+        merges: [{ sRow: 0, sCol: 0, eRow: 0, eCol: 1 }],
+      },
+    ]);
   };
 
   const handleDownloadPersonalTemplate = async () => {
@@ -10773,6 +10984,35 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       }
     }
 
+    // Catatan Penting Sub KPI & RCA di bagian bawah Sheet 1 (otomatis diabaikan saat Upload)
+    const spacerSettingIdx = rowsOut.length;
+    rowsOut.push(Array.from({ length: cols.length }, () => ({ value: "" })));
+    rowHeights[spacerSettingIdx] = 12;
+    const settingGuideNotes = [
+      "Catatan Penting Upload Excel KPI Setting & Sub KPI:",
+      "1. Apabila terdapat KPI yang memiliki Sub KPI dan dilakukan tracking bulanan per Sub KPI (contoh: HPP Produksi Energy dengan Listrik & Steam), wajib diinput secara manual di sistem: silakan upload KPI terlebih dahulu tanpa Sub KPI, kemudian tambahkan Sub KPI secara manual setelah Upload Excel selesai.",
+      "2. Direkomendasikan untuk tidak melakukan tracking KPI dengan Sub KPI per sub indikator karena pencapaian per sub < 100% dapat memicu pembuatan RCA yang lebih banyak.",
+    ];
+    settingGuideNotes.forEach((txt, nIdx) => {
+      const rI = rowsOut.length;
+      rowsOut.push(
+        Array.from({ length: cols.length }, (_, ci) => ({
+          value: ci === 0 ? txt : "",
+          style: {
+            bg: nIdx === 0 ? "FEF3C7" : "FFFBEB",
+            fg: "92400E",
+            bold: nIdx === 0,
+            align: "left" as const,
+            vAlign: "center" as const,
+            wrap: true,
+            borderColor: "FDE68A",
+          },
+        })),
+      );
+      rowHeights[rI] = nIdx === 0 ? 22 : 30;
+      merges.push({ sRow: rI, sCol: 0, eRow: rI, eCol: cols.length - 1 });
+    });
+
     // ── Sheet 2: Master Variable (Selalu sinkron dengan data terbaru di /settings/master/kpi/kpi-variable) ──
     const validPersp = latestMaster.perspektif?.length ? latestMaster.perspektif : PERSPEKTIF_OPTIONS;
     const validUnits = latestMaster.satuan?.length ? latestMaster.satuan : SATUAN_UNIT_OPTIONS;
@@ -10864,6 +11104,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         "Otomatis mengikuti bagian periode pada kolom Satuan jika dikosongkan.",
       ]),
       ["Baseline & Target", "Angka / Persentase (konsisten pemisah)", "Baseline 2025 & Target 2026", "Gunakan pemisah desimal/ribuan yang konsisten antara Baseline & Target."],
+      ["Sub KPI (Manual di Sistem)", "2 – 6 Sub KPI (khusus Satuan %)", "Diatur di Sistem setelah Upload", "Jika KPI memiliki Sub KPI (contoh: HPP Produksi Energy -> Biaya Listrik & Biaya Steam), upload KPI tanpa Sub KPI terlebih dahulu lalu tambahkan Sub KPI secara manual di sistem. Disarankan tidak melacak per Sub KPI karena berpotensi menambah kewajiban RCA."],
     ];
 
     mvEntries.forEach(([cat, val, colName, note], idx) => {
@@ -10878,6 +11119,29 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       mvHeights[rIdx] = 22;
     });
 
+    const petunjukRows: StyledExcelCell[][] = [
+      [
+        { value: "PETUNJUK PENGISIAN TEMPLATE KPI SETTING & ATURAN SUB KPI", style: mvTitleStyle },
+        { value: "", style: mvTitleStyle },
+      ],
+      [
+        { value: "No", style: mvSubHdrStyle },
+        { value: "Instruksi & Rekomendasi", style: mvSubHdrStyle },
+      ],
+      [
+        { value: "1", style: { bg: "FFFBEB", fg: "92400E", bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Apabila terdapat KPI yang memiliki Sub KPI dan dilakukan tracking bulanan per Sub KPI (contoh: KPI HPP Produksi Energy dengan Sub KPI Biaya Listrik & Biaya Steam), maka konfigurasi Sub KPI harus diinput manual pada sistem: silakan upload KPI terlebih dahulu tanpa Sub KPI, kemudian tambahkan Sub KPI secara manual di sistem setelah proses Upload Excel selesai.", style: { bg: "FFFBEB", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+      [
+        { value: "2", style: { bg: "FFFBEB", fg: "92400E", bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Direkomendasikan untuk tidak melakukan tracking KPI dengan Sub KPI per sub indikator apabila tidak mutlak diperlukan, karena pencapaian tiap Sub KPI di bawah 100% dapat menimbulkan lebih banyak kewajiban pengisian RCA.", style: { bg: "FFFBEB", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+      [
+        { value: "3", style: { bg: "F8FAFC", fg: EXCEL_THEME.headerNavyBg, bold: true, align: "center" as const, vAlign: "top" as const } },
+        { value: "Pastikan penulisan Perspektif, Satuan/Periode, Formula Setahun, Bobot (%), dan Polaritas sesuai dengan daftar pada sheet Master Variable agar tidak ditandai merah saat di-upload.", style: { bg: "F8FAFC", fg: EXCEL_THEME.textDark, align: "left" as const, wrap: true } },
+      ],
+    ];
+
     const fname = `Template_KPI_Setting_Personal_${effectiveOwner.employeeId}_2026.xlsx`;
     exportMultiSheetStyledXLSX(fname, [
       {
@@ -10888,6 +11152,13 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         merges,
       },
       {
+        sheetName: "Petunjuk Pengisian",
+        colWidths: [8, 95],
+        rowHeights: { 0: 28, 1: 24, 2: 44, 3: 38, 4: 34 },
+        rows: petunjukRows,
+        merges: [{ sRow: 0, sCol: 0, eRow: 0, eCol: 1 }],
+      },
+      {
         sheetName: "Master Variable",
         colWidths: [28, 32, 24, 52],
         rowHeights: mvHeights,
@@ -10895,7 +11166,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         merges: mvMerges,
       },
     ]);
-    toast.success("Template Excel KPI Setting Personal (beserta sheet Master Variable) berhasil diunduh.");
+    toast.success("Template Excel KPI Setting Personal (beserta Petunjuk Pengisian & Master Variable) berhasil diunduh.");
   };
 
   const handleImport = async (file: File) => {
@@ -10951,6 +11222,14 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         // Deteksi baris Banner Section (mis. "A. Objective KPI — Bobot 20%" di sel pertama dan sel lainnya kosong)
         const firstCell = String(r[0] ?? "").trim();
         const otherCellsEmpty = r.slice(1).every((c) => String(c ?? "").trim() === "");
+        if (
+          otherCellsEmpty &&
+          (/^catatan(\s*penting)?/i.test(firstCell) ||
+            /^petunjuk/i.test(firstCell) ||
+            /^\d+\.\s*(apabila\s+terdapat\s+kpi|direkomendasikan\s+untuk)/i.test(firstCell))
+        ) {
+          continue;
+        }
         const bannerMatch = firstCell.match(/^([A-Z])\.\s*(.+?)(?:\s*[—\-]\s*Bobot\s*(\d+%?))?$/i);
         if (otherCellsEmpty && bannerMatch) {
           curSec = bannerMatch[1].toUpperCase();
