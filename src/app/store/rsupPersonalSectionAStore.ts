@@ -40,7 +40,7 @@ export interface SectionAKpiLike {
   monthlyTargets?: Record<string, string>;
   colorIndicator?: boolean;
   indicatorMode?: "numeric" | "color" | "ratio";
-  ratioType?: "default" | "custom";
+  ratioType?: "default" | "custom" | "news";
   ratioPositiveLabel?: string;
   ratioNegativeLabel?: string;
   trackingPeriod?: string;

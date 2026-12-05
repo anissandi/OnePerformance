@@ -83,6 +83,8 @@ export interface KpiBusinessStatusRecord {
   submittedMonths?: string[];
   /** Khusus Tracking: daftar label bulan yang sudah Validated (terkunci & selesai) */
   validatedMonths?: string[];
+  /** Khusus Tracking: snapshot sel per bulan saat disubmit agar draft revisi tidak mengubah Nilai Akhir */
+  submittedCellsByMonth?: Record<string, Record<string, string>>;
 }
 
 export interface KpiUnitApproverChain {
@@ -516,6 +518,7 @@ export function submitKpiBusinessWorkflow(params: {
   actorUser: ManagedUser;
   actorLabel: string;
   submittedMonths?: string[];
+  submittedCellsByMonth?: Record<string, Record<string, string>>;
   settingItems?: unknown[];
 }): KpiBusinessStatusRecord {
   const {
@@ -526,11 +529,21 @@ export function submitKpiBusinessWorkflow(params: {
     actorUser,
     actorLabel,
     submittedMonths,
+    submittedCellsByMonth,
     settingItems,
   } = params;
   const settingScopeKey = makeKpiBusinessSettingScopeKey(scopeType, scopeName);
+  const trackingScopeKey = makeKpiBusinessTrackingScopeKey(scopeType, scopeName);
   const todayStr = formatTodayDDMMYYYY();
   const prev = loadKpiBusinessStatus(phase, settingScopeKey);
+  const mergedSubmittedSnaps =
+    phase === "measurement"
+      ? saveSubmittedKpiTrackingSnapshotMap(
+          trackingScopeKey,
+          { ...(prev.submittedCellsByMonth ?? {}), ...(submittedCellsByMonth ?? {}) },
+          actorUser.employeeId,
+        )
+      : undefined;
   const allUsers = loadManagedUsers();
   const phaseLabel = phase === "setting" ? "Setting" : `Tracking${submittedMonths?.length ? ` (${submittedMonths.join(", ")})` : ""}`;
   const scopeDisplay = scopeType === "group" ? `KPI (Group) — ${scopeName}` : `KPI (Unit) — ${scopeName}`;
@@ -577,6 +590,7 @@ export function submitKpiBusinessWorkflow(params: {
         ? {
             submittedMonths: submittedMonths ?? [],
             validatedMonths: prev.validatedMonths ?? [],
+            submittedCellsByMonth: mergedSubmittedSnaps,
           }
         : {}),
     },
@@ -866,7 +880,12 @@ export function cancelSubmittedKpiBusinessWorkflow(params: {
 }): KpiBusinessStatusRecord {
   const { phase, scopeType, scopeName, actor, settingItems } = params;
   const settingScopeKey = makeKpiBusinessSettingScopeKey(scopeType, scopeName);
+  const trackingScopeKey = makeKpiBusinessTrackingScopeKey(scopeType, scopeName);
   const prev = loadKpiBusinessStatus(phase, settingScopeKey);
+  const prunedBizSnaps =
+    phase === "measurement"
+      ? pruneSubmittedKpiTrackingSnapshotMap(trackingScopeKey, prev.validatedMonths ?? [], actor.employeeId)
+      : undefined;
   return persistKpiBusinessStatusRecord({
     phase,
     settingScopeKey,
@@ -882,6 +901,7 @@ export function cancelSubmittedKpiBusinessWorkflow(params: {
         ? {
             submittedMonths: [],
             validatedMonths: prev.validatedMonths ?? [],
+            submittedCellsByMonth: prunedBizSnaps,
           }
         : {}),
     },
@@ -989,3 +1009,39 @@ export function getBusinessKpiMonthStatuses(
     return { label: m.label, state: "not_submitted" };
   });
 }
+
+export function resolveBusinessKpiSubmittedContext(
+  settingScopeKey: string,
+  trackingScopeKey: string,
+  months: Array<{ id: string; label: string }>,
+  year = 2026,
+): KpiSubmittedTrackingContext {
+  const statuses = getBusinessKpiMonthStatuses(settingScopeKey, months);
+  const submittedSet = new Set<string>();
+  const revisionSet = new Set<string>();
+  for (const st of statuses) {
+    if (st.state === "validated" || st.state === "pending" || st.state === "revision") {
+      submittedSet.add(st.label);
+    }
+    if (st.state === "revision") {
+      revisionSet.add(st.label);
+    }
+  }
+  const rec = loadKpiBusinessStatus("measurement", settingScopeKey);
+  const fromKv = readSubmittedKpiTrackingSnapshotMap(trackingScopeKey);
+  return {
+    submittedMonthLabels: submittedSet,
+    revisionMonthLabels: revisionSet,
+    submittedCellsByMonthLabel: {
+      ...(rec.submittedCellsByMonth ?? {}),
+      ...fromKv,
+    },
+    year,
+  };
+}
+import {
+  pruneSubmittedKpiTrackingSnapshotMap,
+  readSubmittedKpiTrackingSnapshotMap,
+  saveSubmittedKpiTrackingSnapshotMap,
+} from "../pages/shared/appraisalWorkflowStore";
+import type { KpiSubmittedTrackingContext } from "../utils/kpiSubmittedMonth";

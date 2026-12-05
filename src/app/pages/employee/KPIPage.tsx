@@ -5,6 +5,7 @@ import { DatePickerID } from "../../components/DatePickerID";
 import { normalizeDateDDMMYYYY } from "../../utils/dateFormat";
 import {
   KPI_COLOR_BAND_OPTIONS,
+  computeStabilizeAchievement,
   computeKpiColorBandAchievementPct,
   formatComputedKpiNumber,
   getActiveMonthIndicesForKpi,
@@ -22,6 +23,20 @@ import {
   resolveKpiColorBandMeta,
   sanitizeKpiNumericInput,
 } from "../../utils/kpiNumberAndPeriod";
+import {
+  calculateAnnualNewsRatio,
+  calculateNewsRatioAchievement,
+  parseNewsRatio,
+  sanitizeNewsRatioInput,
+  sumValidNewsRatios,
+  validateNewsRatioInput,
+} from "../../utils/kpiNewsRatio";
+import {
+  KPI_ACHIEVEMENT_RATIOS_KEY,
+  KPI_SUBMITTED_SNAPSHOTS_KEY,
+  latestSubmittedActiveMonth,
+  type KpiSubmittedTrackingContext,
+} from "../../utils/kpiSubmittedMonth";
 import { Plus, X, Eye, Send, CheckCircle2, Edit3, Upload, FileText, Paperclip, AlertTriangle, MessageSquare, ChevronDown, ChevronUp, Lock, LockOpen, FileEdit, UserCircle2, ArrowLeft, Info, RotateCcw, Download } from "lucide-react";
 import { loadAllKPIComments, loadKPICommentsForEmployee } from "../shared/kpiCommentsStore";
 import { loadMonthlyNotes } from "../shared/kpiMonthlyNotesStore";
@@ -81,6 +96,7 @@ import {
   loadWorkflowRecords,
   normalizeEmployeeId,
   readTrackedKpiMonthLabels,
+  resolvePersonalKpiSubmittedContext,
   submitWorkflowModule,
   type EditedKpiCellDiff,
   type KpiMonthState,
@@ -94,6 +110,7 @@ import {
   loadKpiBusinessStatus,
   makeKpiBusinessSettingScopeKey,
   makeKpiBusinessTrackingScopeKey,
+  resolveBusinessKpiSubmittedContext,
   resolveEffectiveKpiBusinessStage,
   resolveKpiUnitApproverChain,
   saveBusinessKpiTrackingSnapshot,
@@ -184,6 +201,7 @@ type ComputeSpec =
   | { type: "avg"; sourceIdxs: number[] }
   | { type: "ref"; sourceIdx: number }
   | { type: "ratio_score"; negIdx: number; posIdx: number; multiplier: number }
+  | { type: "news_ratio"; actualIdx: number; targetIdx: number }
   | { type: "color_band"; actualIdx: number; targetIdx: number }
   | { type: "inverse_ratio"; numIdx: number; denomIdx: number }
   | { type: "threshold"; actualIdx: number; target: number };
@@ -236,6 +254,7 @@ export interface KPIItem {
   colorIndicator?: boolean;
   /** "ratio" enables the news-negative / news-positive ratio scoring mode */
   indicatorMode?: "numeric" | "color" | "ratio";
+  ratioType?: "default" | "custom" | "news";
   /** Multiplier for ratio score (e.g. 6 for "6:1") */
   ratioMultiplier?: number;
   ratioPositiveLabel?: string;
@@ -330,8 +349,8 @@ function parseNum(s: string): number | null {
   return parseFlexibleKpiNumber(s);
 }
 
-function formatPct(n: number): string {
-  return n.toFixed(1) + "%";
+function formatPct(n: number, fullPrecision = false): string {
+  return (fullPrecision ? String(n) : n.toFixed(1)) + "%";
 }
 
 /**
@@ -340,7 +359,7 @@ function formatPct(n: number): string {
  * - Minimize: actual <= target => 100%, actual > target => (target / actual) * 100
  * - Maximize: (actual / target) * 100 (bila target === 0: actual >= 0 => 100%, else 0%)
  * - Stabilize: mendukung target rentang "min - max" (100% selama di dalam rentang) maupun nilai tunggal T
- *   (100% bila tepat T; menurun proporsional bila deviasi di bawah maupun di atas T).
+ *   (100% dalam toleransi ±5%; menurun proporsional di luar toleransi).
  */
 export function computePolaritasAchievementPct(
   actual: number,
@@ -349,7 +368,7 @@ export function computePolaritasAchievementPct(
   polaritas: Polaritas = "Maximize",
   specMinimize?: boolean,
 ): number {
-  const effectivePol: Polaritas = specMinimize ? "Minimize" : polaritas;
+  const effectivePol: Polaritas = polaritas === "Stabilize" ? "Stabilize" : specMinimize ? "Minimize" : polaritas;
   if (effectivePol === "Stabilize") {
     const range = parseStabilizeRange(targetRaw);
     if (range) {
@@ -358,10 +377,8 @@ export function computePolaritasAchievementPct(
       if (actual < lo) return lo === 0 ? 0 : Math.max(0, (actual / lo) * 100);
       return actual === 0 ? 0 : Math.max(0, (hi / actual) * 100);
     }
-    if (targetNum === 0) return actual === 0 ? 100 : 0;
-    if (actual === targetNum) return 100;
-    if (actual < targetNum) return Math.max(0, (actual / targetNum) * 100);
-    return actual === 0 ? 0 : Math.max(0, (targetNum / actual) * 100);
+    const ratio = computeStabilizeAchievement(actual, targetNum);
+    return ratio === null ? NaN : ratio * 100;
   }
   if (effectivePol === "Minimize") {
     if (targetNum === 0) return actual <= 0 ? 100 : 0;
@@ -373,10 +390,42 @@ export function computePolaritasAchievementPct(
 
 /**
  * Menentukan apakah suatu baris komputasi KPI Tracking memicu kewajiban RCA:
- * - Polaritas Stabilize (target angka tunggal): toleransi ±5% (0.95*T <= actual <= 1.05*T) TIDAK memicu RCA;
+ * - Polaritas Stabilize (target angka tunggal): toleransi ±5% (0.95*T <= actual <= 1.05*T) tidak memicu RCA;
  *   di luar ±5% (< 95% atau > 105% dari target) memicu RCA.
  * - Polaritas Maximize / Minimize / lainnya: memicu RCA apabila % Pencapaian < 100%.
  */
+function applyCellUpdateWithNewsParts(
+  prevMonthCells: Record<CellKey, string>,
+  key: CellKey,
+  val: string,
+  kpiItems?: KPIItem[],
+): Record<CellKey, string> {
+  const next: Record<CellKey, string> = { ...prevMonthCells, [key]: val };
+  const [kpiNo] = key.split("__");
+  const matched = kpiItems?.find((k) => k.no === kpiNo);
+  const isNews = matched ? matched.ratioType === "news" : false;
+  if (isNews) {
+    const parsed = parseNewsRatio(val);
+    if (parsed) {
+      next[`${key}__pos` as CellKey] = String(parsed.positive);
+      next[`${key}__neg` as CellKey] = String(parsed.negative);
+    } else {
+      delete next[`${key}__pos` as CellKey];
+      delete next[`${key}__neg` as CellKey];
+    }
+  }
+  return next;
+}
+
+function reconstructNewsRatioCellString(monthCells: Record<string, string> | undefined, key: CellKey): string {
+  if (!monthCells) return "";
+  const raw = String(monthCells[key] ?? "").trim();
+  if (raw) return raw;
+  const pos = String(monthCells[`${key}__pos`] ?? "").trim();
+  const neg = String(monthCells[`${key}__neg`] ?? "").trim();
+  return pos && neg ? `${pos}:${neg}` : "";
+}
+
 export function doesKpiSubRowRequireRca(
   kpi: KPIItem,
   subIdx: number,
@@ -386,7 +435,14 @@ export function doesKpiSubRowRequireRca(
   const sub = kpi.subRows[subIdx];
   if (!sub?.compute || sub.compute.type === "avg") return false;
   const spec = sub.compute;
-  const effectivePol: Polaritas = spec.type === "ratio" && spec.minimize ? "Minimize" : kpi.polaritas;
+  if (spec.type === "news_ratio") {
+    const rawAct = getRaw(spec.actualIdx).trim();
+    const rawTgt = (getRaw(spec.targetIdx) || kpi.target2026 || "").trim();
+    if (!rawAct || !rawTgt) return false;
+    const ach = calculateNewsRatioAchievement(kpi.baseline2025, rawTgt, rawAct);
+    return ach === 0;
+  }
+  const effectivePol: Polaritas = kpi.polaritas === "Stabilize" ? "Stabilize" : spec.type === "ratio" && spec.minimize ? "Minimize" : kpi.polaritas;
   if (effectivePol === "Stabilize" && spec.type === "ratio") {
     const rawTarget = getRaw(spec.targetIdx).trim();
     const range = parseStabilizeRange(rawTarget);
@@ -397,11 +453,10 @@ export function doesKpiSubRowRequireRca(
       return actual < lo || actual > hi;
     }
     const target = parseNum(rawTarget);
-    if (target === null) return false;
-    if (target === 0) return actual !== 0;
-    return Math.abs(actual - target) > 1e-9;
+    const achievement = computeStabilizeAchievement(actual, target);
+    return achievement !== null && achievement < 1;
   }
-  const valStr = computedValStr ?? computeCell(kpi.subRows, getRaw, subIdx, kpi.polaritas);
+  const valStr = computedValStr ?? computeCell(kpi.subRows, getRaw, subIdx, kpi.polaritas, false, kpi.baseline2025);
   const n = parseNum(valStr);
   return n !== null && n < 100;
 }
@@ -510,18 +565,20 @@ export function findMatchingRcaForSubItem(
 }
 
 // Compute a single cell value given sub-row specs and a value-getter
-function computeCell(
+export function computeCell(
   subRows: SubRow[],
   getRaw: (idx: number) => string,
   subIdx: number,
-  polaritas: Polaritas = "Maximize"
+  polaritas: Polaritas = "Maximize",
+  fullPrecision = false,
+  kpiBaseline?: string,
 ): string {
   const sub = subRows[subIdx];
   if (!sub.compute) return "";
 
   const getVal = (idx: number): string => {
     const s = subRows[idx];
-    if (s.compute) return computeCell(subRows, getRaw, idx, polaritas);
+    if (s.compute) return computeCell(subRows, getRaw, idx, polaritas, fullPrecision, kpiBaseline);
     return getRaw(idx);
   };
 
@@ -533,17 +590,18 @@ function computeCell(
     const isRangeStabilize = polaritas === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
     if (target === null && !isRangeStabilize) return "—"; // target belum diisi → tidak dapat dihitung
     const actual = parseNum(getRaw(spec.actualIdx));
-    if (actual === null) return "0%";           // actual belum diisi → 0%
+    if (actual === null) return polaritas === "Stabilize" ? "—" : "0%";
     const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, polaritas, spec.minimize);
-    return formatPct(pct);
+    return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
   }
 
   if (spec.type === "avg") {
     const vals = spec.sourceIdxs
-      .map((i) => parseNum(getVal(i)))
+      .map((i) => parseNum(polaritas === "Stabilize" ? computeCell(subRows, getRaw, i, polaritas, true, kpiBaseline) : getVal(i)))
       .filter((v): v is number => v !== null);
     if (!vals.length) return "—";
-    return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length);
+    if (polaritas === "Stabilize" && vals.length !== spec.sourceIdxs.length) return "—";
+    return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length, fullPrecision);
   }
 
   if (spec.type === "ref") {
@@ -563,12 +621,20 @@ function computeCell(
     return pos + 1e-9 >= neg * mult ? "100%" : "0%";
   }
 
+  if (spec.type === "news_ratio") {
+    const actRaw = getRaw(spec.actualIdx).trim();
+    const tgtRaw = getRaw(spec.targetIdx).trim();
+    if (!actRaw || !tgtRaw) return "—";
+    const ratio = calculateNewsRatioAchievement(kpiBaseline ?? "1:1", tgtRaw, actRaw);
+    return ratio === null ? "—" : formatPct(ratio * 100, fullPrecision);
+  }
+
   if (spec.type === "color_band") {
     const actBand = getRaw(spec.actualIdx).trim();
     const tgtBand = getRaw(spec.targetIdx).trim();
     if (!actBand) return "—";
     const pct = computeColorBandAchievementPct(actBand, tgtBand);
-    return pct !== null ? formatPct(pct) : "—";
+    return pct !== null ? formatPct(pct, fullPrecision) : "—";
   }
 
   return "—";
@@ -579,9 +645,64 @@ export function computeTotal2026(
   kpi: KPIItem,
   subIdx: number,
   allCells: Record<string, Record<CellKey, string>>,
-  months: MonthEntry[]
+  months: MonthEntry[],
+  fullPrecision = false,
+  submittedContext?: KpiSubmittedTrackingContext,
 ): string {
   const sub = kpi.subRows[subIdx];
+  if (kpi.formula === "Nilai Akhir" && submittedContext) {
+    if (sub.compute?.type === "avg") {
+      const vals = sub.compute.sourceIdxs
+        .map((i) => parseNum(computeTotal2026(kpi, i, allCells, months, fullPrecision || kpi.polaritas === "Stabilize", submittedContext)))
+        .filter((v): v is number => v !== null);
+      if (!vals.length || (kpi.polaritas === "Stabilize" && vals.length !== sub.compute.sourceIdxs.length)) return "—";
+      return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length, fullPrecision);
+    }
+    if (sub.compute?.type === "ref") {
+      return computeTotal2026(kpi, sub.compute.sourceIdx, allCells, months, fullPrecision, submittedContext);
+    }
+    const subCfg = kpi.hasKpiSub && Array.isArray(kpi.kpiSubs) ? kpi.kpiSubs[Math.floor(subIdx / 3)] : undefined;
+    const periodSpec = subCfg
+      ? {
+          trackingPeriod: kpi.trackingPeriod,
+          periodicTargetBlock: subCfg.periodicTargetBlock ?? kpi.periodicTargetBlock,
+          blockedMonths: subCfg.blockedMonths ?? kpi.blockedMonths,
+          monthlyTargets: subCfg.monthlyTargets,
+        }
+      : kpi;
+    const chosenMonth = latestSubmittedActiveMonth(
+      months,
+      submittedContext.submittedMonthLabels,
+      submittedContext.year ?? 2026,
+      periodSpec,
+    );
+    if (!chosenMonth) return "—";
+    const isRevMonth = Boolean(submittedContext.revisionMonthLabels?.has(chosenMonth.label));
+    const snapForChosen = submittedContext.submittedCellsByMonthLabel?.[chosenMonth.label];
+    if (isRevMonth && !snapForChosen) return "—";
+    const chosenCells = snapForChosen ?? allCells[chosenMonth.id] ?? {};
+    const getChosenRaw = (idx: number): string => {
+      const key = ck(kpi.no, idx);
+      const stored = kpi.ratioType === "news"
+        ? reconstructNewsRatioCellString(chosenCells, key)
+        : String(chosenCells[key] ?? "");
+      const sr = kpi.subRows[idx];
+      if (sr && !sr.compute && sr.label.toLowerCase().startsWith("target") && !stored.trim()) {
+        return resolveKpiSubRowMonthTarget(kpi, idx, chosenMonth.label);
+      }
+      return stored;
+    };
+    if (sub.compute) {
+      if (sub.compute.type === "ratio") {
+        const actVal = parseNum(getChosenRaw(sub.compute.actualIdx));
+        if (actVal === null) return "—";
+      }
+      return computeCell(kpi.subRows, getChosenRaw, subIdx, kpi.polaritas, fullPrecision, kpi.baseline2025);
+    }
+    const rawVal = getChosenRaw(subIdx).trim();
+    return rawVal || "—";
+  }
+
   const activeMonths = months.filter((m) => !isMonthBlockedForKpi(kpi, m.label));
   const blockedTrackedCount = months.length - activeMonths.length;
 
@@ -602,10 +723,10 @@ export function computeTotal2026(
           return { actual, target: target ?? 0, rawTarget, range, hasActual: actual !== null };
         })
         .filter((v): v is { actual: number | null; target: number; rawTarget: string; range: ReturnType<typeof parseStabilizeRange>; hasActual: boolean } => v !== null);
-      if (!monthData.length) return "—";
+      if (!monthData.length || (kpi.polaritas === "Stabilize" && monthData.length !== activeMonths.length)) return "—";
 
       // If any configured month has no actual → 0%
-      if (monthData.some((v) => !v.hasActual)) return "0%";
+      if (monthData.some((v) => !v.hasActual || (kpi.polaritas === "Stabilize" && (v.actual! < 0 || (!v.range && v.target < 0))))) return kpi.polaritas === "Stabilize" ? "—" : "0%";
 
       const actuals = monthData.map((v) => v.actual as number);
       const totalPeriods = monthData.length + blockedTrackedCount;
@@ -630,7 +751,7 @@ export function computeTotal2026(
           ytdRangeRaw = `${avgLo}-${avgHi}`;
         }
         const pct = computePolaritasAchievementPct(ytdAct, ytdRangeRaw, 0, "Stabilize", spec.minimize);
-        return formatPct(pct);
+        return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
       }
 
       if (!kpi.subRowTargets) {
@@ -656,14 +777,14 @@ export function computeTotal2026(
           ytdTargetRaw = blockedTrackedCount === 0 && allSameRaw && monthData[0].rawTarget ? monthData[0].rawTarget : String(ytdTarget);
         }
         const pct = computePolaritasAchievementPct(ytdActual, ytdTargetRaw, ytdTarget, kpi.polaritas, spec.minimize);
-        return formatPct(pct);
+        return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
       }
 
       // Complex KPI: sum actuals / sum targets
       const totalActual = actuals.reduce((s, v) => s + v, 0);
       const totalTarget = monthData.reduce((s, v) => s + v.target, 0);
       const pct = computePolaritasAchievementPct(totalActual, String(totalTarget), totalTarget, kpi.polaritas, spec.minimize);
-      return formatPct(pct);
+      return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
     }
 
     if (spec.type === "avg") {
@@ -678,17 +799,17 @@ export function computeTotal2026(
           return parseNum(allCells[m.id]?.[ck(kpi.no, rs.actualIdx)] ?? "") === null;
         });
       });
-      if (anyMissingActual) return "0%";
+      if (anyMissingActual) return kpi.polaritas === "Stabilize" ? "—" : "0%";
 
       const vals = spec.sourceIdxs
-        .map((i) => parseNum(computeTotal2026(kpi, i, allCells, activeMonths)))
+        .map((i) => parseNum(computeTotal2026(kpi, i, allCells, activeMonths, fullPrecision || kpi.polaritas === "Stabilize")))
         .filter((v): v is number => v !== null);
-      if (!vals.length) return "—";
-      return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length);
+      if (!vals.length || (kpi.polaritas === "Stabilize" && vals.length !== spec.sourceIdxs.length)) return "—";
+      return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length, fullPrecision);
     }
 
     if (spec.type === "ref") {
-      return computeTotal2026(kpi, spec.sourceIdx, allCells, activeMonths);
+      return computeTotal2026(kpi, spec.sourceIdx, allCells, activeMonths, fullPrecision);
     }
 
     if (spec.type === "ratio_score") {
@@ -711,20 +832,34 @@ export function computeTotal2026(
       return formatPct(avg);
     }
 
+    if (spec.type === "news_ratio") {
+      const monthlyActuals = activeMonths.map((m) =>
+        reconstructNewsRatioCellString(allCells[m.id], ck(kpi.no, spec.actualIdx)),
+      );
+      const annualTarget =
+        kpi.target2026.trim() ||
+        activeMonths
+          .map((m) => (allCells[m.id]?.[ck(kpi.no, spec.targetIdx)] ?? "") || resolveKpiMonthTarget(kpi, m.label))
+          .find((t) => Boolean(t.trim())) ||
+        "";
+      const annualRes = calculateAnnualNewsRatio(kpi.baseline2025, annualTarget, monthlyActuals);
+      return annualRes === null ? "—" : formatPct(annualRes.achievement * 100, fullPrecision);
+    }
+
     if (spec.type === "color_band") {
       const scores = activeMonths
         .map((m): number | null => {
           const actBand = (allCells[m.id]?.[ck(kpi.no, spec.actualIdx)] ?? "").trim();
           const tgtBand = ((allCells[m.id]?.[ck(kpi.no, spec.targetIdx)] ?? "") || resolveKpiMonthTarget(kpi, m.label)).trim();
           return computeColorBandAchievementPct(actBand, tgtBand);
-        })
-        .filter((v): v is number => v !== null);
-      if (!scores.length) return "—";
+        });
+      if (!scores.length || scores.some((score) => score === null)) return "—";
+      const validScores = scores as number[];
       const finalPct =
         kpi.formula === "Nilai Akhir"
-          ? scores[scores.length - 1]
-          : scores.reduce((a, b) => a + b, 0) / scores.length;
-      return formatPct(finalPct);
+          ? validScores[validScores.length - 1]
+          : validScores.reduce((a, b) => a + b, 0) / validScores.length;
+      return formatPct(finalPct, fullPrecision);
     }
 
     return "—";
@@ -732,6 +867,16 @@ export function computeTotal2026(
 
   // Color-band & Ratio-mask editable/target rows: tampilkan nilai terakhir / mask
   const isTargetRow = sub.label.toLowerCase().startsWith("target");
+  if (kpi.ratioType === "news") {
+    if (isTargetRow) {
+      return kpi.target2026.trim() || "—";
+    }
+    const monthlyActuals = activeMonths.map((m) =>
+      reconstructNewsRatioCellString(allCells[m.id], ck(kpi.no, subIdx)),
+    );
+    const sumCounts = sumValidNewsRatios(monthlyActuals);
+    return sumCounts ? `${sumCounts.positive}:${sumCounts.negative}` : "—";
+  }
   if (kpi.colorIndicator || kpi.indicatorMode === "color") {
     const rawStrs = activeMonths
       .map((m) =>
@@ -794,12 +939,13 @@ export function computeTotal2026(
 export function computeKPIAchievement(
   kpi: KPIItem,
   allCells: Record<string, Record<CellKey, string>>,
-  months: MonthEntry[]
+  months: MonthEntry[],
+  submittedContext?: KpiSubmittedTrackingContext,
 ): number | null {
   let finalIdx = -1;
   kpi.subRows.forEach((sub, i) => { if (sub.compute && sub.bold) finalIdx = i; });
   if (finalIdx === -1) return null;
-  const val = computeTotal2026(kpi, finalIdx, allCells, months);
+  const val = computeTotal2026(kpi, finalIdx, allCells, months, true, submittedContext);
   const n = parseNum(val);
   if (n === null) return null;
   return n; // raw — caller caps at 100 for bobot multiplication
@@ -877,6 +1023,63 @@ export interface KPITrackingSnapshot {
   cellsMap: Record<string, Record<CellKey, string>>;
 }
 
+export function persistDecimalAchievementSnapshot(params: {
+  scopeKey: string;
+  kpiItems: KPIItem[];
+  cellsMap: Record<string, Record<CellKey, string>>;
+  months: MonthEntry[];
+  submittedContext?: KpiSubmittedTrackingContext;
+  actorId?: string;
+}): void {
+  const { scopeKey, kpiItems, cellsMap, months, submittedContext, actorId } = params;
+  if (!scopeKey || kpiItems.length === 0) return;
+  const byKpiNo: Record<string, { annualRatio: number | null; byMonth: Record<string, number | null> }> = {};
+  for (const kpi of kpiItems) {
+    const achPct = computeKPIAchievement(kpi, cellsMap, months, submittedContext);
+    const annualRatio = achPct === null ? null : achPct / 100;
+    let finalIdx = -1;
+    kpi.subRows.forEach((sub, i) => { if (sub.compute && sub.bold) finalIdx = i; });
+    const byMonth: Record<string, number | null> = {};
+    if (finalIdx >= 0) {
+      for (const m of months) {
+        if (isMonthBlockedForKpi(kpi, m.label)) {
+          byMonth[m.label] = null;
+          continue;
+        }
+        const getRaw = (idx: number) => {
+          const key = ck(kpi.no, idx);
+          const stored = kpi.ratioType === "news"
+            ? reconstructNewsRatioCellString(cellsMap[m.id], key)
+            : (cellsMap[m.id]?.[key] ?? "");
+          const sr = kpi.subRows[idx];
+          if (sr && !sr.compute && sr.label.toLowerCase().startsWith("target") && !stored) {
+            return resolveKpiSubRowMonthTarget(kpi, idx, m.label);
+          }
+          return stored;
+        };
+        const mPct = parseNum(computeCell(kpi.subRows, getRaw, finalIdx, kpi.polaritas, true, kpi.baseline2025));
+        byMonth[m.label] = mPct === null ? null : mPct / 100;
+      }
+    }
+    byKpiNo[kpi.no] = { annualRatio, byMonth };
+  }
+  const payload = {
+    version: 1 as const,
+    updatedAt: new Date().toISOString(),
+    byKpiNo,
+  };
+  try {
+    const raw = safeGetLocalRaw(KPI_ACHIEVEMENT_RATIOS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const nextMap = map && typeof map === "object" && !Array.isArray(map) ? map : {};
+    nextMap[scopeKey] = payload;
+    safeSetLocalJson(KPI_ACHIEVEMENT_RATIOS_KEY, nextMap);
+  } catch {
+    // ignore
+  }
+  void mergeKvMapRecord(KPI_ACHIEVEMENT_RATIOS_KEY, scopeKey, payload, actorId);
+}
+
 export function saveKPITracking(data: KPITrackingSnapshot, ownerOverride?: { employeeId: string; name: string }): void {
   try {
     const actor = getActiveUser();
@@ -884,6 +1087,15 @@ export function saveKPITracking(data: KPITrackingSnapshot, ownerOverride?: { emp
     const normId = normalizeEmployeeId(owner.employeeId);
     const isDelegated = normId !== normalizeEmployeeId(actor.employeeId);
     const actorLabel = isDelegated ? `${actor.name} | atas nama ${owner.name}` : actor.name;
+    const ownerItems = resolveEmployeeTrackingKpiItems(owner.employeeId);
+    persistDecimalAchievementSnapshot({
+      scopeKey: normId,
+      kpiItems: ownerItems,
+      cellsMap: data.cellsMap,
+      months: data.months,
+      submittedContext: resolvePersonalKpiSubmittedContext(owner.employeeId),
+      actorId: actor.employeeId,
+    });
     savePersistedState(`${KPI_STORE_KEY}_${normId}`, data, {
       kind: "kpi-tracking",
       docKey: `${owner.employeeId}:2026`,
@@ -955,9 +1167,12 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
     const isColor =
       rawMode === "color" ||
       Boolean(r.colorIndicator) ||
-      isKnownKpiColorBandValue(String(r.target2026 ?? "")) ||
-      isKnownKpiColorBandValue(String(r.baseline2025 ?? ""));
+      (r.indicatorMode == null &&
+        (isKnownKpiColorBandValue(String(r.target2026 ?? "")) ||
+          isKnownKpiColorBandValue(String(r.baseline2025 ?? ""))));
     const isRatio = rawMode === "ratio";
+    const rawRatioType = isRatio ? ((r.ratioType as KPIItem["ratioType"]) ?? "default") : undefined;
+    const isNewsSingleRatio = isRatio && rawRatioType === "news";
     const mt = (r.monthlyTargets && typeof r.monthlyTargets === "object" ? (r.monthlyTargets as Record<string, string>) : {});
     const firstRatioStr = String(r.target2026 ?? Object.values(mt).find(Boolean) ?? "6:1");
     const parsedFirstRatio = isRatio ? parseKpiRatioParts(firstRatioStr) : null;
@@ -1023,7 +1238,7 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
           return built;
         })()
       : isRatio
-        ? mkRatioScore(ratioMult ?? 6, negLabel, posLabel)
+        ? (isNewsSingleRatio ? mkNewsSingleRatio() : mkRatioScore(ratioMult ?? 6, negLabel, posLabel))
         : isColor
           ? mkColorBand()
           : mkSimple(isMinPol);
@@ -1055,6 +1270,7 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
       kpiSubs: isMultiSubKpi ? mappedKpiSubs : undefined,
       colorIndicator: isColor,
       indicatorMode: isColor ? "color" : rawMode,
+      ratioType: rawRatioType,
       ratioMultiplier: ratioMult,
       ratioPositiveLabel: r.ratioPositiveLabel ? String(r.ratioPositiveLabel) : undefined,
       ratioNegativeLabel: r.ratioNegativeLabel ? String(r.ratioNegativeLabel) : undefined,
@@ -1180,7 +1396,9 @@ export function evaluateEmployeeKPITracking(employeeId: string): EmployeeKPITrac
   );
   const opDir = isNonDirRsupOwner ? findRsupOperationalDirector() : undefined;
   const dirRawKey = opDir?.employeeId ? safeGetLocalRaw(`${KPI_STORE_KEY}_${normalizeEmployeeId(opDir.employeeId)}`) : null;
-  const combinedEmpCacheKey = isNonDirRsupOwner ? `${byEmpRaw ?? ""}||dir:${dirRawKey ?? ""}` : byEmpRaw;
+  const wfRawKey = safeGetLocalRaw("appraisal_workflow_v1");
+  const snapRawKey = safeGetLocalRaw(KPI_SUBMITTED_SNAPSHOTS_KEY);
+  const combinedEmpCacheKey = `${byEmpRaw ?? ""}||dir:${dirRawKey ?? ""}||wf:${wfRawKey ?? ""}||snap:${snapRawKey ?? ""}`;
   const cachedEval = _cachedEvalKpiByNorm.get(normId);
   if (cachedEval && cachedEval.empRaw === combinedEmpCacheKey && cachedEval.setRaw === rawSet) {
     return cachedEval.evalRes;
@@ -1244,6 +1462,7 @@ export function evaluateEmployeeKPITracking(employeeId: string): EmployeeKPITrac
   let trackedKpiCount = 0;
   let weightedSum = 0;
   if (hasAnyTrackingData) {
+    const personalSubCtx = resolvePersonalKpiSubmittedContext(employeeId);
     const dirSecATracking = isNonDirRsupOwner ? getRsupDirectorValidatedSectionATracking() : null;
     const dirMonthEntries: MonthEntry[] = dirSecATracking
       ? dirSecATracking.validatedMonths.map((vm) => ({
@@ -1252,13 +1471,20 @@ export function evaluateEmployeeKPITracking(employeeId: string): EmployeeKPITrac
           cells: dirSecATracking.validatedCellsByMonthLabel[vm.label] ?? {},
         }))
       : [];
+    const dirSubCtx: KpiSubmittedTrackingContext | undefined = dirSecATracking
+      ? {
+          submittedMonthLabels: new Set(dirSecATracking.validatedMonths.map((vm) => vm.label)),
+          submittedCellsByMonthLabel: dirSecATracking.validatedCellsByMonthLabel,
+          year: 2026,
+        }
+      : undefined;
     for (const k of empKpiList) {
       const isAutoSecA = isNonDirRsupOwner && (k.section || "A").toUpperCase() === "A";
       const ach = isAutoSecA
         ? (dirMonthEntries.length > 0
-            ? computeKPIAchievement(k, dirSecATracking!.validatedCellsByMonthLabel, dirMonthEntries)
+            ? computeKPIAchievement(k, dirSecATracking!.validatedCellsByMonthLabel, dirMonthEntries, dirSubCtx)
             : null)
-        : computeKPIAchievement(k, cellsMap, months);
+        : computeKPIAchievement(k, cellsMap, months, personalSubCtx);
       if (ach !== null) {
         trackedKpiCount++;
         weightedSum += (Math.min(ach, 100) / 100) * parseBobotDecimal(k.bobot) * 100;
@@ -1293,6 +1519,12 @@ const mkColorBand = (): SubRow[] => [
   { label: "Actual" },
   { label: "Target" },
   { label: "% Pencapaian", bold: true, compute: { type: "color_band", actualIdx: 0, targetIdx: 1 } },
+];
+
+const mkNewsSingleRatio = (): SubRow[] => [
+  { label: "Actual (Positif:Negatif)" },
+  { label: "Target Rasio" },
+  { label: "% Pencapaian", bold: true, compute: { type: "news_ratio", actualIdx: 0, targetIdx: 1 } },
 ];
 
 const SUB_KPI3: SubRow[] = [
@@ -1794,7 +2026,7 @@ function AddMonthModal({
   };
 
   const setVal = (key: CellKey, val: string) =>
-    setCells((prev) => ({ ...prev, [key]: val }));
+    setCells((prev) => applyCellUpdateWithNewsParts(prev, key, val, kpiItems));
 
   // Collect required (actual) fields that are empty
   const getMissingFields = () => {
@@ -1821,6 +2053,14 @@ function AddMonthModal({
   const separatorErrors: Record<string, string> = {};
   fillableKpiItems.forEach((kpi) => {
     if (label && isMonthBlockedForKpi(kpi, label)) return;
+    if (kpi.ratioType === "news") {
+      kpi.subRows.forEach((sub, si) => {
+        if (sub.compute || sub.label.toLowerCase().startsWith("target")) return;
+        const msg = validateNewsRatioInput(cells[ck(kpi.no, si)] ?? "");
+        if (msg) separatorErrors[ck(kpi.no, si)] = msg;
+      });
+      return;
+    }
     if (kpi.colorIndicator || kpi.indicatorMode === "color" || kpi.indicatorMode === "ratio") return;
     const target = targetFor(kpi);
     kpi.subRows.forEach((sub, si) => {
@@ -1981,7 +2221,7 @@ function AddMonthModal({
                 const rowGroups: ModalRowGroup[] = [];
                 kpi.subRows.forEach((sub, si) => {
                   if (!sub.compute) return;
-                  if (sub.compute.type === "ratio" || sub.compute.type === "color_band") {
+                  if (sub.compute.type === "ratio" || sub.compute.type === "color_band" || sub.compute.type === "news_ratio") {
                     usedIndices.add(sub.compute.targetIdx);
                     usedIndices.add(sub.compute.actualIdx);
                     usedIndices.add(si);
@@ -2058,7 +2298,7 @@ function AddMonthModal({
                           const sepErr = separatorErrors[ck(kpi.no, grp.actualIdx)];
                           const livePct =
                             grp.computeIdx !== undefined && (cells[ck(kpi.no, grp.actualIdx)] ?? "").trim()
-                              ? computeCell(kpi.subRows, getDraftRaw, grp.computeIdx, kpi.polaritas)
+                              ? computeCell(kpi.subRows, getDraftRaw, grp.computeIdx, kpi.polaritas, false, kpi.baseline2025)
                               : "—";
                           const liveNum = parseNum(livePct);
                           return (
@@ -2100,7 +2340,8 @@ function AddMonthModal({
                                 </label>
                                 {kpi.colorIndicator || kpi.indicatorMode === "color" ? (
                                   (() => {
-                                    const curBand = normalizeKpiColorBandValue(cells[ck(kpi.no, grp.actualIdx)] ?? "");
+                                    const rawBand = cells[ck(kpi.no, grp.actualIdx)] ?? "";
+                                    const curBand = normalizeKpiColorBandValue(rawBand) || rawBand;
                                     const cm = kpiColorBandMeta(curBand);
                                     return (
                                       <select
@@ -2111,13 +2352,26 @@ function AddMonthModal({
                                         }`}
                                         style={cm ? { background: cm.bg, borderColor: cm.border, color: cm.color } : undefined}
                                       >
-                                        <option value="" className="bg-white text-gray-800">— Pilih Warna Aktual (Biru / Merah / Hitam) —</option>
+                                        <option value="" className="bg-white text-gray-800">— Pilih Warna Aktual —</option>
+                                        {rawBand && !normalizeKpiColorBandValue(rawBand) && <option value={rawBand}>{rawBand} (tidak valid)</option>}
                                         {KPI_COLOR_BANDS.map((o) => (
                                           <option key={o.value} value={o.value} className="bg-white text-gray-800">{o.label}</option>
                                         ))}
                                       </select>
                                     );
                                   })()
+                                ) : kpi.ratioType === "news" ? (
+                                  <input
+                                    type="text"
+                                    value={cells[ck(kpi.no, grp.actualIdx)] ?? ""}
+                                    onChange={(e) => setVal(ck(kpi.no, grp.actualIdx), sanitizeNewsRatioInput(e.target.value))}
+                                    placeholder="Contoh: 7:1 (Positif:Negatif)"
+                                    className={`text-xs border rounded-lg px-3 py-2 outline-none transition-colors bg-white font-semibold ${
+                                      empty || sepErr
+                                        ? "border-red-400 bg-red-50 focus:border-red-500 placeholder-red-300"
+                                        : "border-teal-300 focus:border-[#1A284F]"
+                                    }`}
+                                  />
                                 ) : (
                                   <input
                                     type="text"
@@ -3332,6 +3586,7 @@ function KPITable({
   maskConfidentialNetProfit = false,
   suppressSectionARca = false,
   directorSectionATracking,
+  submittedContext,
 }: {
   months: MonthEntry[];
   editable: boolean;
@@ -3362,6 +3617,7 @@ function KPITable({
     validatedMonths: Array<{ id: string; label: string }>;
     validatedCellsByMonthLabel: Record<string, Record<string, string>>;
   };
+  submittedContext?: KpiSubmittedTrackingContext;
 }) {
   const sectionItems = (sec: string) => kpiItems.filter((k) => k.section === sec);
 
@@ -3415,12 +3671,21 @@ function KPITable({
     }));
   }, [readOnlySectionA, directorSectionATracking]);
 
+  const directorSubmittedContext: KpiSubmittedTrackingContext | undefined = React.useMemo(() => {
+    if (!directorSectionATracking) return undefined;
+    return {
+      submittedMonthLabels: new Set(directorSectionATracking.validatedMonths.map((vm) => vm.label)),
+      submittedCellsByMonthLabel: directorSectionATracking.validatedCellsByMonthLabel,
+      year: 2026,
+    };
+  }, [directorSectionATracking]);
+
   const computeEffectiveKpiAchievement = (kpi: KPIItem): number | null => {
     if (readOnlySectionA && (kpi.section || "A").toUpperCase() === "A") {
       if (!directorSectionATracking || directorValidatedMonthEntries.length === 0) return null;
-      return computeKPIAchievement(kpi, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries);
+      return computeKPIAchievement(kpi, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries, directorSubmittedContext);
     }
-    return computeKPIAchievement(kpi, effectiveCells, months);
+    return computeKPIAchievement(kpi, effectiveCells, months, submittedContext);
   };
 
   const ConfidentialBadge = () => (
@@ -3441,7 +3706,7 @@ function KPITable({
       return storedVal;
     };
     if (sub.compute) {
-      return computeCell(kpi.subRows, getRawWithTargetFallback, subIdx, kpi.polaritas);
+      return computeCell(kpi.subRows, getRawWithTargetFallback, subIdx, kpi.polaritas, false, kpi.baseline2025);
     }
     return getRawWithTargetFallback(subIdx);
   };
@@ -3610,12 +3875,13 @@ function KPITable({
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border" style={{ background: cm.bg, borderColor: cm.border, color: cm.color }}>
                           <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: cm.dot }} />{cm.label}
                         </span>
-                      ) : <span className="text-gray-300 text-[11px]">—</span>;
+                      ) : <span className="text-gray-400 text-[11px]">{cv || "—"}</span>;
                     })()
                   ) : kpi.colorIndicator && !isComputed ? (
                     /* Realisasi sub-row for color-indicator KPI */
                     (() => {
-                      const cellVal = normalizeKpiColorBandValue(effectiveCells[m.id]?.[ck(kpi.no, si)] ?? "");
+                      const rawColor = effectiveCells[m.id]?.[ck(kpi.no, si)] ?? "";
+                      const cellVal = normalizeKpiColorBandValue(rawColor) || rawColor;
                       const cm = kpiColorBandMeta(cellVal);
                       return isCellEditable ? (
                         <select
@@ -3625,6 +3891,7 @@ function KPITable({
                           style={{ borderColor: cm ? cm.border : "#e5e7eb", color: cm ? cm.color : "#9ca3af", background: cm ? cm.bg : "white" }}
                         >
                           <option value="">— Warna —</option>
+                          {rawColor && !normalizeKpiColorBandValue(rawColor) && <option value={rawColor}>{rawColor} (tidak valid)</option>}
                           {KPI_COLOR_BANDS.map((o) => (
                             <option key={o.value} value={o.value}>{o.label}</option>
                           ))}
@@ -3634,7 +3901,7 @@ function KPITable({
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border" style={{ background: cm.bg, borderColor: cm.border, color: cm.color }}>
                             <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: cm.dot }} />{cm.label}
                           </span>
-                        ) : <span className="text-gray-300 text-[11px]">—</span>
+                        ) : <span className="text-gray-400 text-[11px]">{rawColor || "—"}</span>
                       );
                     })()
                   ) : isComputed ? (
@@ -3733,18 +4000,40 @@ function KPITable({
                       })()}
                     </div>
                   ) : isCellEditable ? (
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={effectiveCells[m.id]?.[ck(kpi.no, si)] ?? ""}
-                      onChange={(e) => onCellChange?.(m.id, ck(kpi.no, si), sanitizeKpiNumericInput(e.target.value))}
-                      placeholder="—"
-                      className={`w-full text-center text-xs bg-transparent outline-none ${
-                        isEmptyActual
-                          ? "placeholder-red-300 text-gray-700"
-                          : "placeholder-gray-300 text-gray-700"
-                      } ${sub.bold ? "font-bold" : ""}`}
-                    />
+                    (() => {
+                      const curRawVal = effectiveCells[m.id]?.[ck(kpi.no, si)] ?? "";
+                      const newsCellErr = kpi.ratioType === "news" ? validateNewsRatioInput(curRawVal) : null;
+                      return (
+                        <div className="flex flex-col items-center">
+                          <input
+                            type="text"
+                            inputMode={kpi.ratioType === "news" ? "text" : "decimal"}
+                            value={curRawVal}
+                            onChange={(e) =>
+                              onCellChange?.(
+                                m.id,
+                                ck(kpi.no, si),
+                                kpi.ratioType === "news"
+                                  ? sanitizeNewsRatioInput(e.target.value)
+                                  : sanitizeKpiNumericInput(e.target.value),
+                              )
+                            }
+                            placeholder={kpi.ratioType === "news" ? "Pos:Neg" : "—"}
+                            title={newsCellErr ?? undefined}
+                            className={`w-full text-center text-xs bg-transparent outline-none ${
+                              newsCellErr
+                                ? "text-rose-700 font-bold underline decoration-rose-400"
+                                : isEmptyActual
+                                ? "placeholder-red-300 text-gray-700"
+                                : "placeholder-gray-300 text-gray-700"
+                            } ${sub.bold ? "font-bold" : ""}`}
+                          />
+                          {newsCellErr && (
+                            <span className="text-[9px] text-rose-600 font-semibold leading-tight mt-0.5">{newsCellErr}</span>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : isTargetRow ? (
                     <div className="flex items-center justify-center gap-1">
                       {kpi.indicatorMode === "ratio" ? (
@@ -3780,8 +4069,8 @@ function KPITable({
                 {(() => {
                   const total =
                     readOnlySectionA && isSecARow && directorSectionATracking
-                      ? computeTotal2026(kpi, si, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries)
-                      : computeTotal2026(kpi, si, effectiveCells, months);
+                      ? computeTotal2026(kpi, si, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries, false, directorSubmittedContext)
+                      : computeTotal2026(kpi, si, effectiveCells, months, false, submittedContext);
                   const colorCls = isComputed || sub.bold
                     ? getPctColor(total)
                     : (total === "—" ? "text-gray-300" : "text-blue-800");
@@ -5406,7 +5695,7 @@ function KPIWorkspace({
     hasUserMutatedTrackingRef.current = true;
     setCellsMap((prev) => ({
       ...prev,
-      [monthId]: { ...(prev[monthId] ?? {}), [key]: val },
+      [monthId]: applyCellUpdateWithNewsParts(prev[monthId] ?? {}, key, val, trackingKpiItems),
     }));
   };
 
@@ -5429,7 +5718,7 @@ function KPIWorkspace({
       // Clicked from a specific % Pencapaian row — use that sub-row's actual/target
       const computeSub = kpi.subRows[subIdx];
       const spec = computeSub?.compute;
-      const val = computeCell(kpi.subRows, getRaw, subIdx, kpi.polaritas);
+      const val = computeCell(kpi.subRows, getRaw, subIdx, kpi.polaritas, false, kpi.baseline2025);
       const n = parseNum(val);
       achievementPct = n !== null ? Math.min(n, 100) : 0;
       if (achievementPct >= 100) return;
@@ -5446,6 +5735,9 @@ function KPIWorkspace({
       } else if (spec?.type === "ratio_score") {
         target = getRaw(spec.negIdx) || kpi.monthlyTargets?.[month?.label ?? ""] || kpi.target2026;
         actual = getRaw(spec.posIdx);
+      } else if (spec?.type === "news_ratio") {
+        target = getRaw(spec.targetIdx) || kpi.monthlyTargets?.[month?.label ?? ""] || kpi.target2026;
+        actual = getRaw(spec.actualIdx);
       } else {
         const tIdx = kpi.subRows.findIndex((s) => !s.compute && s.label.toLowerCase().startsWith("target"));
         target = (tIdx >= 0 ? getRaw(tIdx) : "") || kpi.monthlyTargets?.[month?.label ?? ""] || kpi.target2026;
@@ -5557,12 +5849,22 @@ function KPIWorkspace({
       }
       return out;
     })();
+    const exportSubCtx = isBusinessWorkspace
+      ? resolveBusinessKpiSubmittedContext(businessSettingScopeKey, businessScopeKey, months)
+      : resolvePersonalKpiSubmittedContext(activeUser.employeeId);
+    const dirExportSubCtx: KpiSubmittedTrackingContext | undefined = dirValidatedSecA
+      ? {
+          submittedMonthLabels: new Set(dirValidatedSecA.validatedMonths.map((vm) => vm.label)),
+          submittedCellsByMonthLabel: dirValidatedSecA.validatedCellsByMonthLabel,
+          year: 2026,
+        }
+      : undefined;
     const computeExportAch = (k: KPIItem, mList: MonthEntry[]) => {
       if (readOnlyPersonalSectionA && (k.section || "A").toUpperCase() === "A") {
         if (!dirValidatedSecA || dirExportMonthEntries.length === 0) return null;
-        return computeKPIAchievement(k, dirValidatedSecA.validatedCellsByMonthLabel, dirExportMonthEntries);
+        return computeKPIAchievement(k, dirValidatedSecA.validatedCellsByMonthLabel, dirExportMonthEntries, dirExportSubCtx);
       }
-      return computeKPIAchievement(k, effectiveExportMap, mList);
+      return computeKPIAchievement(k, effectiveExportMap, mList, exportSubCtx);
     };
     // Bila belum ada bulan tracking ditambahkan, sediakan kolom bulan awal Jan-26 sebagai template pengisian
     const exportMonths: MonthEntry[] =
@@ -5669,7 +5971,7 @@ function KPIWorkspace({
               };
             }
             const val = isComp
-              ? computeCell(kpi.subRows, (idx) => effectiveExportMap[m.id]?.[ck(kpi.no, idx)] ?? "", si, kpi.polaritas)
+              ? computeCell(kpi.subRows, (idx) => effectiveExportMap[m.id]?.[ck(kpi.no, idx)] ?? "", si, kpi.polaritas, false, kpi.baseline2025)
               : (effectiveExportMap[m.id]?.[ck(kpi.no, si)] ??
                   (sub.label.toLowerCase().startsWith("target")
                     ? (resolveKpiSubRowMonthTarget(kpi, si, m.label) || kpi.monthlyTargets?.[m.label] || kpi.target2026 || "")
@@ -5683,8 +5985,8 @@ function KPIWorkspace({
           const totalVal = maskRowExport
             ? (si === 0 ? "confidential" : "")
             : readOnlyPersonalSectionA && (kpi.section || "A").toUpperCase() === "A" && dirValidatedSecA
-            ? computeTotal2026(kpi, si, dirValidatedSecA.validatedCellsByMonthLabel, dirExportMonthEntries)
-            : computeTotal2026(kpi, si, effectiveExportMap, exportMonths);
+            ? computeTotal2026(kpi, si, dirValidatedSecA.validatedCellsByMonthLabel, dirExportMonthEntries, false, dirExportSubCtx)
+            : computeTotal2026(kpi, si, effectiveExportMap, exportMonths, false, exportSubCtx);
           const totalCell: StyledExcelCell = {
             value: totalVal,
             style: maskRowExport
@@ -6004,17 +6306,27 @@ function KPIWorkspace({
         const cleanAct = rawActual.trim();
         const cleanTgt = rawTarget.trim();
         const isColorKpi =
-          kpiObj.subRows.some((sr) => sr.compute?.type === "color_band") ||
-          isKnownKpiColorBandValue(cleanTgt);
+          kpiObj.subRows.some((sr) => sr.compute?.type === "color_band");
         if (isColorKpi) {
           const normCol = normalizeKpiColorBandValue(cleanAct);
           if (!normCol || !isKnownKpiColorBandValue(cleanAct)) {
             return {
               ok: false,
-              reason: `Indikator mode Warna mengharuskan nilai "Biru", "Merah", atau "Hitam" sesuai Target "${cleanTgt || "Biru"}" (nilai di-upload: "${cleanAct}").`,
+              reason: `Indikator mode Warna mengharuskan nilai Emas, Hijau, Biru, Merah, atau Hitam (nilai di-upload: "${cleanAct}").`,
             };
           }
           return { ok: true, normalizedValue: normCol };
+        }
+
+        if (kpiObj.ratioType === "news") {
+          const newsErr = validateNewsRatioInput(cleanAct);
+          if (newsErr || !parseNewsRatio(cleanAct)) {
+            return {
+              ok: false,
+              reason: newsErr || `Format Actual "${cleanAct}" wajib bilangan bulat POSITIF:NEGATIF dengan penyebut > 0 sesuai Target "${cleanTgt}".`,
+            };
+          }
+          return { ok: true, normalizedValue: cleanAct.replace(/\s+/g, "") };
         }
 
         const ratioScoreSub = kpiObj.subRows.find((sr) => sr.compute?.type === "ratio_score");
@@ -6208,7 +6520,7 @@ function KPIWorkspace({
             }
           }
           if (!newCellsMap[mId]) newCellsMap[mId] = {} as Record<CellKey, string>;
-          newCellsMap[mId][ck(currentKpiNo, si)] = fmtRes.normalizedValue;
+          newCellsMap[mId] = applyCellUpdateWithNewsParts(newCellsMap[mId], ck(currentKpiNo, si), fmtRes.normalizedValue, targetList);
           importedValidCells += 1;
         });
       }
@@ -6295,9 +6607,18 @@ function KPIWorkspace({
     next: Record<string, Record<CellKey, string>>,
     monthsOverride?: MonthEntry[],
   ) => {
+    const effectiveMonths = monthsOverride ?? months;
+    persistDecimalAchievementSnapshot({
+      scopeKey: businessScopeKey,
+      kpiItems: businessTrackingItems,
+      cellsMap: next,
+      months: effectiveMonths,
+      submittedContext: resolveBusinessKpiSubmittedContext(businessSettingScopeKey, businessScopeKey, effectiveMonths),
+      actorId: actorUser.employeeId,
+    });
     saveBusinessKpiTrackingSnapshot({
       trackingScopeKey: businessScopeKey,
-      months: monthsOverride ?? months,
+      months: effectiveMonths,
       cellsMap: next,
       actorId: actorUser.employeeId,
       actorLabel: effectiveActorLabel,
@@ -6310,7 +6631,7 @@ function KPIWorkspace({
     setBusinessCellsMap((prev) => {
       const next = {
         ...prev,
-        [monthId]: { ...(prev[monthId] ?? {}), [key]: val },
+        [monthId]: applyCellUpdateWithNewsParts(prev[monthId] ?? {}, key, val, businessTrackingItems),
       };
       persistBusinessCells(next);
       return next;
@@ -6356,6 +6677,9 @@ function KPIWorkspace({
   const kpiMonthStatuses = isBusinessWorkspace
     ? getBusinessKpiMonthStatuses(businessSettingScopeKey, months)
     : getKpiMonthStatuses(activeUser.employeeId);
+  const activeSubmittedContext = isBusinessWorkspace
+    ? resolveBusinessKpiSubmittedContext(businessSettingScopeKey, businessScopeKey, months)
+    : resolvePersonalKpiSubmittedContext(activeUser.employeeId);
   const validatedMonthLabels = new Set(
     kpiMonthStatuses.filter((m) => m.state === "validated").map((m) => m.label),
   );
@@ -6398,7 +6722,7 @@ function KPIWorkspace({
             }
             return storedVal;
           };
-          const n = parseNum(computeCell(kpi.subRows, getRaw, si, kpi.polaritas));
+          const n = parseNum(computeCell(kpi.subRows, getRaw, si, kpi.polaritas, false, kpi.baseline2025));
           void n;
           if (!doesKpiSubRowRequireRca(kpi, si, getRaw)) return;
           const subMeta = getKpiSubItemMeta(kpi, si, m.id);
@@ -6432,6 +6756,7 @@ function KPIWorkspace({
     } else {
       let hasAnyActualInput = false;
       const incompleteMonths: string[] = [];
+      const invalidNewsRatioReasons: string[] = [];
       for (const m of pendingMonths) {
         const mCells = cellsMap[m.id] ?? m.cells ?? {};
         let monthHasEmpty = false;
@@ -6449,6 +6774,10 @@ function KPIWorkspace({
             const v = String(activeMap[ck(kpi.no, si)] ?? "").trim();
             if (v.length > 0 && v !== "—") {
               hasAnyActualInput = true;
+              if (kpi.ratioType === "news") {
+                const rErr = validateNewsRatioInput(v);
+                if (rErr) invalidNewsRatioReasons.push(`${m.label} KPI #${kpi.no}: ${rErr}`);
+              }
             } else {
               monthHasEmpty = true;
             }
@@ -6465,6 +6794,9 @@ function KPIWorkspace({
         reasons.push("Belum ada nilai aktual KPI yang diisi.");
       } else if (incompleteMonths.length > 0) {
         reasons.push(`Nilai aktual belum lengkap pada bulan: ${incompleteMonths.join(", ")}.`);
+      }
+      if (invalidNewsRatioReasons.length > 0) {
+        reasons.push(`Format Rasio Berita tidak valid: ${invalidNewsRatioReasons.join("; ")}`);
       }
 
       if (missingRcaTags.length > 0) {
@@ -6516,6 +6848,13 @@ function KPIWorkspace({
     const _d = new Date();
     const dateStr = `${String(_d.getDate()).padStart(2, "0")}/${String(_d.getMonth() + 1).padStart(2, "0")}/${_d.getFullYear()}`;
     setSubmittedDate(dateStr);
+    const activeMapForSubmit = isBusinessWorkspace ? businessCellsMap : cellsMap;
+    const submittedSnapPatch: Record<string, Record<string, string>> = {};
+    for (const m of months) {
+      if (submitMonthLabels.includes(m.label)) {
+        submittedSnapPatch[m.label] = { ...(m.cells ?? {}), ...(activeMapForSubmit[m.id] ?? {}) };
+      }
+    }
     if (isBusinessWorkspace) {
       persistBusinessCells(businessCellsMap, months);
       submitKpiBusinessWorkflow({
@@ -6526,6 +6865,7 @@ function KPIWorkspace({
         actorUser,
         actorLabel: effectiveActorLabel,
         submittedMonths: submitMonthLabels,
+        submittedCellsByMonth: submittedSnapPatch,
       });
       const rcaSubmitted = submitRCAsForMonths(effectiveDataOwnerKey, submitMonthLabels);
       setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(effectiveDataOwnerKey)));
@@ -6534,7 +6874,9 @@ function KPIWorkspace({
       );
     } else {
       // KPI Tracking & RCA bulan yang diajukan dikirim bersamaan ke approver (Checker → AP1 → AP2 → Validator)
-      submitWorkflowModule("KPI", "measurement", dateStr, activeUser.employeeId, submitMonthLabels);
+      submitWorkflowModule("KPI", "measurement", dateStr, activeUser.employeeId, submitMonthLabels, {
+        submittedCellsByMonth: submittedSnapPatch,
+      });
       const rcaSubmitted = submitRCAsForMonths(activeUser.employeeId, submitMonthLabels);
       setStoredRCAStatus(buildStoredRCAStatusMap(loadRCASubmissions(activeUser.employeeId)));
       toast.success(
@@ -7135,6 +7477,12 @@ function KPIWorkspace({
                 }
                 const editedMonthIds = new Set(approvedEditTargets.map((t) => t.monthId));
                 const editedMonthLabels = months.filter((m) => editedMonthIds.has(m.id)).map((m) => m.label);
+                const editResubmitSnapPatch: Record<string, Record<string, string>> = {};
+                for (const m of months) {
+                  if (editedMonthIds.has(m.id)) {
+                    editResubmitSnapPatch[m.label] = { ...(m.cells ?? {}), ...(currentCells[m.id] ?? {}) };
+                  }
+                }
                 saveKPITracking({ months, cellsMap }, activeUser);
                 completeKpiTrackingEditSession(activeUser.employeeId, diffMap);
                 setActiveEditRequest(undefined);
@@ -7149,6 +7497,7 @@ function KPIWorkspace({
                   {
                     isEditResubmit: true,
                     editedCellsDiff: diffMap,
+                    submittedCellsByMonth: editResubmitSnapPatch,
                   },
                 );
                 toast.success("Perubahan KPI Tracking berhasil disimpan dan diajukan kembali ke Approver.");
@@ -7392,6 +7741,7 @@ function KPIWorkspace({
               maskConfidentialNetProfit={maskConfidentialNetProfit}
               suppressSectionARca={suppressPersonalSectionARca}
               directorSectionATracking={directorValidatedSectionA}
+              submittedContext={activeSubmittedContext}
             />
           </div>
         );
@@ -7957,7 +8307,7 @@ export function getKpiTrackingRcaCandidates(employeeId?: string): KPITrackingRCA
         const sub = kpi.subRows[si];
         if (!sub.compute || sub.compute.type === "avg") continue;
         const getRaw = (idx: number) => mCells[ck(kpi.no, idx)] ?? "";
-        const val = computeCell(kpi.subRows, getRaw, si, kpi.polaritas);
+        const val = computeCell(kpi.subRows, getRaw, si, kpi.polaritas, false, kpi.baseline2025);
         if (!doesKpiSubRowRequireRca(kpi, si, getRaw, val)) continue;
         const n = parseNum(val) ?? 0;
 
@@ -7981,6 +8331,9 @@ export function getKpiTrackingRcaCandidates(employeeId?: string): KPITrackingRCA
         } else if (spec.type === "ratio_score") {
           targetVal = getRaw(spec.negIdx) || kpi.monthlyTargets?.[m.label] || kpi.target2026;
           actualVal = getRaw(spec.posIdx);
+        } else if (spec.type === "news_ratio") {
+          targetVal = getRaw(spec.targetIdx) || kpi.monthlyTargets?.[m.label] || kpi.target2026;
+          actualVal = getRaw(spec.actualIdx);
         } else if (spec.type === "color_band") {
           const rawT = getRaw(spec.targetIdx) || resolveKpiMonthTarget(kpi, m.label) || kpi.target2026;
           targetVal = normalizeKpiColorBandValue(rawT) || rawT;

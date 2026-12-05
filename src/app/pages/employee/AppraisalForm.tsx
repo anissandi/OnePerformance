@@ -1,5 +1,6 @@
 // @refresh reset
 import { useState, useEffect } from "react";
+import { useLanguage } from "../../context/LangContext";
 import { X, CheckCircle2, FileCheck, Lock, Clock, RotateCcw } from "lucide-react";
 import {
   saveAppraisalSelf, loadAppraisalSelf, loadAllAppraisalApprovers,
@@ -463,6 +464,7 @@ function SuccessModal({ onClose }: { onClose: () => void }) {
 }
 
 export function AppraisalForm() {
+  const { lang } = useLanguage();
   const [formsList, setFormsList] = useState<FormDef[]>(() => loadMasterAppraisalForms());
   const [activeForm, setActiveForm] = useState<"A" | "B" | "C">("A");
 
@@ -799,11 +801,11 @@ export function AppraisalForm() {
                     </div>
                   </th>
                   <th className="py-3 px-4 text-center font-semibold text-sky-700 w-36 border-l border-gray-200">
-                    <div>Approver 1</div>
+                    <div>{lang === "ID" ? "Evaluasi Atasan 1" : "Approver 1"}</div>
                     <div className="text-[10px] text-gray-400 font-normal mt-0.5">Nilai (1–5)</div>
                   </th>
                   <th className="py-3 px-4 text-center font-semibold text-emerald-700 w-36 border-l border-gray-200">
-                    <div>Approver 2</div>
+                    <div>{lang === "ID" ? "Evaluasi Atasan 2" : "Approver 2"}</div>
                     <div className="text-[10px] text-gray-400 font-normal mt-0.5">Nilai (1–5)</div>
                   </th>
                 </tr>

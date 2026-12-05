@@ -1,6 +1,7 @@
 import type { ApprovalRow, ReviewerRole } from "../../components/ReviewDrawer";
 import {
   buildEmployeeIdMatchSet,
+  mergeKvMapRecord,
   readEmployeeKpiSettingSlice,
   readEmployeeWorkflowSlice,
   safeGetLocalRaw,
@@ -22,6 +23,10 @@ import {
 import { triggerApprovalTransactionNotification } from "../../store/notificationStore";
 import { resolveActingApproverLabel } from "../../store/delegationStore";
 import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../../utils/dateFormat";
+import {
+  KPI_SUBMITTED_SNAPSHOTS_KEY,
+  type KpiSubmittedTrackingContext,
+} from "../../utils/kpiSubmittedMonth";
 
 export const MOCK_EMPLOYEE_ID = "EMP-002";
 const KEY = "appraisal_workflow_v1";
@@ -61,6 +66,8 @@ export interface WorkflowRecord {
   isEditResubmit?: boolean;
   /** Daftar sel KPI Tracking yang berubah saat Re-submit Edit KPI Tracking (`${monthId}::${kpiNo}__${subIdx}`) */
   editedCellsDiff?: Record<string, EditedKpiCellDiff>;
+  /** Snapshot nilai sel KPI Tracking per label bulan pada saat terakhir kali disubmit */
+  submittedCellsByMonth?: Record<string, Record<string, string>>;
 }
 export type WorkflowLogStage = "checker" | "approver1" | "approver2" | "validator";
 export interface WorkflowDecisionLogEntry {
@@ -425,6 +432,87 @@ export function resetWorkflowPhaseForEmployee(
   });
   window.dispatchEvent(new Event("appraisal-updated"));
 }
+
+export function saveSubmittedKpiTrackingSnapshotMap(
+  scopeKey: string,
+  byMonthPatch: Record<string, Record<string, string>>,
+  actorId?: string,
+): Record<string, Record<string, string>> {
+  const cleanScope = String(scopeKey ?? "").trim();
+  if (!cleanScope) return byMonthPatch;
+  let allMap: Record<string, { version: 1; updatedAt: string; byMonthLabel: Record<string, Record<string, string>> }> = {};
+  try {
+    const raw = safeGetLocalRaw(KPI_SUBMITTED_SNAPSHOTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) allMap = parsed;
+  } catch {
+    allMap = {};
+  }
+  const prevByMonth = allMap[cleanScope]?.byMonthLabel ?? {};
+  const mergedByMonth: Record<string, Record<string, string>> = { ...prevByMonth };
+  for (const [mLbl, cells] of Object.entries(byMonthPatch)) {
+    if (mLbl && cells && typeof cells === "object") {
+      mergedByMonth[mLbl] = { ...cells };
+    }
+  }
+  const nextRec = {
+    version: 1 as const,
+    updatedAt: new Date().toISOString(),
+    byMonthLabel: mergedByMonth,
+  };
+  allMap[cleanScope] = nextRec;
+  safeSetLocalJson(KPI_SUBMITTED_SNAPSHOTS_KEY, allMap);
+  void mergeKvMapRecord(KPI_SUBMITTED_SNAPSHOTS_KEY, cleanScope, nextRec, actorId);
+  return mergedByMonth;
+}
+
+export function pruneSubmittedKpiTrackingSnapshotMap(
+  scopeKey: string,
+  keepMonthLabels: readonly string[],
+  actorId?: string,
+): Record<string, Record<string, string>> {
+  const cleanScope = String(scopeKey ?? "").trim();
+  const keepSet = new Set(keepMonthLabels);
+  let allMap: Record<string, { version: 1; updatedAt: string; byMonthLabel: Record<string, Record<string, string>> }> = {};
+  try {
+    const raw = safeGetLocalRaw(KPI_SUBMITTED_SNAPSHOTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) allMap = parsed;
+  } catch {
+    allMap = {};
+  }
+  const prevByMonth = allMap[cleanScope]?.byMonthLabel ?? {};
+  const prunedByMonth: Record<string, Record<string, string>> = {};
+  for (const [mLbl, cells] of Object.entries(prevByMonth)) {
+    if (keepSet.has(mLbl)) prunedByMonth[mLbl] = cells;
+  }
+  const nextRec = {
+    version: 1 as const,
+    updatedAt: new Date().toISOString(),
+    byMonthLabel: prunedByMonth,
+  };
+  allMap[cleanScope] = nextRec;
+  safeSetLocalJson(KPI_SUBMITTED_SNAPSHOTS_KEY, allMap);
+  void mergeKvMapRecord(KPI_SUBMITTED_SNAPSHOTS_KEY, cleanScope, nextRec, actorId);
+  return prunedByMonth;
+}
+
+export function readSubmittedKpiTrackingSnapshotMap(scopeKey: string): Record<string, Record<string, string>> {
+  const cleanScope = String(scopeKey ?? "").trim();
+  if (!cleanScope) return {};
+  try {
+    const raw = safeGetLocalRaw(KPI_SUBMITTED_SNAPSHOTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const rec = parsed?.[cleanScope];
+    if (rec?.byMonthLabel && typeof rec.byMonthLabel === "object") {
+      return rec.byMonthLabel as Record<string, Record<string, string>>;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 export function submitWorkflowModule(
   module: string,
   phase: WorkflowRecord["phase"] = "measurement",
@@ -434,6 +522,7 @@ export function submitWorkflowModule(
   options?: {
     isEditResubmit?: boolean;
     editedCellsDiff?: Record<string, EditedKpiCellDiff>;
+    submittedCellsByMonth?: Record<string, Record<string, string>>;
   },
 ) {
   const normalizedDate = normalizeDateDDMMYYYY(date);
@@ -461,9 +550,18 @@ export function submitWorkflowModule(
   const mergedEditedDiff = isResubmitEdit
     ? { ...(existing?.editedCellsDiff ?? {}), ...(options?.editedCellsDiff ?? {}) }
     : existing?.editedCellsDiff;
+  const normEmp = normalizeEmployeeId(employeeId);
+  const mergedSubmittedCells =
+    module === "KPI" && phase === "measurement"
+      ? saveSubmittedKpiTrackingSnapshotMap(
+          normEmp,
+          { ...(existing?.submittedCellsByMonth ?? {}), ...(options?.submittedCellsByMonth ?? {}) },
+          getActiveUser().employeeId,
+        )
+      : existing?.submittedCellsByMonth;
   write({
     key,
-    employeeId: normalizeEmployeeId(employeeId),
+    employeeId: normEmp,
     module,
     phase,
     year: "2026",
@@ -476,6 +574,7 @@ export function submitWorkflowModule(
     validatedMonths,
     isEditResubmit: isResubmitEdit,
     editedCellsDiff: mergedEditedDiff,
+    submittedCellsByMonth: mergedSubmittedCells,
   });
   triggerApprovalTransactionNotification({
     employeeId: normalizeEmployeeId(employeeId),
@@ -517,11 +616,13 @@ export function cancelSubmittedKpiMeasurement(employeeId: string): boolean {
   if (hasRealApproverDecision) return false;
 
   const prevValidated = existing.validatedMonths ?? [];
+  const prunedSnaps = pruneSubmittedKpiTrackingSnapshotMap(normId, prevValidated, getActiveUser().employeeId);
   if (prevValidated.length > 0) {
     const restored: WorkflowRecord = {
       ...existing,
       submittedMonths: [...prevValidated],
       validatedMonths: [...prevValidated],
+      submittedCellsByMonth: prunedSnaps,
       decisions: {
         validator: {
           status: "Validated",
@@ -533,6 +634,12 @@ export function cancelSubmittedKpiMeasurement(employeeId: string): boolean {
   } else {
     const remaining = all.filter((r) => r.key !== existing.key);
     savePersistedState(KEY, remaining);
+    try {
+      const prevSlice = readEmployeeWorkflowSlice<WorkflowRecord>(existing.employeeId).filter((r) => r.key !== existing.key);
+      saveEmployeeWorkflowSlice(existing.employeeId, prevSlice);
+    } catch {
+      // ignore
+    }
     void syncToSupabase({
       kind: "workflow-delete",
       docKeys: [existing.key],
@@ -883,6 +990,33 @@ export function getKpiMonthStatuses(employeeId: string): Array<{ label: string; 
         : "pending"
       : "not_submitted",
   }));
+}
+
+export function resolvePersonalKpiSubmittedContext(employeeId: string, year = 2026): KpiSubmittedTrackingContext {
+  const normId = normalizeEmployeeId(employeeId);
+  const statuses = getKpiMonthStatuses(employeeId);
+  const submittedSet = new Set<string>();
+  const revisionSet = new Set<string>();
+  for (const st of statuses) {
+    if (st.state === "validated" || st.state === "pending" || st.state === "revision") {
+      submittedSet.add(st.label);
+    }
+    if (st.state === "revision") {
+      revisionSet.add(st.label);
+    }
+  }
+  const rec = findBestWorkflowRecordForEmployee(loadWorkflowRecords(), employeeId, "KPI", "measurement", String(year));
+  const fromKv = readSubmittedKpiTrackingSnapshotMap(normId);
+  const mergedSnaps: Record<string, Record<string, string>> = {
+    ...(rec?.submittedCellsByMonth ?? {}),
+    ...fromKv,
+  };
+  return {
+    submittedMonthLabels: submittedSet,
+    revisionMonthLabels: revisionSet,
+    submittedCellsByMonthLabel: mergedSnaps,
+    year,
+  };
 }
 
 export function saveWorkflowAssessment(no: string, role: ReviewerRole, ratings: Record<string, number>, comments: Record<string, string>, date: string) {

@@ -1982,6 +1982,7 @@ function AppraisalFormReview({
   activeForm: "A" | "B" | "C";
   setActiveForm: (f: "A" | "B" | "C") => void;
 }) {
+  const { lang } = useLanguage();
   const formsList = loadMasterAppraisalForms();
   const readRating = (map: Record<string, number>, fId: string, itemNo: number): number | undefined =>
     map[`${fId}-${itemNo}`] ?? map[`${fId}__${itemNo}`];
@@ -2019,7 +2020,7 @@ function AppraisalFormReview({
   const isAdminGlobalInspector = Boolean(readOnlyView && isAdminOrHrIcfRole(getActiveUser().role));
   const showApp1 = reviewerRole === "approver2";
   const assessorColor = reviewerRole === "approver1" ? "indigo" : "teal";
-  const assessorLabel = reviewerRole === "approver1" ? "Evaluasi Approver 1" : "Evaluasi Approver 2";
+  const assessorLabel = reviewerRole === "approver1" ? (lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1") : (lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2");
 
   const selfRated     = form.items.filter((i) => readRating(selfRatings, form.id, i.no) != null).length;
   const app1Rated     = form.items.filter((i) => readRating(firstRatings, form.id, i.no) != null).length;
@@ -2180,13 +2181,13 @@ function AppraisalFormReview({
                       </div>
                     </th>
                     <th className="py-3 px-4 text-center font-semibold text-indigo-700 border-r border-gray-200 w-56">
-                      <div>Evaluasi Approver 1</div>
+                      <div>{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</div>
                       <div className="flex justify-around mt-1 text-indigo-300 font-normal text-xs">
                         {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                       </div>
                     </th>
                     <th className="py-3 px-4 text-center font-semibold text-teal-700 w-56">
-                      <div>Evaluasi Approver 2</div>
+                      <div>{lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2"}</div>
                       <div className="flex justify-around mt-1 text-teal-300 font-normal text-xs">
                         {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                       </div>
@@ -2202,7 +2203,7 @@ function AppraisalFormReview({
                     </th>
                     {showApp1 && (
                       <th className="py-3 px-4 text-center font-semibold text-blue-700 border-r border-gray-200 w-56">
-                        <div>Evaluasi Approver 1</div>
+                        <div>{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</div>
                         <div className="flex justify-around mt-1 text-blue-300 font-normal text-xs">
                           {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                         </div>
@@ -2342,8 +2343,8 @@ function AppraisalFormReview({
                   <th className="py-3 px-5 text-left border-r border-gray-200 w-40">Form</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200">Bobot</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200">Evaluasi Pribadi Karyawan</th>
-                  <th className="py-3 px-5 text-center border-r border-gray-200 text-indigo-600">Evaluasi Approver 1</th>
-                  <th className="py-3 px-5 text-center border-r border-gray-200 text-teal-600">Evaluasi Approver 2</th>
+                  <th className="py-3 px-5 text-center border-r border-gray-200 text-indigo-600">{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</th>
+                  <th className="py-3 px-5 text-center border-r border-gray-200 text-teal-600">{lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2"}</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200 text-amber-700 bg-amber-50/60">Aktual</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200 text-purple-700 bg-purple-50/60">Konversi Nilai</th>
                   <th className="py-3 px-5 text-center text-green-700 bg-green-50/60">Skor Final</th>
@@ -2453,6 +2454,7 @@ function ManagerialSkillReview({
   indicatorItem: FormItem | MSItem | null;
   setIndicatorItem: (item: FormItem | MSItem | null) => void;
 }) {
+  const { lang } = useLanguage();
   const msItems = loadMasterMSItems();
   const msSelfObj = loadMSSelfRatings(row.employeeId);
   const selfRatings = msSelfObj && !msSelfObj.isDraft ? (msSelfObj.ratings ?? {}) : {};
@@ -2488,7 +2490,7 @@ function ManagerialSkillReview({
   const isAdminGlobalInspector = Boolean(readOnlyView && isAdminOrHrIcfRole(getActiveUser().role));
   const showApp1 = reviewerRole === "approver2";
   const assessorColor = reviewerRole === "approver1" ? "indigo" : "teal";
-  const assessorLabel = reviewerRole === "approver1" ? "Evaluasi Approver 1" : "Evaluasi Approver 2";
+  const assessorLabel = reviewerRole === "approver1" ? (lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1") : (lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2");
 
   const msCount = msItems.length || 1;
   const PERCENTAGE = resolveEmployeeModuleWeightPercent(
@@ -2568,13 +2570,13 @@ function ManagerialSkillReview({
                       </div>
                     </th>
                     <th className="py-3 px-4 text-center font-semibold text-indigo-700 border-r border-gray-200 w-56">
-                      <div>Evaluasi Approver 1</div>
+                      <div>{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</div>
                       <div className="flex justify-around mt-1 text-indigo-300 font-normal text-xs">
                         {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                       </div>
                     </th>
                     <th className="py-3 px-4 text-center font-semibold text-teal-700 w-56">
-                      <div>Evaluasi Approver 2</div>
+                      <div>{lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2"}</div>
                       <div className="flex justify-around mt-1 text-teal-300 font-normal text-xs">
                         {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                       </div>
@@ -2590,7 +2592,7 @@ function ManagerialSkillReview({
                     </th>
                     {showApp1 && (
                       <th className="py-3 px-4 text-center font-semibold text-blue-700 border-r border-gray-200 w-56">
-                        <div>Evaluasi Approver 1</div>
+                        <div>{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</div>
                         <div className="flex justify-around mt-1 text-blue-300 font-normal text-xs">
                           {[1,2,3,4,5].map(n => <span key={n} className="w-9 text-center">{n}</span>)}
                         </div>
@@ -2720,8 +2722,8 @@ function ManagerialSkillReview({
                   <th className="py-3 px-5 text-left border-r border-gray-200 w-52">Kompetensi</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200">Bobot</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200">Evaluasi Pribadi Karyawan</th>
-                  <th className="py-3 px-5 text-center border-r border-gray-200 text-indigo-600">Evaluasi Approver 1</th>
-                  <th className="py-3 px-5 text-center border-r border-gray-200 text-teal-600">Evaluasi Approver 2</th>
+                  <th className="py-3 px-5 text-center border-r border-gray-200 text-indigo-600">{lang === "ID" ? "Evaluasi Atasan 1" : "Evaluasi Approver 1"}</th>
+                  <th className="py-3 px-5 text-center border-r border-gray-200 text-teal-600">{lang === "ID" ? "Evaluasi Atasan 2" : "Evaluasi Approver 2"}</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200 text-amber-700 bg-amber-50/60">Aktual</th>
                   <th className="py-3 px-5 text-center border-r border-gray-200 text-purple-700 bg-purple-50/60">Konversi Nilai</th>
                   <th className="py-3 px-5 text-center text-green-700 bg-green-50/60">Skor Final</th>

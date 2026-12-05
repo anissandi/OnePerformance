@@ -262,12 +262,13 @@ export function syncPercentSuffixOnValue(raw: string, shouldHavePercent: boolean
   return withoutPct;
 }
 
-// ─── KPI Color Indicator Bands (Biru > Merah > Hitam) ─────────────────────────
+// ─── KPI Color Indicator Bands ─────────────────────────────────────────────────
 
+export type KpiColorBand = "Emas" | "Hijau" | "Biru" | "Merah" | "Hitam";
 export interface KpiColorBandOption {
-  value: "Biru" | "Merah" | "Hitam";
-  label: "Biru" | "Merah" | "Hitam";
-  rank: 3 | 2 | 1;
+  value: KpiColorBand;
+  label: KpiColorBand;
+  rank: 5 | 4 | 3 | 2 | 1;
   color: string;
   bg: string;
   border: string;
@@ -275,19 +276,17 @@ export interface KpiColorBandOption {
 }
 
 export const KPI_COLOR_BAND_OPTIONS: readonly KpiColorBandOption[] = [
+  { value: "Emas",  label: "Emas",  rank: 5, color: "#92400e", bg: "#fffbeb", border: "#fcd34d", dot: "#d97706" },
+  { value: "Hijau", label: "Hijau", rank: 4, color: "#166534", bg: "#f0fdf4", border: "#86efac", dot: "#22c55e" },
   { value: "Biru",  label: "Biru",  rank: 3, color: "#1d4ed8", bg: "#eff6ff", border: "#93c5fd", dot: "#3b82f6" },
   { value: "Merah", label: "Merah", rank: 2, color: "#b91c1c", bg: "#fef2f2", border: "#fca5a5", dot: "#ef4444" },
   { value: "Hitam", label: "Hitam", rank: 1, color: "#111827", bg: "#f3f4f6", border: "#9ca3af", dot: "#1f2937" },
 ] as const;
 
-/** Normalisasi nilai warna KPI (mendukung data lama Blue/Red/Black atau 100/75/0 ke Biru/Merah/Hitam). */
-export function normalizeKpiColorBandValue(raw?: string | null): "Biru" | "Merah" | "Hitam" | "" {
-  const s = String(raw ?? "").trim();
-  if (!s) return "";
-  if (/^(biru|blue|100|100%|95%-100%|green|hijau)$/i.test(s)) return "Biru";
-  if (/^(merah|red|75|75%|≥80%-<95%|yellow|kuning)$/i.test(s)) return "Merah";
-  if (/^(hitam|black|0|0%|<80%)$/i.test(s)) return "Hitam";
-  return "";
+/** Normalize only the five supported Indonesian color names; never rewrite legacy data. */
+export function normalizeKpiColorBandValue(raw?: string | null): KpiColorBand | "" {
+  const s = String(raw ?? "").trim().toLowerCase();
+  return KPI_COLOR_BAND_OPTIONS.find((option) => option.value.toLowerCase() === s)?.value ?? "";
 }
 
 export function resolveKpiColorBandMeta(raw?: string | null): KpiColorBandOption | undefined {
@@ -297,27 +296,23 @@ export function resolveKpiColorBandMeta(raw?: string | null): KpiColorBandOption
 }
 
 export function isKnownKpiColorBandValue(raw?: string | null): boolean {
-  const s = String(raw ?? "").trim();
-  return /^(biru|merah|hitam|blue|red|black|95%-100%|≥80%-<95%|<80%)$/i.test(s);
+  return Boolean(normalizeKpiColorBandValue(raw));
 }
 
 export function kpiColorBandRank(raw?: string | null): number {
   return resolveKpiColorBandMeta(raw)?.rank ?? 0;
 }
 
-/**
- * Perhitungan pencapaian KPI mode warna (Biru tertinggi = 3, Merah = 2, Hitam = 1):
- * - Jika Aktual >= Target (contoh: Target Biru & Aktual Biru; atau Target Merah & Aktual Biru/Merah; atau Target Hitam & Aktual apa saja) -> 100% (TIDAK memicu RCA).
- * - Jika Target Biru & Aktual Merah -> 75% (< 100%, MEMICU RCA).
- * - Jika Aktual Hitam sementara Target Biru atau Merah -> 0% (< 100%, MEMICU RCA).
- */
+/** Returns a decimal ratio, or null if either color is absent or invalid. */
+export function computeKpiColorBandAchievement(actualBand?: string | null, targetBand?: string | null): number | null {
+  const actual = kpiColorBandRank(actualBand);
+  const target = kpiColorBandRank(targetBand);
+  return actual && target ? Math.min(actual / target, 1) : null;
+}
+
 export function computeKpiColorBandAchievementPct(actualBand?: string | null, targetBand?: string | null): number | null {
-  const actR = kpiColorBandRank(actualBand);
-  if (actR === 0) return null;
-  const tgtR = kpiColorBandRank(targetBand) || 3;
-  if (actR >= tgtR) return 100;
-  if (actR === 2) return 75;
-  return 0;
+  const ratio = computeKpiColorBandAchievement(actualBand, targetBand);
+  return ratio === null ? null : ratio * 100;
 }
 
 /**
@@ -384,6 +379,18 @@ export function parseFlexibleKpiNumber(raw?: string | number | null): number | n
   const num = parseFloat(normalized);
   if (!Number.isFinite(num)) return null;
   return isNeg ? -num : num;
+}
+
+/** Achievement ratio for a non-negative actual and a single non-negative target. */
+export function computeStabilizeAchievement(actual: number | null, target: number | null): number | null {
+  if (actual === null || target === null || !Number.isFinite(actual) || !Number.isFinite(target) || actual < 0 || target < 0) return null;
+  if (actual === 0 && target === 0) return 1;
+  if (actual === 0 || target === 0) return 0;
+  const lower = target * 0.95;
+  const upper = target * 1.05;
+  const epsilon = Number.EPSILON * Math.max(Math.abs(actual), Math.abs(target)) * 4;
+  if (actual >= lower - epsilon && actual <= upper + epsilon) return 1;
+  return actual > upper ? target / actual : actual / target;
 }
 
 export interface ParsedStabilizeRange {

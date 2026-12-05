@@ -2,6 +2,7 @@ import React from "react";
 import { Lock } from "lucide-react";
 import {
   computeKPIAchievement,
+  computeCell,
   computePolaritasAchievementPct,
   computeTotal2026,
   doesKpiSubRowRequireRca,
@@ -19,7 +20,10 @@ import { isStoredRcaSubmissionClosed } from "./UnifiedRCADetailTable";
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { getActiveUser, loadManagedUsers } from "../store/authStore";
-import { normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
+import { normalizeEmployeeId, resolvePersonalKpiSubmittedContext } from "../pages/shared/appraisalWorkflowStore";
+import { resolveBusinessKpiSubmittedContext } from "../store/kpiBusinessWorkflowStore";
+import { calculateNewsRatioAchievement } from "../utils/kpiNewsRatio";
+import type { KpiSubmittedTrackingContext } from "../utils/kpiSubmittedMonth";
 import {
   canViewerSeeConfidentialNetProfit,
   getRsupDirectorValidatedSectionATracking,
@@ -102,6 +106,25 @@ export function KPITableView({
     }));
   }, [directorSectionATracking]);
 
+  const submittedContext = React.useMemo<KpiSubmittedTrackingContext>(() => {
+    if (resolvedOwnerId.startsWith("group:") || resolvedOwnerId.startsWith("unit:")) {
+      const isGrp = resolvedOwnerId.startsWith("group:");
+      const rawName = resolvedOwnerId.slice(isGrp ? 6 : 5);
+      const setScope = isGrp ? `corporate-${rawName}` : `unit-${rawName}`;
+      return resolveBusinessKpiSubmittedContext(setScope, resolvedOwnerId, months);
+    }
+    return resolvePersonalKpiSubmittedContext(resolvedOwnerId);
+  }, [resolvedOwnerId, months]);
+
+  const directorSubmittedContext = React.useMemo<KpiSubmittedTrackingContext | undefined>(() => {
+    if (!directorSectionATracking) return undefined;
+    return {
+      submittedMonthLabels: new Set(directorSectionATracking.validatedMonths.map((vm) => vm.label)),
+      submittedCellsByMonthLabel: directorSectionATracking.validatedCellsByMonthLabel,
+      year: 2026,
+    };
+  }, [directorSectionATracking]);
+
   const monthLabelById = new Map(months.map((m) => [m.id, m.label] as const));
 
   const resolveFallbackTarget = (kpi: KPIItem, monthId: string, subIdx?: number): string => {
@@ -143,9 +166,9 @@ export function KPITableView({
   const computeEffectiveKpiAchievement = (kpi: KPIItem): number | null => {
     if (isNonDirRsupOwner && (kpi.section || "A").toUpperCase() === "A") {
       if (!directorSectionATracking || directorValidatedMonthEntries.length === 0) return null;
-      return computeKPIAchievement(kpi, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries);
+      return computeKPIAchievement(kpi, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries, directorSubmittedContext);
     }
-    return computeKPIAchievement(kpi, effectiveCells, months);
+    return computeKPIAchievement(kpi, effectiveCells, months, submittedContext);
   };
 
   const ConfidentialBadge = () => (
@@ -171,6 +194,22 @@ export function KPITableView({
     
     // Compute based on spec
     const spec = sub.compute;
+    if (kpi.polaritas === "Stabilize" && (spec.type === "ratio" || spec.type === "avg")) {
+      return computeCell(kpi.subRows, (idx) => {
+        const value = effectiveCells[monthId]?.[`${kpi.no}__${idx}`] ?? "";
+        const source = kpi.subRows[idx];
+        return value || (source && !source.compute && source.label.toLowerCase().startsWith("target")
+          ? resolveFallbackTarget(kpi, monthId, idx)
+          : "");
+      }, subIdx, kpi.polaritas);
+    }
+
+    if (spec.type === "news_ratio") {
+      const actRaw = (effectiveCells[monthId]?.[`${kpi.no}__${spec.actualIdx}`] ?? "").trim();
+      const tgtRaw = (effectiveCells[monthId]?.[`${kpi.no}__${spec.targetIdx}`] || resolveFallbackTarget(kpi, monthId, spec.targetIdx)).trim();
+      const ratio = calculateNewsRatioAchievement(kpi.baseline2025, tgtRaw, actRaw);
+      return ratio !== null ? `${(ratio * 100).toFixed(1)}%` : "—";
+    }
 
     if (spec.type === "color_band") {
       const actBand = (effectiveCells[monthId]?.[`${kpi.no}__${spec.actualIdx}`] ?? "").trim();
@@ -188,9 +227,9 @@ export function KPITableView({
       const isRangeStabilize = kpi.polaritas === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
       if (target === null && !isRangeStabilize) return "—";
       const actual = parseNum(effectiveCells[monthId]?.[actualKey] ?? "");
-      if (actual === null) return "0%";
+      if (actual === null) return kpi.polaritas === "Stabilize" ? "—" : "0%";
       const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, kpi.polaritas, spec.minimize);
-      return pct.toFixed(1) + "%";
+      return Number.isFinite(pct) ? pct.toFixed(1) + "%" : "—";
     }
     
     if (spec.type === "ref") {
@@ -319,8 +358,8 @@ export function KPITableView({
               
               const totalVal =
                 isNonDirRsupOwner && isSecARow && directorSectionATracking
-                  ? computeTotal2026(kpi, subIdx, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries)
-                  : computeTotal2026(kpi, subIdx, effectiveCells, months);
+                  ? computeTotal2026(kpi, subIdx, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries, false, directorSubmittedContext)
+                  : computeTotal2026(kpi, subIdx, effectiveCells, months, false, submittedContext);
               const totalColorCls = isComputed || sub.bold ? getPctColor(totalVal) : (totalVal === "—" ? "text-gray-300" : "text-blue-800");
               
               return (

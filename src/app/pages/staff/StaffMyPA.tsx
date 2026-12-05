@@ -18,6 +18,7 @@ import {
   type MonthEntry,
 } from "../employee/KPIPage";
 import { loadEvidenceFiles } from "../shared/kpiEvidenceStore";
+import { resolvePersonalKpiSubmittedContext } from "../shared/appraisalWorkflowStore";
 import { EvidenceViewerModal } from "../../components/EvidenceViewerModal";
 import { KPITableView } from "../../components/KPITableView";
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../components/AnalyticsStatCard";
@@ -1341,8 +1342,9 @@ function getKPIScore2026(employeeId?: string): number | null {
   const { months, cellsMap } = loadKPITracking(employeeId);
   const ownerItems = employeeId ? resolveEmployeeTrackingKpiItems(employeeId) : [];
   if (ownerItems.length === 0 || months.length === 0) return null;
+  const subCtx = employeeId ? resolvePersonalKpiSubmittedContext(employeeId) : undefined;
   const total = ownerItems.reduce((s, k) => {
-    const ach = computeKPIAchievement(k, cellsMap, months);
+    const ach = computeKPIAchievement(k, cellsMap, months, subCtx);
     if (ach === null) return s;
     return s + (Math.min(ach, 100) / 100) * parseBobotDecimal(k.bobot) * 100;
   }, 0);

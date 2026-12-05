@@ -113,6 +113,11 @@ import {
   sanitizeKpiNumericInput,
   syncPercentSuffixOnValue,
 } from "../../../utils/kpiNumberAndPeriod";
+import {
+  parseNewsRatio,
+  sanitizeNewsRatioInput,
+  validateNewsRatioInput,
+} from "../../../utils/kpiNewsRatio";
 
 const MONTHS_LIST = ["Jan-26","Feb-26","Mar-26","Apr-26","May-26","Jun-26","Jul-26","Aug-26","Sep-26","Oct-26","Nov-26","Dec-26"];
 const MONTHS_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -149,7 +154,7 @@ function computeColorTarget2026(
   }
   const vals = activeKeys
     .map((m) => normalizeKpiColorBandValue(mt[m]))
-    .filter((v): v is "Biru" | "Merah" | "Hitam" => Boolean(v));
+    .filter((v) => Boolean(v));
   if (vals.length === 0) return "";
   if (formula === "Rata-Rata") {
     const counts: Record<string, number> = {};
@@ -157,9 +162,7 @@ function computeColorTarget2026(
     return Object.entries(counts).sort((a, b) => b[1] - a[1] || kpiColorBandRank(b[0]) - kpiColorBandRank(a[0]))[0][0];
   }
   if (formula === "Jumlah") {
-    if (vals.includes("Hitam")) return "Hitam";
-    if (vals.includes("Merah")) return "Merah";
-    return "Biru";
+    return vals.reduce((lowest, value) => kpiColorBandRank(value) < kpiColorBandRank(lowest) ? value : lowest);
   }
   return "";
 }
@@ -249,11 +252,12 @@ function computeTarget2026(
 }
 
 type IndicatorMode = "numeric" | "color" | "ratio";
-type RatioSubType = "default" | "custom";
+type RatioSubType = "default" | "custom" | "news";
 
 const RATIO_OPTIONS = ["10:1", "6:1", "5:1", "4:1", "3:1", "2:1"] as const;
 
-function detectRatioSubType(item?: { ratioType?: "default" | "custom"; target2026?: string; baseline2025?: string; monthlyTargets?: Record<string, string> }): RatioSubType {
+function detectRatioSubType(item?: { ratioType?: RatioSubType; target2026?: string; baseline2025?: string; monthlyTargets?: Record<string, string> }): RatioSubType {
+  if (item?.ratioType === "news") return "news";
   if (item?.ratioType === "custom") return "custom";
   if (item?.ratioType === "default") return "default";
   const samples = [item?.target2026, item?.baseline2025, ...Object.values(item?.monthlyTargets ?? {})]
@@ -2607,8 +2611,8 @@ function ColorIndicatorRadio({
   const [showRatioTypeModal, setShowRatioTypeModal] = useState(false);
   const options: { mode: IndicatorMode; label: string; desc: string }[] = [
     { mode: "numeric", label: "Numeric",  desc: "Input target as numbers" },
-    { mode: "color",   label: "Color",    desc: "Use color bands (Blue/ Red / Black)" },
-    { mode: "ratio",   label: "Ratio",    desc: "Default Rasio (10:1) atau Custom Ratio (2%:10% / 100:200)" },
+    { mode: "color",   label: "Color",    desc: "Emas / Hijau / Biru / Merah / Hitam" },
+    { mode: "ratio",   label: "Ratio",    desc: "Default Rasio, Custom Ratio, atau Rasio Berita (Single Field)" },
   ];
   return (
     <div className={`flex flex-col gap-1.5 rounded-xl border p-3.5 transition-all shadow-2xs ${FIELD_TONE_STYLES.amber.wrap}`}>
@@ -2623,7 +2627,13 @@ function ColorIndicatorRadio({
             onClick={() => setShowRatioTypeModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 hover:bg-purple-200 transition-colors cursor-pointer"
           >
-            <span>{ratioType === "custom" ? "Mode: Custom Ratio" : "Mode: Default Rasio"}</span>
+            <span>
+              {ratioType === "news"
+                ? "Mode: Rasio Berita (Single Field)"
+                : ratioType === "custom"
+                ? "Mode: Custom Ratio"
+                : "Mode: Default Rasio"}
+            </span>
             <span className="underline">Ubah</span>
           </button>
         )}
@@ -2729,6 +2739,28 @@ function ColorIndicatorRadio({
                   Penulisan rasio bebas (persen atau numerik), contoh persen: <strong>2%:10%</strong>, contoh numerik: <strong>100:200</strong>.
                 </p>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChange("ratio", "news");
+                  setShowRatioTypeModal(false);
+                }}
+                className={`text-left rounded-xl border-2 p-4 transition-all cursor-pointer ${
+                  value === "ratio" && ratioType === "news"
+                    ? "border-teal-500 bg-teal-50/70 ring-2 ring-teal-100"
+                    : "border-gray-200 bg-white hover:border-teal-300 hover:bg-teal-50/30"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-[#1A284F]">Rasio Berita Positif &amp; Negatif (Single Field)</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800">
+                    POSITIF:NEGATIF
+                  </span>
+                </div>
+                <p className="text-xs text-gray-500 mt-1">
+                  Input rasio satu field bilangan bulat (contoh Baseline <strong>4:1</strong>, Target <strong>6:1</strong>, Actual <strong>7:1</strong>). Pencapaian tahunan dihitung dari akumulasi berita positif : berita negatif.
+                </p>
+              </button>
             </div>
           </div>
         </div>
@@ -2748,7 +2780,7 @@ function BaselineColorField({ value, onChange }: { value: string; onChange: (v: 
       </label>
       <div className="relative">
         <select
-          value={normalizedValue}
+          value={normalizedValue || value}
           onChange={(e) => onChange(e.target.value)}
           className="w-full text-sm border rounded-lg px-3 py-2 outline-none appearance-none cursor-pointer font-semibold"
           style={{
@@ -2758,6 +2790,7 @@ function BaselineColorField({ value, onChange }: { value: string; onChange: (v: 
           }}
         >
           <option value="">— Pilih Warna —</option>
+          {value && !normalizedValue && <option value={value}>{value} (tidak valid)</option>}
           {BASELINE_COLOR_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
@@ -2774,6 +2807,7 @@ function Target2026Field({
   value,
   colorMode,
   ratioMode,
+  ratioType = "default",
   monthlyTargets,
   satuan,
   onChange,
@@ -2782,6 +2816,7 @@ function Target2026Field({
   softYellowSourceLabel,
 }: {
   value: string; colorMode: boolean; ratioMode?: boolean;
+  ratioType?: RatioSubType;
   monthlyTargets?: Record<string, string>;
   satuan?: string;
   onChange?: (val: string) => void;
@@ -2803,6 +2838,7 @@ function Target2026Field({
   if (ratioMode) {
     const hasValue = !!value;
     const { totalP, totalN } = monthlyTargets ? computeRatioSumDisplay(monthlyTargets) : { totalP: 0, totalN: 0 };
+    const newsTargetErr = ratioType === "news" ? validateNewsRatioInput(value) : null;
     return (
       <div className={`flex flex-col gap-1.5 rounded-xl p-3.5 transition-all ${activeHighlightWrap}`}>
         <div className="flex items-center justify-between gap-2">
@@ -2813,17 +2849,25 @@ function Target2026Field({
             </span>
           )}
         </div>
-        <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border ${softYellowHighlight ? (hasValue ? "border-amber-200 bg-white" : "border-amber-200 bg-amber-50/45") : softOrangeHighlight ? "border-orange-300 bg-white" : "border-purple-200 bg-purple-50/40"}`}>
+        <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border ${newsTargetErr ? "border-rose-300 bg-rose-50/60" : softYellowHighlight ? (hasValue ? "border-amber-200 bg-white" : "border-amber-200 bg-amber-50/45") : softOrangeHighlight ? "border-orange-300 bg-white" : "border-purple-200 bg-purple-50/40"}`}>
           <span className="text-xl font-black text-purple-700 tracking-tight">
             {hasValue ? value : "—:—"}
           </span>
-          {hasValue && (
+          {hasValue && ratioType !== "news" && (
             <span className="text-[10px] text-purple-400 font-medium">
               (kumulatif: {totalP}:{totalN})
             </span>
           )}
+          {hasValue && ratioType === "news" && (
+            <span className="text-[10px] text-teal-700 font-medium">
+              (Target Rasio Minimal POSITIF:NEGATIF)
+            </span>
+          )}
           <span className="ml-auto text-[10px] text-purple-400 font-medium">auto</span>
         </div>
+        {newsTargetErr && (
+          <p className="text-[11px] font-medium text-rose-700 leading-snug mt-0.5">{newsTargetErr}</p>
+        )}
         {softYellowHighlight && (
           <p className="text-[11px] font-medium text-amber-800 bg-amber-50/60 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 mt-0.5">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -3018,7 +3062,9 @@ function MonthlyTargetTable({
   const handleChange = (key: string, val: string) => {
     const prevCellVal = monthlyTargets[key] ?? "";
     const cleanVal =
-      ratioMode && ratioType === "custom"
+      ratioMode && ratioType === "news"
+        ? sanitizeNewsRatioInput(val)
+        : ratioMode && ratioType === "custom"
         ? sanitizeCustomRatioInput(val)
         :
       !colorMode && !ratioMode
@@ -3223,7 +3269,28 @@ function MonthlyTargetTable({
                 }
                 if (ratioMode) {
                   const selected = monthlyTargets[key] ?? "";
-                  const isLocked = ratioType !== "custom" && i !== firstActiveIdx && !!monthlyTargets[firstActiveKey];
+                  const isLocked = ratioType === "default" && i !== firstActiveIdx && !!monthlyTargets[firstActiveKey];
+                  if (ratioType === "news") {
+                    const cellNewsErr = validateNewsRatioInput(selected);
+                    return (
+                      <td key={key} className={`border border-gray-200 p-1 ${cellNewsErr ? "bg-rose-50/75" : softYellowHighlight && !selected ? "bg-amber-50/45" : "bg-teal-50/25"}`}>
+                        <input
+                          type="text"
+                          value={selected}
+                          onChange={(e) => handleChange(key, e.target.value)}
+                          placeholder="6:1"
+                          title={cellNewsErr ?? "Format bilangan bulat POSITIF:NEGATIF (contoh: 6:1)"}
+                          className={`w-full text-[10px] font-semibold border rounded-md px-1 py-1.5 outline-none text-center text-teal-900 focus:border-teal-600 ${
+                            cellNewsErr
+                              ? "border-rose-400 bg-rose-50 text-rose-800"
+                              : softYellowHighlight && !selected
+                              ? "border-amber-200 bg-amber-50/40"
+                              : "border-teal-200 bg-white"
+                          }`}
+                        />
+                      </td>
+                    );
+                  }
                   if (ratioType === "custom") {
                     return (
                       <td key={key} className={`border border-gray-200 p-1 ${softYellowHighlight && !selected ? "bg-amber-50/45" : "bg-indigo-50/25"}`}>
@@ -3254,7 +3321,8 @@ function MonthlyTargetTable({
                   );
                 }
                 if (colorMode) {
-                  const selected = normalizeKpiColorBandValue(monthlyTargets[key]);
+                  const rawColor = monthlyTargets[key] ?? "";
+                  const selected = normalizeKpiColorBandValue(rawColor) || rawColor;
                   const flagMeta = resolveKpiColorBandMeta(selected);
                   const isLocked = i !== firstActiveIdx && !!monthlyTargets[firstActiveKey];
                   return (
@@ -3267,6 +3335,7 @@ function MonthlyTargetTable({
                         style={{ borderColor: flagMeta ? flagMeta.border : softYellowHighlight ? "#fde047" : "#e5e7eb", color: flagMeta ? flagMeta.color : "#6b7280", background: "transparent" }}
                       >
                         <option value="">— Warna —</option>
+                        {rawColor && !normalizeKpiColorBandValue(rawColor) && <option value={rawColor}>{rawColor} (tidak valid)</option>}
                         {MONTHLY_FLAG_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                       </select>
                       {flagMeta && <div className="flex justify-center mt-0.5"><span className="inline-block w-2 h-2 rounded-full" style={{ background: flagMeta.dot }} /></div>}
@@ -3699,6 +3768,7 @@ function PeriodeTrackingAndSubTargetBlock({
             value={target2026}
             colorMode={colorMode}
             ratioMode={ratioMode}
+            ratioType={ratioType}
             monthlyTargets={monthlyTargets}
             satuan={satuan}
             onChange={(val) => onUpdateFields({ target2026: val })}
@@ -4861,6 +4931,15 @@ export function AddKPIModal({
     if (!form.definisi.trim()) miss.push("Definisi / Deskripsi");
     if (!form.source.trim()) miss.push("Source");
     if (!form.baseline2025.trim()) miss.push("Baseline 2025");
+    if (ratioMode && form.ratioType === "news") {
+      const bErr = validateNewsRatioInput(form.baseline2025);
+      if (bErr) miss.push(`Baseline Rasio Berita (${bErr})`);
+      const tErr = validateNewsRatioInput(form.target2026);
+      if (form.target2026.trim() && tErr) miss.push(`Target Rasio Berita (${tErr})`);
+      else if (!parseNewsRatio(form.target2026)) miss.push("Target Rasio Berita wajib format POSITIF:NEGATIF valid (penyebut > 0)");
+      const invalidMonth = Object.entries(form.monthlyTargets ?? {}).find(([, v]) => Boolean(String(v ?? "").trim()) && Boolean(validateNewsRatioInput(v)));
+      if (invalidMonth) miss.push(`Monthly Target ${invalidMonth[0]} tidak valid`);
+    }
     if (!String(form.trackingPeriod ?? "").trim()) miss.push("Periode Tracking");
     if (form.hasKpiSub) {
       miss.push(...validateKpiSubDraftFields(form));
@@ -5534,8 +5613,19 @@ export function AddKPIModal({
               {colorMode ? (
                 <BaselineColorField value={form.baseline2025} onChange={(v) => set("baseline2025", v)} />
               ) : ratioMode ? (
-                <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}>
-                  {(form.ratioType ?? "default") === "custom" ? (
+                <Field
+                  label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}
+                  errorText={form.ratioType === "news" ? (validateNewsRatioInput(form.baseline2025) ?? undefined) : undefined}
+                >
+                  {form.ratioType === "news" ? (
+                    <input
+                      type="text"
+                      value={form.baseline2025}
+                      onChange={(e) => set("baseline2025", sanitizeNewsRatioInput(e.target.value))}
+                      placeholder="Contoh: 4:1 (Positif:Negatif)"
+                      className={`${inputCls} ${validateNewsRatioInput(form.baseline2025) ? "border-rose-300 bg-rose-50/70 text-rose-900" : ""}`}
+                    />
+                  ) : (form.ratioType ?? "default") === "custom" ? (
                     <input
                       type="text"
                       value={form.baseline2025}
@@ -6422,6 +6512,16 @@ export function AddCorporateKPIModal({
     if (hasCorpDupNo) errs.push("No KPI duplikat");
     if (!form.kpi.trim()) errs.push("KPI");
     if (!form.bobot) errs.push("Bobot");
+    if (ratioMode && form.ratioType === "news") {
+      if (!form.baseline2025.trim() || !parseNewsRatio(form.baseline2025)) {
+        errs.push(validateNewsRatioInput(form.baseline2025) || "Baseline Rasio Berita wajib format POSITIF:NEGATIF");
+      }
+      if (!form.target2026.trim() || !parseNewsRatio(form.target2026)) {
+        errs.push(validateNewsRatioInput(form.target2026) || "Target Rasio Berita wajib format POSITIF:NEGATIF");
+      }
+      const invalidCorpMonth = Object.entries(form.monthlyTargets ?? {}).find(([, v]) => Boolean(String(v ?? "").trim()) && Boolean(validateNewsRatioInput(v)));
+      if (invalidCorpMonth) errs.push(`Monthly Target ${invalidCorpMonth[0]} tidak valid`);
+    }
     if (form.hasKpiSub) {
       errs.push(...validateKpiSubDraftFields(form));
     } else if (isUploadTargetAdjustMode && !hasFilledActiveMonthlyTargets(form)) {
@@ -6988,8 +7088,19 @@ export function AddCorporateKPIModal({
               {colorMode
                 ? <BaselineColorField value={form.baseline2025} onChange={(v) => set("baseline2025", v)} />
                 : ratioMode
-                ? <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}>
-                    {(form.ratioType ?? "default") === "custom" ? (
+                ? <Field
+                    label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}
+                    errorText={form.ratioType === "news" ? (validateNewsRatioInput(form.baseline2025) ?? undefined) : undefined}
+                  >
+                    {form.ratioType === "news" ? (
+                      <input
+                        type="text"
+                        value={form.baseline2025}
+                        onChange={(e) => set("baseline2025", sanitizeNewsRatioInput(e.target.value))}
+                        placeholder="Contoh: 4:1 (Positif:Negatif)"
+                        className={`${inputCls} ${validateNewsRatioInput(form.baseline2025) ? "border-rose-300 bg-rose-50/70 text-rose-900" : ""}`}
+                      />
+                    ) : (form.ratioType ?? "default") === "custom" ? (
                       <input
                         type="text"
                         value={form.baseline2025}
@@ -7290,8 +7401,19 @@ function TargetEditMiniModal({ item, onSave, onClose }: {
           {colorMode
             ? <BaselineColorField value={baseline2025} onChange={setBaseline2025} />
             : ratioMode
-            ? <Field label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}>
-                {ratioType === "custom" ? (
+            ? <Field
+                label={`Baseline ${Number(KPI_CYCLE_YEAR) - 1}`}
+                errorText={ratioType === "news" ? (validateNewsRatioInput(baseline2025) ?? undefined) : undefined}
+              >
+                {ratioType === "news" ? (
+                  <input
+                    type="text"
+                    value={baseline2025}
+                    onChange={(e) => setBaseline2025(sanitizeNewsRatioInput(e.target.value))}
+                    placeholder="Contoh: 4:1 (Positif:Negatif)"
+                    className={inputCls}
+                  />
+                ) : ratioType === "custom" ? (
                   <input
                     type="text"
                     value={baseline2025}
@@ -7412,6 +7534,7 @@ function TargetEditMiniModal({ item, onSave, onClose }: {
             value={target2026}
             colorMode={colorMode}
             ratioMode={ratioMode}
+            ratioType={ratioType}
             monthlyTargets={monthlyTargets}
             satuan={item.satuan}
             onChange={(val) => setTarget2026(val)}
@@ -7422,6 +7545,14 @@ function TargetEditMiniModal({ item, onSave, onClose }: {
           <button onClick={onClose} className="px-5 py-2 rounded-lg text-sm font-semibold border border-gray-200 text-gray-600 hover:bg-gray-50">Cancel</button>
           <button
             onClick={() => {
+              if (ratioMode && ratioType === "news") {
+                const bErr = validateNewsRatioInput(baseline2025);
+                const tErr = validateNewsRatioInput(target2026);
+                if (!parseNewsRatio(baseline2025) || !parseNewsRatio(target2026) || bErr || tErr) {
+                  toast.error(bErr || tErr || "Baseline dan Target Rasio Berita wajib format bilangan bulat POSITIF:NEGATIF (penyebut > 0).");
+                  return;
+                }
+              }
               onSave({
                 indicatorMode,
                 ratioType: ratioMode ? ratioType : undefined,
@@ -11095,7 +11226,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           ])
         : [["Bobot", "1% – 100% (contoh: 10%, 15%, 20%)", "Bobot", "Gunakan format persentase (%). Total bobot seluruh KPI wajib = 100%."] as [string, string, string, string]]),
       ["Indicator Mode", "numeric", "Indicator Mode", "Mode angka standar (default bila kolom dikosongkan)."],
-      ["Indicator Mode", "color", "Indicator Mode", "Mode indikator warna (Emas / Biru / Hijau / Hitam / Kuning / Merah)."],
+      ["Indicator Mode", "color", "Indicator Mode", "Mode indikator warna (Emas / Hijau / Biru / Merah / Hitam)."],
       ["Indicator Mode", "ratio", "Indicator Mode", "Mode rasio (misal 6:1 (6 berita positif : 1 berita negatif))."],
       ...validTrackingPeriods.map((tp): [string, string, string, string] => [
         "Periode Tracking",

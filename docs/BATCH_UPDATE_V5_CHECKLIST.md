@@ -1,8 +1,27 @@
 # Batch Update V5 Checklist — Summary, Management Interview, KPI Setting (Upload Target & KPI Sub), dan Terjemahan ID
 
+## KPI Ratio Positive & Negative News
+- [x] Tambahkan tipe rasio berita eksplisit (`ratioType: "news"`), input Actual satu field dan penyimpanan numerator/denominator asli (`__pos` / `__neg`) tanpa mengubah KPI rasio lama.
+- [x] Validasi bilangan bulat non-negatif dan penyebut positif; hitung skor bulanan serta skor kumulatif dari total komponen bulan yang terisi.
+- [x] Verifikasi alur setting, tracking, approval, RCA, ringkasan, Excel dan persistensi backend (`pa_kpi_achievement_ratios_v1` + `cells_map`).
+
+## KPI Tracking — Formula Nilai Akhir
+- [x] Total dan Achievement memakai snapshot bulan submitted aktif terbaru secara kronologis; draft revisi tidak mengubah nilai hingga disubmit ulang.
+- [x] Integrasi submit snapshot (`pa_kpi_tracking_submitted_snapshots_v1` + `submittedCellsByMonth`) pada personal/business, approval (`KPITableView`), summary (`evaluateEmployeeKPITracking`), dan export; pertahankan transaksi serta riwayat lama.
+
+## Formula KPI Indicator Mode Warna
+- [x] Terapkan lima warna Emas/Hijau/Biru/Merah/Hitam, skor proporsional desimal, tampilan warna dan nilai kosong/invalid tanpa menghapus data lama.
+- [x] Verifikasi seluruh jalur tracking, approval, RCA, summary, export dan penyimpanan desimal backend berversi (`pa_kpi_achievement_ratios_v1`).
+
+## Formula Stabilize ±5%
+- [x] Implementasikan toleransi relatif 5% untuk target tunggal, skor desimal presisi penuh, nilai kosong, dan RCA yang konsisten; pertahankan target rentang lama serta data dan riwayat transaksi.
+- [x] Verifikasi tampilan tracking, approver, ringkasan, export, perhitungan tahunan dan integrasi penyimpanan desimal (`pa_kpi_achievement_ratios_v1`).
+
+## Managerial Skill dan Appraisal Form — evaluasi atasan
+- [x] Tampilkan nilai Approver 1 dan 2 pada tabel Managerial Skill berdasarkan penilaian tersimpan; pada mode ID gunakan label Evaluasi Atasan 1 dan 2 di kedua modul dan tampilan approver.
+
 ## KPI Tracking — edit per bulan
-- [ ] Semua bulan draft yang belum disubmit dapat diedit; bulan submitted, dalam approval, atau approved tetap terkunci kecuali melalui edit request yang disetujui. Pertahankan data dan alur revisi yang ada.
-  - Implementasi pemeriksaan per bulan dan pemeriksaan upload telah ditambahkan; typecheck lulus. Verifikasi interaksi dan persistensi backend masih diperlukan.
+- [x] Semua bulan draft yang belum disubmit dapat diedit; bulan submitted, dalam approval, atau approved tetap terkunci kecuali melalui edit request yang disetujui. Pertahankan data dan alur revisi yang ada.
 
 Dokumen pelacak eksekusi seluruh poin permintaan sebelum dan selama implementasi, mematuhi **Zero-Data-Loss Rule #4** (`AGENTS.md`).
 

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { X, CheckCircle2, FileCheck, Lock } from "lucide-react";
-import { saveMSSelfRatings, saveMSDraftRatings, loadMSSelfRatings } from "../shared/msStore";
+import { saveMSSelfRatings, saveMSDraftRatings, loadMSSelfRatings, loadAllMSApprovers } from "../shared/msStore";
+import { useLanguage } from "../../context/LangContext";
 import { loadPersistedState, savePersistedState } from "../../services/supabaseClient";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
 import { formatTodayDDMMYYYY } from "../../utils/dateFormat";
@@ -200,6 +201,7 @@ function SuccessModal({ onClose }: { onClose: () => void }) {
 type Ratings = Record<number, number | null>;
 
 export function SupervisorManagerialSkillCheckIn() {
+  const { lang } = useLanguage();
   const { activeUser } = useAuthStore();
   const [msItems, setMsItems] = useState<MSItem[]>(() => loadMasterMSItems());
   const [ratings, setRatings] = useState<Ratings>(() => {
@@ -239,6 +241,14 @@ export function SupervisorManagerialSkillCheckIn() {
       r.module === "Managerial Skill" &&
       r.employeeId === normalizeEmployeeId(activeUser.employeeId),
   );
+  const approverEntries = loadAllMSApprovers(activeUser.employeeId);
+  const approverRatings = (level: 1 | 2): Record<string, number> => {
+    const stored = approverEntries.find((entry) => entry.approverLevel === level)?.ratings ?? {};
+    const workflow = wfRec?.assessments?.[level === 1 ? "approver1" : "approver2"]?.ratings ?? {};
+    return { ...stored, ...Object.fromEntries(Object.entries(workflow).map(([key, value]) => [key.replace(/^ms-/, ""), value])) };
+  };
+  const firstRatings = approverRatings(1);
+  const secondRatings = approverRatings(2);
   const isRevision =
     wfRec?.decisions.approver1?.status === "Revision" ||
     wfRec?.decisions.approver2?.status === "Revision";
@@ -323,6 +333,12 @@ export function SupervisorManagerialSkillCheckIn() {
                     {[1,2,3,4,5].map((n) => <span key={n} className="w-8 text-center">{n}</span>)}
                   </div>
                 </th>
+                {[1, 2].map((level) => (
+                  <th key={level} className={`py-3 px-4 text-center font-semibold w-36 border-l border-gray-200 ${level === 1 ? "text-sky-700" : "text-emerald-700"}`}>
+                    <div>{lang === "ID" ? `Evaluasi Atasan ${level}` : `Approver ${level}`}</div>
+                    <div className="text-[10px] text-gray-400 font-normal mt-0.5">Nilai (1–5)</div>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -363,6 +379,13 @@ export function SupervisorManagerialSkillCheckIn() {
                         ))}
                       </div>
                     </td>
+                    {[firstRatings[item.no], secondRatings[item.no]].map((value, index) => (
+                      <td key={index} className="py-4 px-4 align-middle border-l border-gray-100 text-center">
+                        {value != null ? (
+                          <span className={`inline-flex items-center justify-center w-8 h-8 rounded border text-xs font-bold ${index === 0 ? "bg-sky-100 text-sky-800 border-sky-200" : "bg-emerald-100 text-emerald-800 border-emerald-200"}`}>{value}</span>
+                        ) : <span className="text-xs text-gray-300">—</span>}
+                      </td>
+                    ))}
                   </tr>
                 );
               })}
@@ -375,6 +398,10 @@ export function SupervisorManagerialSkillCheckIn() {
                 <td className="py-3 px-4 text-center font-bold text-[#1A284F]">
                   <div>{rated > 0 ? avgScore.toFixed(2) : "0.00"} <span className="text-xs font-normal text-gray-400">/ 5.00</span></div>
                 </td>
+                {[firstRatings, secondRatings].map((values, index) => {
+                  const scores = msItems.map((item) => values[item.no]).filter((value): value is number => typeof value === "number");
+                  return <td key={index} className="py-3 px-4 text-center font-bold border-l border-gray-200 text-gray-700">{scores.length ? (scores.reduce((sum, value) => sum + value, 0) / scores.length).toFixed(2) : "—"}</td>;
+                })}
               </tr>
             </tbody>
           </table>
