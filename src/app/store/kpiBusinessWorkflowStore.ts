@@ -63,6 +63,8 @@ export interface KpiBusinessStatusRecord {
   /** Legacy compatibility field */
   directorApproved?: boolean;
   directorApprovedBy?: string;
+  /** Menandai tahap HR ICF Validate pada KPI Business telah selesai */
+  hrValidated?: boolean;
   approved?: boolean;
   validatedBy?: string;
   validatedById?: string;
@@ -234,8 +236,11 @@ export function resolveEffectiveKpiBusinessStage(
   }
 
   // KPI Unit: 4 step (Submitted -> Checked -> AP1/AP2 -> Validated)
+  // Urutan baru KPI Unit: GM Submit -> Approval Check KPI Business -> HR ICF Validate -> AP1 -> AP2 -> Done (Validated)
   const isCheckedDone = Boolean(
     rec.checked ||
+      rec.hrValidated ||
+      rec.validatedBy ||
       rec.ap1Approved ||
       rec.ap2Approved ||
       rec.directorApproved ||
@@ -248,27 +253,23 @@ export function resolveEffectiveKpiBusinessStage(
     return "pending_checker";
   }
 
-  if (rec.ap2Approved || rec.directorApproved || rec.stage === "pending_validator") {
+  const isHrValDone = Boolean(rec.hrValidated || rec.validatedBy);
+  if (!isHrValDone) {
     return "pending_validator";
   }
 
   const chain = resolveKpiUnitApproverChain(scopeName, rec, allUsers);
-  if (rec.ap1Approved) {
-    if (chain.sameAp1Ap2 || !chain.hasAp2) {
-      return "pending_validator";
-    }
-    return "pending_ap2";
-  }
-  if (rec.stage === "pending_ap2" && chain.hasAp2) {
-    return "pending_ap2";
-  }
-  if (chain.hasAp1) {
+  const ap1Done = Boolean(rec.ap1Approved || rec.directorApproved);
+  const ap2Done = Boolean(
+    rec.ap2Approved || rec.directorApproved || (chain.sameAp1Ap2 && ap1Done),
+  );
+  if (chain.hasAp1 && !ap1Done) {
     return "pending_ap1";
   }
-  if (chain.hasAp2) {
+  if (chain.hasAp2 && !chain.sameAp1Ap2 && !ap2Done) {
     return "pending_ap2";
   }
-  return "pending_validator";
+  return "validated";
 }
 
 function doesViewerMatchUnitApproverRef(
@@ -570,6 +571,7 @@ export function submitKpiBusinessWorkflow(params: {
       ap2ApprovedDate: undefined,
       directorApproved: false,
       directorApprovedBy: undefined,
+      hrValidated: false,
       approved: false,
       validatedBy: undefined,
       validatedById: undefined,
@@ -717,6 +719,7 @@ export function transitionKpiBusinessWorkflow(params: {
         ap1Approved: false,
         ap2Approved: false,
         directorApproved: false,
+        hrValidated: false,
         approved: false,
         stage: "revision",
         revisionNote: note,
@@ -751,20 +754,28 @@ export function transitionKpiBusinessWorkflow(params: {
   let actionLabel: string;
   if (stage === "pending_checker") {
     if (action !== "check") throw new Error("Tahap ini hanya dapat diproses dengan aksi Checked.");
-    const nextStage =
-      chain?.hasAp1 ? "pending_ap1" : chain?.hasAp2 ? "pending_ap2" : "pending_validator";
     patch = {
       submitted: true,
       checked: true,
       checkedBy: resolveActingBusinessLabelForViewer(actor, phase, "checker", scopeName, current, allUsers),
       checkedById: actor.employeeId,
       checkedDate: today,
-      stage: nextStage,
+      stage: "pending_validator",
     };
     actionLabel = "Checked";
   } else if (stage === "pending_ap1") {
     if (action !== "approve") throw new Error("Tahap ini hanya dapat diproses oleh Approver 1.");
     const completesBoth = Boolean(chain?.sameAp1Ap2);
+    const ap2AlreadyDone = Boolean(
+      completesBoth || !chain?.hasAp2 || current.ap2Approved || current.directorApproved,
+    );
+    const hrAlreadyDone = Boolean(current.hrValidated || current.validatedBy);
+    const completesAll = Boolean(ap2AlreadyDone && hrAlreadyDone);
+    const nextStageAfterAp1: KpiBusinessWorkflowStage = !ap2AlreadyDone
+      ? "pending_ap2"
+      : completesAll
+      ? "validated"
+      : "pending_validator";
     patch = {
       ap1Approved: true,
       ap1ApprovedBy: resolveActingBusinessLabelForViewer(actor, phase, "ap1", scopeName, current, allUsers),
@@ -778,29 +789,9 @@ export function transitionKpiBusinessWorkflow(params: {
             ap2ApprovedDate: today,
           }
         : {}),
-      stage: completesBoth || !chain?.hasAp2 ? "pending_validator" : "pending_ap2",
-    };
-    actionLabel = completesBoth ? "Approved AP1/AP2" : "Approved AP1";
-  } else if (stage === "pending_ap2") {
-    if (action !== "approve") throw new Error("Tahap ini hanya dapat diproses oleh Approver 2.");
-    patch = {
-      ap2Approved: true,
-      ap2ApprovedBy: resolveActingBusinessLabelForViewer(actor, phase, "ap2", scopeName, current, allUsers),
-      ap2ApprovedById: actor.employeeId,
-      ap2ApprovedDate: today,
-      stage: "pending_validator",
-    };
-    actionLabel = "Approved AP2";
-  } else {
-    if (action !== "validate") throw new Error("Tahap ini hanya dapat diproses dengan aksi Validate.");
-    patch = {
-      submitted: true,
-      approved: true,
-      validatedBy: resolveActingBusinessLabelForViewer(actor, phase, "validator", scopeName, current, allUsers),
-      validatedById: actor.employeeId,
-      validatedDate: today,
-      stage: "validated",
-      ...(phase === "measurement"
+      approved: completesAll,
+      stage: nextStageAfterAp1,
+      ...(completesAll && phase === "measurement"
         ? {
             validatedMonths: Array.from(
               new Set([...(current.validatedMonths ?? []), ...(current.submittedMonths ?? [])]),
@@ -809,7 +800,84 @@ export function transitionKpiBusinessWorkflow(params: {
           }
         : {}),
     };
-    actionLabel = "Validated";
+    actionLabel = completesAll
+      ? "Validated"
+      : completesBoth
+      ? "Approved AP1/AP2"
+      : "Approved AP1";
+  } else if (stage === "pending_ap2") {
+    if (action !== "approve") throw new Error("Tahap ini hanya dapat diproses oleh Approver 2.");
+    const hrAlreadyDone = Boolean(current.hrValidated || current.validatedBy);
+    const completesAll = hrAlreadyDone;
+    patch = {
+      ap2Approved: true,
+      ap2ApprovedBy: resolveActingBusinessLabelForViewer(actor, phase, "ap2", scopeName, current, allUsers),
+      ap2ApprovedById: actor.employeeId,
+      ap2ApprovedDate: today,
+      approved: completesAll,
+      stage: completesAll ? "validated" : "pending_validator",
+      ...(completesAll && phase === "measurement"
+        ? {
+            validatedMonths: Array.from(
+              new Set([...(current.validatedMonths ?? []), ...(current.submittedMonths ?? [])]),
+            ),
+            submittedMonths: [],
+          }
+        : {}),
+    };
+    actionLabel = completesAll ? "Validated" : "Approved AP2";
+  } else {
+    if (action !== "validate") throw new Error("Tahap ini hanya dapat diproses dengan aksi Validate.");
+    if (scopeType === "unit") {
+      const ap1Done = Boolean(current.ap1Approved || current.directorApproved);
+      const ap2Done = Boolean(
+        current.ap2Approved || current.directorApproved || (chain?.sameAp1Ap2 && ap1Done),
+      );
+      const nextUnitStage: KpiBusinessWorkflowStage =
+        chain?.hasAp1 && !ap1Done
+          ? "pending_ap1"
+          : chain?.hasAp2 && !chain.sameAp1Ap2 && !ap2Done
+          ? "pending_ap2"
+          : "validated";
+      const completesAll = nextUnitStage === "validated";
+      patch = {
+        submitted: true,
+        hrValidated: true,
+        approved: completesAll,
+        validatedBy: resolveActingBusinessLabelForViewer(actor, phase, "validator", scopeName, current, allUsers),
+        validatedById: actor.employeeId,
+        validatedDate: today,
+        stage: nextUnitStage,
+        ...(completesAll && phase === "measurement"
+          ? {
+              validatedMonths: Array.from(
+                new Set([...(current.validatedMonths ?? []), ...(current.submittedMonths ?? [])]),
+              ),
+              submittedMonths: [],
+            }
+          : {}),
+      };
+      actionLabel = completesAll ? "Validated" : "HR ICF Validated";
+    } else {
+      patch = {
+        submitted: true,
+        hrValidated: true,
+        approved: true,
+        validatedBy: resolveActingBusinessLabelForViewer(actor, phase, "validator", scopeName, current, allUsers),
+        validatedById: actor.employeeId,
+        validatedDate: today,
+        stage: "validated",
+        ...(phase === "measurement"
+          ? {
+              validatedMonths: Array.from(
+                new Set([...(current.validatedMonths ?? []), ...(current.submittedMonths ?? [])]),
+              ),
+              submittedMonths: [],
+            }
+          : {}),
+      };
+      actionLabel = "Validated";
+    }
   }
 
   const record = persistKpiBusinessStatusRecord({
@@ -895,6 +963,10 @@ export function cancelSubmittedKpiBusinessWorkflow(params: {
       ap1Approved: false,
       ap2Approved: false,
       directorApproved: false,
+      hrValidated: false,
+      validatedBy: undefined,
+      validatedById: undefined,
+      validatedDate: undefined,
       approved: false,
       stage: "unsubmitted",
       ...(phase === "measurement"

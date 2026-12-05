@@ -1,4 +1,5 @@
 import {
+  canonicalizeCompanyGroupName,
   getActiveUser,
   getGroupNameForUnit,
   isSameCompanyUnit,
@@ -10,6 +11,8 @@ import { getReceivedWorkspaceDelegations } from "./delegationStore";
 import { loadMasterKpiFormats } from "../pages/hr/settings/masterKpiStore";
 import {
   buildEmployeeIdMatchSet,
+  fetchBusinessKpiLive,
+  fetchBusinessKpiTrackingLive,
   fetchEmployeeKpiSettingsLive,
   fetchEmployeeKpiTrackingLive,
   fetchEmployeeWorkflowRecordsLive,
@@ -17,6 +20,13 @@ import {
   safeGetLocalRaw,
 } from "../services/supabaseClient";
 import { getKpiMonthStatuses, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
+import {
+  loadBusinessKpiTrackingSnapshot,
+  makeKpiBusinessSettingScopeKey,
+  makeKpiBusinessTrackingScopeKey,
+  resolveBusinessKpiSubmittedContext,
+} from "./kpiBusinessWorkflowStore";
+import type { KpiSubmittedTrackingContext } from "../utils/kpiSubmittedMonth";
 
 export interface SectionAKpiLike {
   id?: string;
@@ -536,12 +546,100 @@ export function getRsupDirectorValidatedSectionATracking(): DirectorValidatedSec
  * Menarik data terbaru KPI Setting, KPI Tracking, dan Workflow Direktur Operasional RSUP Group dari Supabase
  * di latar belakang agar seluruh karyawan RSUP Group menerima pembaruan Section A secara lintas perangkat.
  */
-export async function syncRsupDirectorSectionAFromBackend(): Promise<void> {
+export async function syncRsupDirectorSectionAFromBackend(companyUnit?: string): Promise<void> {
+  const grpName = canonicalizeCompanyGroupName(
+    getGroupNameForUnit(companyUnit || getActiveUser().company),
+  );
+  const settingScopeKey = makeKpiBusinessSettingScopeKey("group", grpName);
+  const trackingScopeKey = makeKpiBusinessTrackingScopeKey("group", grpName);
   const opDir = findRsupOperationalDirector();
-  if (!opDir?.employeeId) return;
   await Promise.all([
-    fetchEmployeeWorkflowRecordsLive(opDir.employeeId),
-    fetchEmployeeKpiSettingsLive(opDir.employeeId),
-    fetchEmployeeKpiTrackingLive(opDir.employeeId),
+    fetchBusinessKpiLive(settingScopeKey),
+    fetchBusinessKpiTrackingLive(trackingScopeKey),
+    ...(opDir?.employeeId
+      ? [
+          fetchEmployeeWorkflowRecordsLive(opDir.employeeId),
+          fetchEmployeeKpiSettingsLive(opDir.employeeId),
+          fetchEmployeeKpiTrackingLive(opDir.employeeId),
+        ]
+      : []),
   ]);
+}
+
+export interface GroupObjectiveSectionATrackingSource {
+  groupName: string;
+  settingScopeKey: string;
+  trackingScopeKey: string;
+  groupMonths: Array<{ id: string; label: string; cells?: Record<string, string> }>;
+  groupCellsMap: Record<string, Record<string, string>>;
+  groupSettingRows: Array<Record<string, unknown>>;
+  effectiveSubmittedContext?: KpiSubmittedTrackingContext;
+}
+
+/**
+ * Membaca sumber tracking KPI (Group) `{{nama group}}` untuk indikator Section Objective
+ * (`Net Profit` & `Fatality Accident`) bagi seluruh karyawan di unit usaha dalam group tersebut.
+ */
+export function getGroupObjectiveSectionATrackingSource(
+  companyOrGroup?: string,
+): GroupObjectiveSectionATrackingSource {
+  const rawGroup = companyOrGroup
+    ? getGroupNameForUnit(companyOrGroup)
+    : getGroupNameForUnit(getActiveUser().company);
+  const groupName = canonicalizeCompanyGroupName(rawGroup) || rawGroup || "RSUP Group";
+  const settingScopeKey = makeKpiBusinessSettingScopeKey("group", groupName);
+  const trackingScopeKey = makeKpiBusinessTrackingScopeKey("group", groupName);
+
+  let groupSettingRows: Array<Record<string, unknown>> = [];
+  try {
+    const rawSet = safeGetLocalRaw("pa_kpi_business_by_scope_v1");
+    const setMap = rawSet ? (JSON.parse(rawSet) as Record<string, Array<Record<string, unknown>>>) : {};
+    if (Array.isArray(setMap[settingScopeKey]) && setMap[settingScopeKey].length > 0) {
+      groupSettingRows = setMap[settingScopeKey];
+    }
+  } catch {
+    // ignore
+  }
+  if (groupSettingRows.length === 0) {
+    const masterFmt = loadMasterKpiFormats<Record<string, unknown>>({
+      group: DEFAULT_RSUP_SECTION_A_ITEMS as unknown as Array<Record<string, unknown>>,
+      unit: [],
+      personal: [],
+    });
+    groupSettingRows = masterFmt.group ?? [];
+  }
+
+  const snap = loadBusinessKpiTrackingSnapshot(trackingScopeKey);
+  const mergedCellsMap: Record<string, Record<string, string>> = {};
+  for (const m of snap.months) {
+    mergedCellsMap[m.id] = {
+      ...(m.cells ?? {}),
+      ...(snap.cellsMap[m.id] ?? {}),
+    };
+  }
+
+  let effectiveSubmittedContext: KpiSubmittedTrackingContext | undefined;
+  if (snap.months.length > 0) {
+    const subCtx = resolveBusinessKpiSubmittedContext(settingScopeKey, trackingScopeKey, snap.months);
+    if (subCtx.submittedMonthLabels.size > 0) {
+      effectiveSubmittedContext = subCtx;
+    } else {
+      // Saat sedang di-tracking (draft aktif), tampilkan Achievement secara otomatis pada KPI Personal karyawan
+      effectiveSubmittedContext = {
+        submittedMonthLabels: new Set(snap.months.map((m) => m.label)),
+        submittedCellsByMonthLabel: {},
+        year: subCtx.year,
+      };
+    }
+  }
+
+  return {
+    groupName,
+    settingScopeKey,
+    trackingScopeKey,
+    groupMonths: snap.months,
+    groupCellsMap: mergedCellsMap,
+    groupSettingRows,
+    effectiveSubmittedContext,
+  };
 }

@@ -3,7 +3,7 @@ import { Search, TrendingUp, CheckCircle2, AlertCircle, Clock, Filter, Users } f
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/AnalyticsStatCard";
 import { TablePaginationBar } from "../../../components/TablePaginationBar";
 import { EMPLOYEES, COMPANY_UNITS, filterMonitoringByModuleAccess } from "./monitoringData";
-import { getKpiMonthStatuses, loadWorkflowRecordsByEmployeeMap, normalizeEmployeeId, type WorkflowRecord } from "../../shared/appraisalWorkflowStore";
+import { deriveFourStepDisplayStatus, getKpiMonthStatuses, loadWorkflowRecordsByEmployeeMap, normalizeEmployeeId, type WorkflowRecord } from "../../shared/appraisalWorkflowStore";
 
 const countValidatedKpiMonths = (employeeId: string) =>
   getKpiMonthStatuses(employeeId).filter((m) => m.state === "validated").length;
@@ -51,27 +51,7 @@ const STATUS_STYLE: Record<string, { bg: string; icon: React.ElementType }> = {
 };
 
 function resolveKpiPhaseStatus(rec?: WorkflowRecord): KPIWorkflowStatus {
-  if (!rec) return "Unsubmitted";
-  const val = rec.decisions.validator?.status ?? "";
-  const a2 = rec.decisions.approver2?.status ?? "";
-  const a1 = rec.decisions.approver1?.status ?? "";
-  const chk = rec.decisions.checker?.status ?? "";
-  if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
-    return "Revision";
-  }
-  if (val === "Validated" || a2 === "Validated") {
-    return "Validated";
-  }
-  if (a2 === "Approved" || a2.startsWith("Assessed")) {
-    return "Pending-Validate";
-  }
-  if (a1 === "Approved" || a1.startsWith("Assessed")) {
-    return "Pending-Approver 2";
-  }
-  if (chk && chk !== "Revision") {
-    return "Pending-Approver 1";
-  }
-  return "Pending-Check";
+  return deriveFourStepDisplayStatus(rec);
 }
 
 function AchievementBar({ value }: { value: number }) {
@@ -482,13 +462,8 @@ export function HRMonitoringKPI({ lockedUnits }: { lockedUnits?: string[] } = {}
   );
 }
 function resolveKpiMeasurementStatus(empId: string, rec?: WorkflowRecord): KPIWorkflowStatus {
-  const val = rec?.decisions.validator?.status ?? "";
-  const a2 = rec?.decisions.approver2?.status ?? "";
-  const a1 = rec?.decisions.approver1?.status ?? "";
-  const chk = rec?.decisions.checker?.status ?? "";
-  if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
-    return "Revision";
-  }
+  const disp = deriveFourStepDisplayStatus(rec);
+  if (disp === "Revision") return "Revision";
   const evalKpi = evaluateEmployeeKPITracking(empId);
   if (!rec && !evalKpi.hasAnyTrackingData) {
     return "Unsubmitted";
@@ -500,17 +475,5 @@ function resolveKpiMeasurementStatus(empId: string, rec?: WorkflowRecord): KPIWo
   if (!rec) {
     return "Tracking Progress";
   }
-  if (val === "Validated" || a2 === "Validated") {
-    return "Validated";
-  }
-  if (a2 === "Approved" || a2.startsWith("Assessed")) {
-    return "Pending-Validate";
-  }
-  if (a1 === "Approved" || a1.startsWith("Assessed")) {
-    return "Pending-Approver 2";
-  }
-  if (chk && chk !== "Revision") {
-    return "Pending-Approver 1";
-  }
-  return "Pending-Check";
+  return disp;
 }

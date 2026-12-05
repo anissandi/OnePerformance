@@ -6,6 +6,7 @@ import {
   syncToSupabase,
 } from "../services/supabaseClient";
 import {
+  deriveFourStepDisplayStatus,
   loadWorkflowRecords,
   normalizeEmployeeId,
   type WorkflowRecord,
@@ -62,15 +63,18 @@ function workflowStatus(rec: WorkflowRecord): { status: string; final: boolean }
   const d = rec.decisions;
   const vals = [d.checker?.status, d.approver1?.status, d.approver2?.status, d.validator?.status];
   if (vals.some((s) => s === "Revision" || s === "Rejected")) return { status: "Revision", final: false };
-  if (d.validator?.status === "Validated") return { status: "Validated", final: true };
+  if (FOUR_STEP.has(rec.module)) {
+    const disp = deriveFourStepDisplayStatus(rec);
+    if (disp === "Validated") return { status: "Validated", final: true };
+    if (disp === "Pending-Validate") return { status: "Pending-Validator", final: false };
+    return { status: disp, final: false };
+  }
   if (!FOUR_STEP.has(rec.module)) {
     const a2 = d.approver2?.status ?? "";
     if (/approv|valid/i.test(a2)) return { status: "Approved", final: true };
   }
-  if (d.approver2?.status) return { status: "Pending-Validator", final: false };
   if (d.approver1?.status) return { status: "Pending-Approver 2", final: false };
-  if (d.checker?.status) return { status: "Pending-Approver 1", final: false };
-  return { status: FOUR_STEP.has(rec.module) ? "Pending-Check" : "Pending-Approver 1", final: false };
+  return { status: "Pending-Approver 1", final: false };
 }
 
 function userLookup() {

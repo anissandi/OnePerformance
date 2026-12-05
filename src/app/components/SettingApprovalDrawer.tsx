@@ -28,6 +28,7 @@ import { MS_ITEMS } from "../pages/supervisor/ManagerialSkillCheckIn";
 import { KPI_ITEMS as FULL_KPI_ITEMS, TRACKING_SUB_KPI_TAG_CLASSES } from "../pages/employee/KPIPage";
 import { getActiveUser, loadManagedUsers, resolveEffectiveUserGrouping, type ManagedUser } from "../store/authStore";
 import { normalizeDateDDMMYYYY } from "../utils/dateFormat";
+import { formatSubKpiNumberedTag, type SubKpiTagLike } from "../utils/kpiSubFormat";
 import {
   canViewerSeeConfidentialNetProfit,
   enforceRsupPersonalSectionA,
@@ -214,6 +215,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
     ? "Ya, Validate"
     : "Ya, Approve";
   const isAlreadyProcessed =
+    row.status.startsWith("Awaiting ") ||
     row.status === "Approved" ||
     row.status === "Validated" ||
     row.status === "Checked" ||
@@ -1031,14 +1033,14 @@ function KPIContent({ employeeId }: { employeeId: string }) {
                         <td className="border border-gray-200 py-3 px-3" style={{ position: "sticky", left: 194, zIndex: 12, background: stickyBg, minWidth: 270, maxWidth: 270, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{kpi.kpi}</p>
                           {Boolean((kpi as unknown as { hasKpiSub?: boolean }).hasKpiSub) &&
-                            Array.isArray((kpi as unknown as { kpiSubs?: Array<{ name?: string }> }).kpiSubs) && (
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {((kpi as unknown as { kpiSubs: Array<{ name?: string }> }).kpiSubs).map((sub, sIdx) => (
+                            Array.isArray((kpi as unknown as { kpiSubs?: SubKpiTagLike[] }).kpiSubs) && (
+                              <div className="mt-1.5 flex flex-col items-start gap-1">
+                                {((kpi as unknown as { kpiSubs: SubKpiTagLike[] }).kpiSubs).map((sub, sIdx) => (
                                   <span
                                     key={sIdx}
                                     className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
                                   >
-                                    {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                    {formatSubKpiNumberedTag(sub, sIdx)}
                                   </span>
                                 ))}
                               </div>

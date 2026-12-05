@@ -1,5 +1,6 @@
 import { savePersistedState } from "../services/supabaseClient";
-import { getActiveUser } from "./authStore";
+import { getActiveUser, isAdminOrHrIcfRole, loadManagedUsers } from "./authStore";
+import { pushEmployeeNotification } from "./notificationStore";
 
 export const APP_FEEDBACK_KEY = "pa_app_feedback_v1";
 export const APP_FEEDBACK_EVENT = "pa-app-feedback-updated";
@@ -89,6 +90,39 @@ export function createAppFeedback(input: { category: FeedbackCategory; content: 
     attachments: input.attachments,
   };
   save([record, ...loadAppFeedback()]);
+  try {
+    const adminAndHrIcfIds = loadManagedUsers()
+      .filter(
+        (usr) =>
+          usr.status === "Active" &&
+          Boolean(usr.employeeId) &&
+          isAdminOrHrIcfRole(usr.role),
+      )
+      .map((usr) => usr.employeeId);
+    if (adminAndHrIcfIds.length > 0) {
+      const previewText =
+        record.content.length > 110 ? `${record.content.slice(0, 110)}...` : record.content;
+      pushEmployeeNotification({
+        employeeIds: adminAndHrIcfIds,
+        title: `Feedback Baru (${record.category}) — ${record.employeeName}`,
+        summary: `${record.employeeName} (${record.employeeId} · ${record.company}) mengirim feedback baru: "${previewText}". Silakan tinjau & tindak lanjuti.`,
+        body: [
+          `Pengirim: ${record.employeeName} (${record.employeeId})`,
+          `Unit Usaha: ${record.company}${record.division ? ` · ${record.division}` : ""}`,
+          `Kategori: ${record.category}`,
+          `Isi Feedback: ${record.content}`,
+        ],
+        category: "Info",
+        moduleName: "Help & Feedback",
+        ctaLabel: "Tindak Lanjuti Feedback",
+        ctaRoute: `/help-feedback/follow-up?feedbackId=${encodeURIComponent(record.id)}`,
+        senderName: record.employeeName || "Karyawan",
+        senderRole: u.role || "Employee",
+      });
+    }
+  } catch {
+    // ignore notification dispatch errors
+  }
   return record;
 }
 
@@ -98,22 +132,55 @@ export function cancelOwnFeedback(id: string): void {
 
 export function followUpFeedback(id: string, input: { decision: FollowUpDecision; note: string; attachments: FeedbackAttachment[] }): void {
   const u = getActiveUser();
+  const prevList = loadAppFeedback();
+  const target = prevList.find((f) => f.id === id);
+  const actorLabel = u.name ? `${u.name}${u.role ? ` (${u.role})` : ""}` : "Administrator / HR ICF";
+  const cleanNote = input.note.trim();
   save(
-    loadAppFeedback().map((f) =>
+    prevList.map((f) =>
       f.id === id
         ? {
             ...f,
             followUp: {
               decision: input.decision,
-              note: input.note.trim(),
+              note: cleanNote,
               attachments: input.attachments,
               date: new Date().toISOString(),
-              by: u.name ? `${u.name}${u.role ? ` (${u.role})` : ""}` : "—",
+              by: actorLabel,
             },
           }
         : f,
     ),
   );
+  if (target?.employeeId) {
+    try {
+      const statusText =
+        input.decision === "Done"
+          ? "Selesai Ditindaklanjuti (Closed)"
+          : input.decision === "Cancel"
+          ? "Dibatalkan (Cancel)"
+          : "Update Follow-Up (Pending)";
+      pushEmployeeNotification({
+        employeeIds: [target.employeeId],
+        title: `Update Feedback (${target.category}) — ${statusText}`,
+        summary: `Feedback Anda telah di-follow up oleh ${actorLabel} dengan status "${statusText}". Catatan: "${cleanNote}".`,
+        body: [
+          `Kategori Feedback: ${target.category}`,
+          `Status Follow-Up: ${statusText}`,
+          `Ditindaklanjuti Oleh: ${actorLabel}`,
+          `Catatan Tindak Lanjut: ${cleanNote}`,
+        ],
+        category: "Info",
+        moduleName: "Help & Feedback",
+        ctaLabel: "Lihat Feedback Saya",
+        ctaRoute: `/help-feedback/form?feedbackId=${encodeURIComponent(target.id)}`,
+        senderName: u.name || "HR ICF / Administrator",
+        senderRole: u.role || "HR ICF",
+      });
+    } catch {
+      // ignore notification dispatch errors
+    }
+  }
 }
 
 export function readFeedbackAttachment(file: File): Promise<FeedbackAttachment | null> {

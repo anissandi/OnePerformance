@@ -18,6 +18,7 @@ import {
   resolveEffectiveUserGrouping,
   resolvePortalPathForRole,
   resolveUniqueUserByApproverRef,
+  resolvePersonalFourStepProfile,
   resolveUserAllowedModules,
   type AppraisalModuleName,
   type ManagedUser,
@@ -1101,8 +1102,11 @@ export function triggerApprovalTransactionNotification(params: {
   );
 
   const sLower = params.rawStatus.trim().toLowerCase();
+  const isIntermediateIcfValidate = params.rawStatus.trim() === "Validated-ICF";
   let mappedStatus: MasterApprovalTriggerStatus = "Submitted";
-  if (sLower.includes("valid")) {
+  if (isIntermediateIcfValidate) {
+    mappedStatus = "Checked";
+  } else if (sLower.includes("valid")) {
     mappedStatus = "Validated";
   } else if (sLower.includes("check")) {
     mappedStatus = "Checked";
@@ -1272,6 +1276,14 @@ export function triggerApprovalTransactionNotification(params: {
       canonicalMod.toLowerCase().includes("kpi") ||
       canonicalMod.toLowerCase().includes("smart") ||
       canonicalMod.toLowerCase().includes("rca");
+    const modKeyForProfile = canonicalMod.toLowerCase().includes("kpi")
+      ? "KPI"
+      : canonicalMod.toLowerCase().includes("rca")
+      ? "RCA"
+      : canonicalMod.toLowerCase().includes("smart")
+      ? "SMART Goals"
+      : canonicalMod;
+    const targetProfile = resolvePersonalFourStepProfile(targetUser, modKeyForProfile);
 
     const findApproverUser = (refValue?: string): ManagedUser | undefined => {
       const strictResolved = resolveUniqueUserByApproverRef(allUsers, refValue, true);
@@ -1348,6 +1360,29 @@ export function triggerApprovalTransactionNotification(params: {
     };
 
     if (mappedStatus === "Submitted") {
+      if (targetProfile.mode === "director_icf_only" || targetProfile.mode === "gm_vgm_icf_first") {
+        const validators = findHrIcfValidators();
+        if (validators.length > 0) {
+          const valTitle = `Pengajuan ${canonicalMod} Menunggu Validasi HR ICF`;
+          const valBody = `Terdapat pengajuan ${canonicalMod} baru dari ${targetUser.name} (${targetUser.role} — ${targetUser.company}) yang menunggu validasi (HR ICF Validate) Anda di menu Approvals.`;
+          createAndBroadcastNotification({
+            title: valTitle,
+            summary: valBody,
+            body: [valBody],
+            category: "Approval",
+            senderName: targetUser.name,
+            senderRole: targetUser.role || "Employee",
+            moduleName: canonicalMod,
+            approvalStatus: "Pending HR ICF Validate",
+            ctaLabel: "Validate Pengajuan",
+            ctaRoute: approvalRoute,
+            targetAll: false,
+            targetEmployeeIds: validators.map((v) => v.employeeId),
+            channels: ["Notifikasi Sistem"],
+          });
+        }
+        return;
+      }
       const isSelfChecker = Boolean(targetUser.role === "HR Unit" || targetUser.isHrUnitChecker);
       if (isFourStepMod && !isSelfChecker) {
         // Untuk KPI & SMART Goals: saat baru Submit, masuk ke HR Unit Checker terlebih dahulu
@@ -1419,20 +1454,29 @@ export function triggerApprovalTransactionNotification(params: {
         }
       }
     } else if (mappedStatus === "Checked") {
-      // Setelah HR Unit klik Tandai Checked -> kirim notifikasi ke Approver 1
-      const ap1Recipients = resolveApprover1Recipients();
+      // Setelah HR Unit klik Tandai Checked (atau HR ICF Validate tahap awal pada GM/VGM) -> kirim notifikasi ke Approver 1 (atau Approver 2 jika tanpa AP1)
+      const ap1Recipients =
+        isIntermediateIcfValidate && !targetProfile.hasAp1 && targetProfile.hasAp2
+          ? resolveApprover2Recipients()
+          : resolveApprover1Recipients();
       if (ap1Recipients.length > 0) {
-        const ap1Title = `Pengajuan ${canonicalMod} Menunggu Persetujuan Anda (Approval 1)`;
-        const ap1Body = `Terdapat pengajuan ${canonicalMod} baru dari ${targetUser.name} (${targetUser.company}) yang telah selesai di-Check oleh HR Unit dan kini menunggu pemeriksaan/persetujuan Anda di menu Approvals.`;
+        const stageLabel =
+          isIntermediateIcfValidate && !targetProfile.hasAp1 && targetProfile.hasAp2
+            ? "Approval 2"
+            : "Approval 1";
+        const ap1Title = `Pengajuan ${canonicalMod} Menunggu Persetujuan Anda (${stageLabel})`;
+        const ap1Body = isIntermediateIcfValidate
+          ? `Pengajuan ${canonicalMod} dari ${targetUser.name} (${targetUser.role} — ${targetUser.company}) telah selesai divalidasi oleh HR ICF (${ctx.approverName}) dan kini menunggu persetujuan ${stageLabel} Anda di menu Approvals.`
+          : `Terdapat pengajuan ${canonicalMod} baru dari ${targetUser.name} (${targetUser.company}) yang telah selesai di-Check oleh HR Unit dan kini menunggu pemeriksaan/persetujuan Anda di menu Approvals.`;
         createAndBroadcastNotification({
           title: ap1Title,
           summary: ap1Body,
           body: [ap1Body],
           category: "Approval",
-          senderName: ctx.approverName || "HR Unit Checker",
-          senderRole: "HR Unit",
+          senderName: ctx.approverName || (isIntermediateIcfValidate ? "HR ICF Validator" : "HR Unit Checker"),
+          senderRole: isIntermediateIcfValidate ? "HR ICF" : "HR Unit",
           moduleName: canonicalMod,
-          approvalStatus: "Pending-Approver 1",
+          approvalStatus: stageLabel === "Approval 2" ? "Pending-Approver 2" : "Pending-Approver 1",
           approverName: ap1Recipients[0].name,
           ctaLabel: "Buka Menu Approvals",
           ctaRoute: approvalRoute,
@@ -1463,7 +1507,7 @@ export function triggerApprovalTransactionNotification(params: {
           channels: ["Notifikasi Sistem"],
         });
       }
-    } else if (mappedStatus === "Approved (Approval 2)" && isFourStepMod) {
+    } else if (mappedStatus === "Approved (Approval 2)" && isFourStepMod && targetProfile.mode === "standard") {
       const validators = findHrIcfValidators();
       if (validators.length > 0) {
         const valTitle = `Pengajuan ${canonicalMod} Menunggu Validasi HR ICF`;

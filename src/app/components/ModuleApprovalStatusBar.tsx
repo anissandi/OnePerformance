@@ -5,10 +5,12 @@ import {
   findHrUnitCheckerUserForCompany,
   getActiveUser,
   loadManagedUsers,
+  resolvePersonalFourStepProfile,
   shouldBypassCheckerForSubmission,
   type ManagedUser,
 } from "../store/authStore";
 import {
+  evaluateFourStepWorkflowState,
   findBestWorkflowRecordForEmployee,
   loadWorkflowRecords,
   normalizeEmployeeId,
@@ -83,6 +85,9 @@ export function ModuleApprovalStatusBar({
   const wfRec = findBestWorkflowRecordForEmployee(loadWorkflowRecords(), activeUser.employeeId, module, phase, "2026");
 
   const isFourStep = module === "KPI" || module === "SMART Goals" || module === "RCA";
+  const fourStepProfile = isFourStep ? resolvePersonalFourStepProfile(activeUser, module) : null;
+  const fourStepEval =
+    isFourStep && wfRec ? evaluateFourStepWorkflowState(wfRec, activeUser, allUsers) : null;
   const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(activeUser.employeeId);
 
   const chkDec = wfRec?.decisions.checker;
@@ -112,6 +117,14 @@ export function ModuleApprovalStatusBar({
   );
   const isValDone = isFourStep
     ? Boolean(valDec?.status === "Validated" || a2Dec?.status === "Validated")
+    : isA2Done;
+  const isValIcfStepDone = isFourStep
+    ? Boolean(
+        fourStepEval?.validatorStepDone ||
+          valDec?.status === "Validated" ||
+          valDec?.status === "Validated-ICF" ||
+          a2Dec?.status === "Validated",
+      )
     : isA2Done;
   // Untuk KPI Measurement, submittedOverride === false berarti bulan aktif masih Draft / belum pernah disubmit.
   const hasEffectiveSubmission =
@@ -165,7 +178,108 @@ export function ModuleApprovalStatusBar({
   const subDate = normalizeDateDDMMYYYY(wfRec?.submittedDate || submittedDateOverride);
   const isProjectTwoStep = module === "Project";
 
-  const steps = isFourStep
+  const buildExecutiveFourSteps = () => {
+    if (fourStepProfile?.mode === "director_icf_only") {
+      return [
+        {
+          title: "1. Submitted",
+          actor: activeUser.name || "—",
+          badge: isSubmitted || isRev ? "Submitted" : "Unsubmitted",
+          date: isSubmitted || isRev ? subDate : "—",
+          stepDone: isSubmitted,
+          stepRevision: false,
+        },
+        {
+          title: "2. HR ICF Validate",
+          actor: resolveValidatorDisplayName(),
+          badge:
+            valDec?.status === "Revision"
+              ? "Revision"
+              : isValDone
+              ? "Validated"
+              : isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: isValDone ? normalizeDateDDMMYYYY(valDec?.date || subDate) : "—",
+          stepDone: isValDone,
+          stepRevision: valDec?.status === "Revision",
+        },
+      ];
+    }
+    if (fourStepProfile?.mode === "gm_vgm_icf_first") {
+      const list = [
+        {
+          title: "1. Submitted",
+          actor: activeUser.name || "—",
+          badge: isSubmitted || isRev ? "Submitted" : "Unsubmitted",
+          date: isSubmitted || isRev ? subDate : "—",
+          stepDone: isSubmitted,
+          stepRevision: false,
+        },
+        {
+          title: "2. HR ICF Validate",
+          actor: resolveValidatorDisplayName(),
+          badge:
+            valDec?.status === "Revision"
+              ? "Revision"
+              : isValIcfStepDone
+              ? "Validated"
+              : isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: isValIcfStepDone ? normalizeDateDDMMYYYY(valDec?.date || subDate) : "—",
+          stepDone: isValIcfStepDone,
+          stepRevision: valDec?.status === "Revision",
+        },
+      ];
+      let nextIdx = 3;
+      const effectiveA1Done = Boolean(fourStepEval ? fourStepEval.a1Done : isA1Done);
+      const effectiveA2Done = Boolean(fourStepEval ? fourStepEval.a2Done : isA2Done);
+      if (fourStepProfile.hasAp1) {
+        list.push({
+          title: `${nextIdx}. ${fourStepProfile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1"}`,
+          actor: a1Dec?.approverName || ap1User?.name || activeUser.regNoAp1 || "Belum ada Approver",
+          badge:
+            a1Dec?.status === "Revision"
+              ? "Revision"
+              : effectiveA1Done
+              ? "Approved"
+              : isValIcfStepDone && isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: effectiveA1Done ? normalizeDateDDMMYYYY(a1Dec?.date) : "—",
+          stepDone: effectiveA1Done,
+          stepRevision: a1Dec?.status === "Revision",
+        });
+        nextIdx++;
+      }
+      if (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2) {
+        const prevDoneForAp2 = fourStepProfile.hasAp1 ? effectiveA1Done : isValIcfStepDone;
+        list.push({
+          title: `${nextIdx}. Approver 2`,
+          actor: a2Dec?.approverName || ap2User?.name || activeUser.regNoAp2 || "Belum ada Approver",
+          badge:
+            a2Dec?.status === "Revision"
+              ? "Revision"
+              : effectiveA2Done
+              ? "Approved"
+              : prevDoneForAp2 && isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: effectiveA2Done ? normalizeDateDDMMYYYY(a2Dec?.date) : "—",
+          stepDone: effectiveA2Done,
+          stepRevision: a2Dec?.status === "Revision",
+        });
+      }
+      return list;
+    }
+    return null;
+  };
+
+  const executiveSteps = isFourStep ? buildExecutiveFourSteps() : null;
+  const steps = executiveSteps
+    ? executiveSteps
+    : isFourStep
     ? [
         {
           title: "1. Submitted",
@@ -365,7 +479,13 @@ export function ModuleApprovalStatusBar({
     <div className="space-y-2">
       <div
         className={`grid gap-2 ${
-          isFourStep
+          steps.length === 2
+            ? "grid-cols-1 sm:grid-cols-2"
+            : steps.length === 3
+            ? "grid-cols-1 sm:grid-cols-3"
+            : steps.length === 4
+            ? "grid-cols-1 sm:grid-cols-4"
+            : isFourStep
             ? "grid-cols-1 sm:grid-cols-5"
             : isProjectTwoStep
             ? "grid-cols-1 sm:grid-cols-2"

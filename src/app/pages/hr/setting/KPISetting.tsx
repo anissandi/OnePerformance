@@ -36,7 +36,13 @@ import {
   saveKpiValidationChecklist,
   type KpiHierarchyValidationChecklist,
 } from "../ModuleActivation";
+import { formatSubKpiNumberedTag } from "../../../utils/kpiSubFormat";
 import { formatTodayDDMMYYYY } from "../../../utils/dateFormat";
+import {
+  getAvailableAppraisalYears,
+  loadCycleArchiveSnapshot,
+  loadCycleManagementState,
+} from "../../../store/cycleStore";
 import { formatBlockedMonthsBadgeText, isKnownKpiColorBandValue, resolveKpiColorBandMeta } from "../../../utils/kpiNumberAndPeriod";
 import {
   MASTER_COMPANY_UPDATED_EVENT,
@@ -101,7 +107,7 @@ interface KPISetting {
   gmRstm?: string;
   gmGhs?: string;
   hasKpiSub?: boolean;
-  kpiSubs?: Array<{ id?: string; name?: string }>;
+  kpiSubs?: Array<{ id?: string; name?: string; targetPerMonth?: string; satuan?: string; monthlyTargets?: Record<string, string> }>;
 }
 
 
@@ -414,13 +420,13 @@ function BusinessKPITable({ items }: { items: KPISetting[] }) {
                           style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, background: stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{item.kpi}</p>
                           {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
+                            <div className="mt-1.5 flex flex-col items-start gap-1">
                               {item.kpiSubs!.map((sub, sIdx) => (
                                 <span
                                   key={sub.id || sIdx}
                                   className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
                                 >
-                                  {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                  {formatSubKpiNumberedTag(sub, sIdx)}
                                 </span>
                               ))}
                             </div>
@@ -585,13 +591,13 @@ function GMKPITable({ items }: { items: KPISetting[] }) {
                           style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, background: stickyBg, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                           <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{item.kpi}</p>
                           {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
+                            <div className="mt-1.5 flex flex-col items-start gap-1">
                               {item.kpiSubs!.map((sub, sIdx) => (
                                 <span
                                   key={sub.id || sIdx}
                                   className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
                                 >
-                                  {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                  {formatSubKpiNumberedTag(sub, sIdx)}
                                 </span>
                               ))}
                             </div>
@@ -706,7 +712,12 @@ export function HRSettingKPIPage() {
   );
   const [companyUnit, setCompanyUnit] = useState(() => allowedUnits[0] ?? "PT RSUP (Industry)");
   const [previewAttachment, setPreviewAttachment] = useState<{ name: string; url: string; mimeType?: string; size?: number } | null>(null);
-  const [selectedYear, setSelectedYear] = useState(CURRENT_YEAR);
+  const activeCycleYearNum = Number(loadCycleManagementState().activeCycleYear) || CURRENT_YEAR;
+  const yearOptions = React.useMemo(
+    () => getAvailableAppraisalYears().map((y) => Number(y)).filter(Number.isFinite),
+    [activeCycleYearNum, masterTick],
+  );
+  const [selectedYear, setSelectedYear] = useState(activeCycleYearNum);
   const defaultTab: "group" | "gm" = !canCheckerSeeGroupTab && canCheckerSeeUnitTab ? "gm" : isDirector && !isKpiBizChecker ? "gm" : "group";
   const [routeKpiTab, setKpiTab] = useRouteTab<"group" | "gm">(
     ["group", "gm"],
@@ -985,7 +996,7 @@ export function HRSettingKPIPage() {
       });
       setBizRefreshTick((t) => t + 1);
       setPendingAction(null);
-      setSuccessMessage(`KPI (Unit) ${companyUnit} berhasil berstatus Checked dan diteruskan ke rantai AP1/AP2.`);
+      setSuccessMessage(`KPI (Unit) ${companyUnit} berhasil berstatus Checked dan diteruskan ke HR ICF untuk tahap Validate.`);
       setShowSuccess(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Gagal memproses Checked.");
@@ -995,7 +1006,7 @@ export function HRSettingKPIPage() {
   const handleDirectorApprove = () => {
     try {
       const completedStage = workflowStage === "pending_ap1" ? "AP1" : "AP2";
-      transitionKpiBusinessWorkflow({
+      const updated = transitionKpiBusinessWorkflow({
         phase: approvalPhase,
         scopeType: "unit",
         scopeName: companyUnit,
@@ -1005,7 +1016,14 @@ export function HRSettingKPIPage() {
       });
       setBizRefreshTick((t) => t + 1);
       setPendingAction(null);
-      setSuccessMessage(`KPI (Unit) ${companyUnit} berhasil diproses pada tahap ${completedStage}.`);
+      const afterStage = resolveEffectiveKpiBusinessStage("unit", companyUnit, updated);
+      setSuccessMessage(
+        afterStage === "validated"
+          ? approvalPhase === "setting"
+            ? `KPI (Unit) ${companyUnit} berhasil disetujui pada tahap ${completedStage} dan kini resmi berstatus Validated serta otomatis tersedia di Measurement → KPI Tracking.`
+            : `KPI Tracking (Unit) ${companyUnit} berhasil disetujui pada tahap ${completedStage} dan kini resmi berstatus Validated.`
+          : `KPI (Unit) ${companyUnit} berhasil diproses pada tahap ${completedStage} dan diteruskan ke Approver 2 (AP2).`,
+      );
       setShowSuccess(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Gagal memproses approval.");
@@ -1014,7 +1032,7 @@ export function HRSettingKPIPage() {
 
   const handleValidate = () => {
     try {
-      transitionKpiBusinessWorkflow({
+      const updated = transitionKpiBusinessWorkflow({
         phase: approvalPhase,
         scopeType,
         scopeName,
@@ -1029,10 +1047,13 @@ export function HRSettingKPIPage() {
       }
       setBizRefreshTick((t) => t + 1);
       setPendingAction(null);
+      const afterStage = resolveEffectiveKpiBusinessStage(scopeType, scopeName, updated);
       setSuccessMessage(
-        approvalPhase === "setting"
-          ? `KPI ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated dan otomatis tersedia di Measurement → KPI Tracking.`
-          : `KPI Tracking ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated.`,
+        afterStage === "validated"
+          ? approvalPhase === "setting"
+            ? `KPI ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated dan otomatis tersedia di Measurement → KPI Tracking.`
+            : `KPI Tracking ${kpiTab === "group" ? "(Group)" : `(Unit) ${companyUnit}`} berhasil berstatus Validated.`
+          : `KPI (Unit) ${companyUnit} berhasil divalidasi oleh HR ICF dan diteruskan ke rantai approval ${afterStage === "pending_ap1" ? "AP1" : "AP2"}.`,
       );
       setShowSuccess(true);
     } catch (error) {
@@ -1085,8 +1106,17 @@ export function HRSettingKPIPage() {
 
   const handleExport = () => {
     const exportSource = hasSubmittedData ? submittedItems : [];
-    const headers = ["No","Perspektif","KPI","Satuan","Formula Setahun","Scope","Bobot","Definisi","Source","Polaritas","Detail Formula","Keterangan","Baseline 2025","Target 2026","Periode Tracking","COO","GM Industry","GM Perkebunan","GM ASD","GM RSTM","GM GHS"];
-    const colWidths = [7, 16, 30, 14, 16, 22, 10, 34, 22, 12, 34, 22, 14, 14, 16, 10, 13, 15, 11, 11, 11];
+    const isGroupExport = kpiTab === "group";
+    const monthShorts = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const monthKeys = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+    const yrSuffix = String(selectedYear).slice(-2);
+    const monthCols = monthShorts.map((m) => `${m}-${yrSuffix}`);
+    const headers = isGroupExport
+      ? ["No","Perspektif","KPI","Satuan","Formula Setahun","Scope","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking","Mode Indikator",...monthCols,"FC","PC","CC"]
+      : ["No","Perspektif","KPI","Satuan","Formula Setahun","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking","Mode Indikator",...monthCols];
+    const colWidths = isGroupExport
+      ? [7, 16, 30, 14, 16, 22, 10, 34, 22, 14, 14, 12, 34, 22, 16, 15, ...monthCols.map(() => 11), 20, 20, 20]
+      : [7, 16, 30, 14, 16, 10, 34, 22, 14, 14, 12, 34, 22, 16, 15, ...monthCols.map(() => 11)];
     const rowsOut: StyledExcelCell[][] = [
       headers.map((h) => ({
         value: h,
@@ -1109,13 +1139,40 @@ export function HRSettingKPIPage() {
       rowHeights[bannerRow] = 24;
       merges.push({ sRow: bannerRow, sCol: 0, eRow: bannerRow, eCol: headers.length - 1 });
       exportSource.filter((k) => k.section === sec).forEach((i) => {
-        const vals = [i.no, i.perspektif, i.kpi, i.satuan, i.formula, i.scope ?? "", i.bobot, i.definisi, i.source, i.polaritas, i.detailFormula, i.keterangan ?? "", i.baseline2025, i.target2026, i.trackingPeriod ?? "", i.coo ?? "", i.gmVgmIndustry ?? "", i.gmVgmPerkebunan ?? "", i.gmAsd ?? "", i.gmRstm ?? "", i.gmGhs ?? ""];
+        const rawRec = i as unknown as Record<string, unknown>;
+        const indMode =
+          rawRec.indicatorMode === "color" || i.colorIndicator
+            ? "Warna"
+            : rawRec.indicatorMode === "ratio"
+            ? rawRec.ratioType === "news"
+              ? "Rasio Berita"
+              : rawRec.ratioType === "custom"
+              ? "Rasio Custom"
+              : "Rasio"
+            : "Numeric";
+        const blockedSet = new Set<number>(Array.isArray(i.blockedMonths) ? i.blockedMonths : []);
+        const recMonthlyTargets = (rawRec.monthlyTargets && typeof rawRec.monthlyTargets === "object" ? rawRec.monthlyTargets : null) as Record<string, string> | null;
+        const mVals = monthKeys.map((mk, mIdx) =>
+          blockedSet.has(mIdx) ? "Inactive" : (recMonthlyTargets?.[mk] ?? recMonthlyTargets?.[monthShorts[mIdx]] ?? ""),
+        );
+        const roleFields: Array<[keyof KPISetting, string]> = [
+          ["coo", "COO"],
+          ["gmVgmIndustry", "GM Industry"],
+          ["gmVgmPerkebunan", "GM Perkebunan"],
+          ["gmAsd", "GM ASD"],
+          ["gmRstm", "GM RSTM"],
+          ["gmGhs", "GM GHS"],
+        ];
+        const cmap = (rawRec.cascadingMap && typeof rawRec.cascadingMap === "object" ? rawRec.cascadingMap : null) as Record<string, string> | null;
+        const collectRoles = (code: "FC" | "PC" | "CC") =>
+          cmap && Object.keys(cmap).length > 0
+            ? Object.entries(cmap).filter(([, v]) => v === code).map(([k]) => k).join(", ")
+            : roleFields.filter(([k]) => i[k] === code).map(([, lbl]) => lbl).join(", ");
+        const vals = isGroupExport
+          ? [i.no, i.perspektif, i.kpi, i.satuan, i.formula, i.scope ?? "", i.bobot, i.definisi, i.source, i.baseline2025, i.target2026, i.polaritas, i.detailFormula, i.keterangan ?? "", i.trackingPeriod ?? "Bulan", indMode, ...mVals, collectRoles("FC"), collectRoles("PC"), collectRoles("CC")]
+          : [i.no, i.perspektif, i.kpi, i.satuan, i.formula, i.bobot, i.definisi, i.source, i.baseline2025, i.target2026, i.polaritas, i.detailFormula, i.keterangan ?? "", i.trackingPeriod ?? "Bulan", indMode, ...mVals];
         rowsOut.push(
           vals.map((val, ci) => {
-            if (ci >= 15 && EXCEL_THEME.cascading[String(val)]) {
-              const casc = EXCEL_THEME.cascading[String(val)];
-              return { value: val, style: { bg: casc.bg, fg: casc.fg, bold: true, align: "center" } };
-            }
             return { value: val, style: inferSystemCellStyle(headers[ci], val, flatIdx) };
           }),
         );
@@ -1140,7 +1197,7 @@ export function HRSettingKPIPage() {
       }
       return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 text-gray-500 text-xs font-bold">Belum Ada Pengajuan</span>;
     }
-    if (approvalStatus === "approved") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-green-100 text-green-700 text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" />Validated (HR ICF)</span>;
+    if (approvalStatus === "approved") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-green-100 text-green-700 text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" />{kpiTab === "group" ? "Validated (HR ICF)" : "Validated"}</span>;
     if (approvalStatus === "revision") return <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-100 text-orange-700 text-xs font-bold"><RotateCcw className="w-3.5 h-3.5" />Revision Requested</span>;
     if (approvalStatus === "pending_checker") {
       return (
@@ -1212,11 +1269,11 @@ export function HRSettingKPIPage() {
               onChange={(e) => setSelectedYear(Number(e.target.value))}
               className="text-xs border border-gray-200 rounded-lg px-3 py-2 pr-24 text-gray-700 bg-white outline-none focus:border-[#1A284F] focus:ring-1 focus:ring-[#1A284F]/20 transition-all"
             >
-              {YEAR_OPTIONS.map((y) => (
+              {(yearOptions.length > 0 ? yearOptions : YEAR_OPTIONS).map((y) => (
                 <option key={y} value={y}>{y}</option>
               ))}
             </select>
-            {selectedYear === CURRENT_YEAR && (
+            {selectedYear === activeCycleYearNum && (
               <span className="absolute right-7 pointer-events-none px-1.5 py-0.5 bg-emerald-500 text-white text-[10px] font-bold rounded">
                 Current Year
               </span>
@@ -1253,6 +1310,9 @@ export function HRSettingKPIPage() {
             const isAp1Done = Boolean(currentScopeStatus?.ap1Approved);
             const isAp2Done = Boolean(currentScopeStatus?.ap2Approved);
             const isValDone = approvalStatus === "approved";
+            const isHrValStepDone = Boolean(
+              currentScopeStatus?.hrValidated || currentScopeStatus?.validatedBy || isValDone,
+            );
             const chain = kpiTab === "gm"
               ? resolveKpiUnitApproverChain(companyUnit, currentScopeStatus)
               : undefined;
@@ -1264,14 +1324,14 @@ export function HRSettingKPIPage() {
                   ]
                 : [
                     { label: "Submitted", done: true, active: false, sub: currentScopeStatus?.submittedBy },
-                    { label: "Checker (Checked)", done: isCheckedDone, active: approvalStatus === "pending_checker", sub: currentScopeStatus?.checkedBy },
+                    { label: "Approval Check KPI Business", done: isCheckedDone, active: approvalStatus === "pending_checker", sub: currentScopeStatus?.checkedBy },
+                    { label: "HR ICF (Validate)", done: isHrValStepDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
                     ...(chain?.hasAp1
-                      ? [{ label: chain.sameAp1Ap2 ? "AP1/AP2 (Approve)" : "AP1 (Approve)", done: isAp1Done, active: approvalStatus === "pending_ap1", sub: currentScopeStatus?.ap1ApprovedBy }]
+                      ? [{ label: chain.sameAp1Ap2 ? "AP1/AP2 (Approve)" : "AP1 (Approve)", done: isAp1Done || isValDone, active: approvalStatus === "pending_ap1", sub: currentScopeStatus?.ap1ApprovedBy }]
                       : []),
                     ...(chain?.hasAp2 && !chain.sameAp1Ap2
-                      ? [{ label: "AP2 (Approve)", done: isAp2Done, active: approvalStatus === "pending_ap2", sub: currentScopeStatus?.ap2ApprovedBy }]
+                      ? [{ label: "AP2 (Approve)", done: isAp2Done || isValDone, active: approvalStatus === "pending_ap2", sub: currentScopeStatus?.ap2ApprovedBy }]
                       : []),
-                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
                   ];
             return steps.map((st, idx) => (
               <React.Fragment key={st.label}>
@@ -1422,7 +1482,7 @@ export function HRSettingKPIPage() {
             ) : approvalStatus === "approved" ? (
               null
             ) : (
-              canValidateCurrentScope && (
+              canValidateCurrentScope ? (
                 <>
                   <button
                     onClick={() => setShowRevisionModal(true)}
@@ -1437,6 +1497,10 @@ export function HRSettingKPIPage() {
                     <CheckCircle2 className="w-4 h-4" /> Validate
                   </button>
                 </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  <CheckCircle2 className="w-4 h-4 text-amber-600" /> Menunggu Validasi HR ICF
+                </span>
               )
             )}
             {!isPureChecker && (
@@ -1448,7 +1512,31 @@ export function HRSettingKPIPage() {
           </div>
         </div>
 
-        {approvalPhase === "measurement" && selectedYear === CURRENT_YEAR ? (
+        {selectedYear !== activeCycleYearNum ? (() => {
+          const arch = loadCycleArchiveSnapshot(selectedYear);
+          const archItems = (arch?.kpiBusinessSettingByScope?.[scopeKey] ?? []) as unknown as KPISetting[];
+          const archTrkMonths = arch?.kpiBusinessTrackingMonthsByScope?.[trackingScopeKey] ?? [];
+          const archTrkCells = arch?.kpiBusinessTrackingCellsByScope?.[trackingScopeKey] ?? {};
+          if (!arch || archItems.length === 0) {
+            return (
+              <div className="flex flex-col items-center justify-center gap-2 py-16 rounded-xl border border-dashed border-gray-200 bg-gray-50/50 text-center px-6">
+                <p className="text-sm font-bold text-gray-500">Belum ada arsip KPI Business untuk tahun {selectedYear} — {scopeName}</p>
+              </div>
+            );
+          }
+          return approvalPhase === "measurement" ? (
+            <KPITableView
+              kpiItems={mapStoredSettingRowsToTrackingItems(archItems as unknown as Array<Record<string, unknown>>)}
+              months={archTrkMonths.map((m) => ({ ...m, cells: m.cells ?? {} }))}
+              cells={archTrkCells}
+              ownerEmployeeId={trackingScopeKey}
+            />
+          ) : kpiTab === "group" ? (
+            <BusinessKPITable items={archItems} />
+          ) : (
+            <GMKPITable items={archItems} />
+          );
+        })() : approvalPhase === "measurement" ? (
           hasSubmittedData ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-50/60 px-4 py-3 text-xs text-cyan-900">
@@ -1476,7 +1564,7 @@ export function HRSettingKPIPage() {
               </p>
             </div>
           )
-        ) : kpiTab === "group" && selectedYear === CURRENT_YEAR ? (() => {
+        ) : kpiTab === "group" ? (() => {
           const groupSubmitted = Boolean(currentScopeStatus?.submitted);
           const groupItems = submittedItems;
           return groupSubmitted && groupItems.length > 0 ? (
@@ -1487,7 +1575,7 @@ export function HRSettingKPIPage() {
               <p className="text-xs text-gray-400">Data KPI (Group) akan tampil di sini setelah Director melakukan Submit KPI (Group) untuk {selectedGroup}.</p>
             </div>
           );
-        })() : kpiTab === "gm" && selectedYear === CURRENT_YEAR ? (() => {
+        })() : kpiTab === "gm" ? (() => {
           const unitSubmitted = Boolean(currentScopeStatus?.submitted);
           const unitItems = submittedItems;
           if (!unitSubmitted && isRsupGroupUnit && !canCreateOrEditKpiUnit) {
@@ -1588,7 +1676,7 @@ export function HRSettingKPIPage() {
               <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
               <p className="text-xs text-teal-900 leading-relaxed">
                 Setelah dikonfirmasi <span className="font-bold">Checked</span>, pengajuan diteruskan berurutan ke{" "}
-                <span className="font-bold">AP1/AP2 milik Owner KPI Unit</span>, lalu ke HR ICF untuk Validate.
+                <span className="font-bold">HR ICF untuk tahap Validate</span>, lalu ke rantai <span className="font-bold">AP1/AP2 milik Owner GM KPI Unit</span>.
               </p>
             </div>
             <div className="flex gap-3">
@@ -1633,7 +1721,13 @@ export function HRSettingKPIPage() {
               <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0 mt-0.5" />
               <p className="text-xs text-green-800">
                 {canApproveCurrentStage
-                  ? <>Setelah tahap ini selesai, KPI (Unit) diteruskan ke tahap berikutnya dalam rantai <span className="font-bold">AP1/AP2</span>, kemudian ke <span className="font-bold">HR ICF Validate</span>.</>
+                  ? workflowStage === "pending_ap1" && resolveKpiUnitApproverChain(companyUnit, currentScopeStatus).hasAp2 && !resolveKpiUnitApproverChain(companyUnit, currentScopeStatus).sameAp1Ap2
+                    ? <>Setelah tahap <span className="font-bold">AP1</span> selesai, KPI (Unit) akan diteruskan ke <span className="font-bold">Approver 2 (AP2)</span> untuk tahap akhir.</>
+                    : approvalPhase === "setting"
+                    ? <>Setelah tahap akhir ini disetujui, KPI (Unit) resmi berstatus <span className="font-bold">Validated</span> dan otomatis tersedia di Measurement → KPI Tracking.</>
+                    : <>Setelah tahap akhir ini disetujui, bulan tracking KPI (Unit) yang diajukan resmi berstatus <span className="font-bold">Validated</span> dan terkunci.</>
+                  : kpiTab === "gm"
+                  ? <>Setelah divalidasi oleh HR ICF, pengajuan KPI (Unit) akan diteruskan berurutan ke <span className="font-bold">AP1 → AP2</span> mengikuti hirarki approval GM hingga selesai (<span className="font-bold">Validated</span>).</>
                   : approvalPhase === "setting"
                   ? <>Once validated by HR ICF, this KPI setting will be marked as <span className="font-bold">Validated</span> and auto-created in Measurement → KPI Tracking.</>
                   : <>Setelah divalidasi oleh HR ICF, bulan tracking yang diajukan akan berstatus <span className="font-bold">Validated</span> dan terkunci.</>}

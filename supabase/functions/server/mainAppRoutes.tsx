@@ -518,6 +518,8 @@ async function validateKpiBusinessStatusEdge(
     if (scopeType === "group") return "pending_validator";
     const checkedDone = Boolean(
       rec.checked ||
+        rec.hrValidated ||
+        rec.validatedBy ||
         rec.ap1Approved ||
         rec.ap2Approved ||
         rec.directorApproved ||
@@ -527,16 +529,17 @@ async function validateKpiBusinessStatusEdge(
         rec.stage === "pending_validator",
     );
     if (!checkedDone) return "pending_checker";
-    if (rec.ap2Approved || rec.directorApproved || rec.stage === "pending_validator") return "pending_validator";
+    const hrValDone = Boolean(rec.hrValidated || rec.validatedBy);
+    if (!hrValDone) return "pending_validator";
     const owner = resolveUnitOwner(rec);
     const a1 = cleanApproverRef(owner?.regNoAp1);
     const a2 = cleanApproverRef(owner?.regNoAp2);
     const sameAp = Boolean(a1 && a2 && a1.toLowerCase() === a2.toLowerCase());
-    if (rec.ap1Approved) return sameAp || !a2 ? "pending_validator" : "pending_ap2";
-    if (rec.stage === "pending_ap2" && a2) return "pending_ap2";
-    if (a1) return "pending_ap1";
-    if (a2) return "pending_ap2";
-    return "pending_validator";
+    const ap1Done = Boolean(rec.ap1Approved || rec.directorApproved);
+    const ap2Done = Boolean(rec.ap2Approved || rec.directorApproved || (sameAp && ap1Done));
+    if (a1 && !ap1Done) return "pending_ap1";
+    if (a2 && !sameAp && !ap2Done) return "pending_ap2";
+    return "validated";
   };
 
   const prevStage = resolveStage(prevRec);
@@ -567,7 +570,15 @@ async function validateKpiBusinessStatusEdge(
   }
 
   if (!nextRec.submitted && nextStage === "unsubmitted") {
-    if (prevStage === "pending_ap1" || prevStage === "pending_ap2" || (scopeType === "unit" && prevStage === "pending_validator" && prevRec?.checked)) {
+    if (
+      prevRec?.checked ||
+      prevRec?.hrValidated ||
+      prevRec?.ap1Approved ||
+      prevRec?.ap2Approved ||
+      prevStage === "pending_ap1" ||
+      prevStage === "pending_ap2" ||
+      (scopeType === "unit" && prevStage === "pending_validator")
+    ) {
       return { ok: false, error: "Cancel Submit tidak diizinkan karena pengajuan sudah diproses oleh tahap sebelumnya." };
     }
     return { ok: true };

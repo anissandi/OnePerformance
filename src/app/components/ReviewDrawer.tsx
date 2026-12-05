@@ -2987,6 +2987,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
   const effectiveReadOnly =
     readOnly ||
     isFullyAssessed ||
+    row.status.startsWith("Awaiting ") ||
     row.status === "Validated" ||
     row.status === "Checked" ||
     row.status === "Pending-Approver 1" ||

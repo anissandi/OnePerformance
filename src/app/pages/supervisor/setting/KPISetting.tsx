@@ -36,6 +36,7 @@ import {
   type ManagedUser,
 } from "../../../store/authStore";
 import {
+  deriveFourStepDisplayStatus,
   findBestWorkflowRecordForEmployee,
   isEmployeeKpiSettingMarkedValidatedInTable,
   loadWorkflowRecords,
@@ -74,7 +75,7 @@ import {
 import { ModuleApprovalStatusBar } from "../../../components/ModuleApprovalStatusBar";
 import { ApproverNotesHistory } from "../../../components/ApproverNotesHistory";
 import { formatTodayDDMMYYYY } from "../../../utils/dateFormat";
-import { AlertCircle, Eye, Send, CheckCircle2, Edit3, Plus, Trash2, X, FileEdit, UserCircle2, Paperclip, Lock, Layers, Download, FileSpreadsheet, FileText, ArrowUp, ArrowDown } from "lucide-react";
+import { AlertCircle, Eye, Send, CheckCircle2, Edit3, Plus, Trash2, X, FileEdit, UserCircle2, Paperclip, Lock, Layers, Download, FileSpreadsheet, FileText, ArrowUp, ArrowDown, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { CopyKpiFromSourceModal } from "./CopyKpiFromSourceModal";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "../../../components/EvidenceViewerModal";
@@ -88,6 +89,7 @@ import {
 } from "../../../components/KpiTableDisplayControls";
 import { EXCEL_THEME, exportMultiSheetStyledXLSX, exportStyledXLSX, inferSystemCellStyle, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../../utils/excelUtils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip";
+import { formatSubKpiNumberedTag } from "../../../utils/kpiSubFormat";
 import {
   KPI_COLOR_BAND_OPTIONS,
   STANDARD_TRACKING_PERIODS,
@@ -364,6 +366,8 @@ export interface KPISetting {
   _uploadedCheck?: boolean;
   /** Referensi nilai Target dari file Upload Excel sebelum disesuaikan ke Monthly Target */
   uploadedExcelTargetRef?: string;
+  /** Referensi nilai Target {{tahun}} hasil edit pada kolom Target tabel KPI Business */
+  tableTargetRef?: string;
   /** Penanda baris hasil Upload Excel yang wajib disesuaikan Monthly Target-nya sebelum Submit KPI */
   needsUploadTargetAdjustment?: boolean;
   /** Aktif apabila indikator memiliki beberapa Sub KPI (2–6 sub) dengan rata-rata pencapaian */
@@ -372,6 +376,8 @@ export interface KPISetting {
   kpiSubs?: Array<{
     id: string;
     name: string;
+    targetPerMonth?: string;
+    satuan?: string;
     monthlyTargets: Record<string, string>;
     blockedMonths?: number[];
     periodicTargetBlock?: boolean;
@@ -2988,6 +2994,8 @@ function MonthlyTargetTable({
   softOrangeHighlight = false,
   softYellowHighlight = false,
   softYellowSourceLabel,
+  targetReferenceValue,
+  targetReferenceLabel,
 }: {
   monthlyTargets: Record<string, string>;
   formula: string;
@@ -3011,9 +3019,15 @@ function MonthlyTargetTable({
   softOrangeHighlight?: boolean;
   softYellowHighlight?: boolean;
   softYellowSourceLabel?: string;
+  targetReferenceValue?: string;
+  targetReferenceLabel?: string;
 }) {
   const pctSatuan = isPercentSatuan(satuan);
   const isStabilize = polaritas === "Stabilize";
+  // Melacak kunci bulan pertama yang diisi saat semua bulan aktif sebelumnya masih kosong,
+  // sehingga pengetikan berlanjut ("3" -> "32" -> "320") tetap mengisi seluruh bulan aktif,
+  // namun begitu user mengedit bulan lain secara spesifik, hanya bulan tersebut yang berubah.
+  const autoMirrorSourceKeyRef = useRef<string | null>(null);
   const normPeriod = normalizeTrackingPeriod(trackingPeriod);
   const isPeriodic = isPeriodicTrackingType(normPeriod);
   const blockedIdxSet = resolveEffectiveBlockedMonthSet({
@@ -3072,8 +3086,25 @@ function MonthlyTargetTable({
           ? applyAutoPercentInput(val, prevCellVal)
           : sanitizeKpiNumericInput(val)
         : val;
-    const isFirstActive = key === firstActiveKey;
-    const shouldAutoFill = isFirstActive && (ratioMode || colorMode);
+    const otherActiveKeysEmpty = activeIndices
+      .map((idx) => MONTHS_LIST[idx])
+      .filter((k) => k !== key)
+      .every((k) => !String(monthlyTargets[k] ?? "").trim());
+    let shouldAutoFill = false;
+    if (otherActiveKeysEmpty && cleanVal.trim() !== "") {
+      autoMirrorSourceKeyRef.current = key;
+      shouldAutoFill = true;
+    } else if (autoMirrorSourceKeyRef.current === key) {
+      shouldAutoFill = true;
+      if (cleanVal.trim() === "") {
+        autoMirrorSourceKeyRef.current = null;
+      }
+    } else {
+      autoMirrorSourceKeyRef.current = null;
+      if (key === firstActiveKey && (ratioMode || colorMode) && otherActiveKeysEmpty) {
+        shouldAutoFill = true;
+      }
+    }
     const updated = shouldAutoFill
       ? MONTHS_LIST.reduce(
           (acc, k, idx) => ({ ...acc, [k]: activeIdxSet.has(idx) ? cleanVal : "" }),
@@ -3082,6 +3113,17 @@ function MonthlyTargetTable({
       : { ...monthlyTargets, [key]: cleanVal };
     const computed = computeForTargets(updated, effectiveBlockedArr, isPeriodic && matchesStandardPreset);
     onChange(updated, computed);
+  };
+
+  const hasAnyFilledMonth = MONTHS_LIST.some((k) => Boolean(String(monthlyTargets[k] ?? "").trim()));
+  const handleClearAllMonths = () => {
+    autoMirrorSourceKeyRef.current = null;
+    const cleared = MONTHS_LIST.reduce<Record<string, string>>((acc, k) => {
+      acc[k] = "";
+      return acc;
+    }, {});
+    const computed = computeForTargets(cleared, effectiveBlockedArr, isPeriodic && matchesStandardPreset);
+    onChange(cleared, computed);
   };
 
   const handleToggleSingleMonthInactive = (monthIdx: number) => {
@@ -3150,6 +3192,31 @@ function MonthlyTargetTable({
 
   return (
     <div className={`flex flex-col gap-1.5 ${softYellowHighlight ? "rounded-xl border border-amber-200/90 bg-amber-50/45 ring-1 ring-amber-100/70 p-3.5" : softOrangeHighlight ? "rounded-xl border-2 border-orange-300 bg-orange-50/50 ring-2 ring-orange-100 p-3.5" : ""}`}>
+      {Boolean(targetReferenceValue && String(targetReferenceValue).trim()) && (
+        <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-lg bg-indigo-50/80 border border-indigo-200/90 text-xs mb-0.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-[#1A284F]">
+              {targetReferenceLabel || `Referensi Target ${KPI_CYCLE_YEAR}`}:
+            </span>
+            {isKnownKpiColorBandValue(String(targetReferenceValue)) ? (
+              <ColorValueBadge value={String(targetReferenceValue)} />
+            ) : (
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold border shadow-2xs ${
+                  ratioMode
+                    ? "bg-purple-100 text-purple-800 border-purple-300"
+                    : "bg-[#1A284F] text-white border-[#1A284F]"
+                }`}
+              >
+                {targetReferenceValue}
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] text-indigo-700 font-medium">
+            Acuan pengisian Monthly Target dari kolom Target {KPI_CYCLE_YEAR}
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <label className={`text-[11px] font-bold uppercase tracking-wide ${softYellowHighlight ? "text-amber-800" : softOrangeHighlight ? "text-orange-800" : "text-gray-500"}`}>Monthly Target</label>
@@ -3183,15 +3250,27 @@ function MonthlyTargetTable({
             </span>
           )}
         </div>
-        {ruleHint && (
-          <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-            ratioMode ? "text-purple-700 bg-purple-50 border-purple-200"
-            : colorMode ? "text-emerald-700 bg-emerald-50 border-emerald-200"
-            : "text-blue-600 bg-blue-50 border-blue-100"
-          }`}>
-            {ruleHint}
-          </span>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {ruleHint && (
+            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+              ratioMode ? "text-purple-700 bg-purple-50 border-purple-200"
+              : colorMode ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+              : "text-blue-600 bg-blue-50 border-blue-100"
+            }`}>
+              {ruleHint}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={!hasAnyFilledMonth}
+            onClick={handleClearAllMonths}
+            title="Kosongkan seluruh field bulan pada Monthly Target"
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+            <span>Clear</span>
+          </button>
+        </div>
       </div>
       <div className={`overflow-x-auto rounded-xl ${softYellowHighlight ? "border border-amber-200 bg-white" : softOrangeHighlight ? "border-2 border-orange-300 bg-white" : "border border-gray-200"}`}>
         <table className="border-collapse w-full text-xs" style={{ minWidth: 680 }}>
@@ -3436,6 +3515,12 @@ function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubC
     if (!nm) {
       errs.push(`Nama Sub KPI ${idx + 1} (Target:)`);
     }
+    if (sub.targetPerMonth !== undefined && !String(sub.targetPerMonth).trim()) {
+      errs.push(`Target/Bulan Sub KPI ${idx + 1}`);
+    }
+    if (sub.satuan !== undefined && !String(sub.satuan).trim()) {
+      errs.push(`Satuan Sub KPI ${idx + 1}`);
+    }
     const activeIdx = getActiveMonthIndicesForKpi({
       trackingPeriod: form.trackingPeriod,
       periodicTargetBlock: sub.periodicTargetBlock ?? form.periodicTargetBlock,
@@ -3493,6 +3578,8 @@ function PeriodeTrackingAndSubTargetBlock({
   softYellowHighlight = false,
   softYellowSourceLabel,
   uploadedExcelTargetRef,
+  tableTargetRef,
+  satuanUnitOptions,
   onUpdateFields,
 }: {
   anchorRef?: React.RefObject<HTMLDivElement | null>;
@@ -3517,8 +3604,18 @@ function PeriodeTrackingAndSubTargetBlock({
   softYellowHighlight?: boolean;
   softYellowSourceLabel?: string;
   uploadedExcelTargetRef?: string;
+  tableTargetRef?: string;
+  satuanUnitOptions?: string[];
   onUpdateFields: (patch: Partial<KPISetting>) => void;
 }) {
+  const masterForSub = useMasterKpi();
+  const resolvedSatuanUnitOpts = sortSatuanUnitOptions(
+    satuanUnitOptions && satuanUnitOptions.length > 0
+      ? satuanUnitOptions
+      : masterForSub.satuan.length > 0
+      ? masterForSub.satuan
+      : SATUAN_UNIT_OPTIONS,
+  );
   const allowSubKpi = !colorMode && !ratioMode && isPercentSatuan(satuan);
   const rawCountNum = Number(kpiSubCount ?? 0);
   const effectiveCount = hasKpiSub && allowSubKpi && rawCountNum >= 2 ? Math.min(6, rawCountNum) : 0;
@@ -3556,7 +3653,7 @@ function PeriodeTrackingAndSubTargetBlock({
       nextSubs.push(
         prev
           ? { ...prev, monthlyTargets: { ...(prev.monthlyTargets ?? {}) } }
-          : { id: `sub-${Date.now()}-${i + 1}`, name: "", monthlyTargets: {} },
+          : { id: `sub-${Date.now()}-${i + 1}`, name: "", targetPerMonth: "", satuan: "", monthlyTargets: {} },
       );
     }
     onUpdateFields({
@@ -3571,6 +3668,53 @@ function PeriodeTrackingAndSubTargetBlock({
     const nextSubs = [...visibleSubs];
     nextSubs[idx] = { ...nextSubs[idx], ...patch };
     onUpdateFields({ kpiSubs: nextSubs });
+  };
+
+  const handleSubTargetPerMonthChange = (idx: number, rawVal: string, currentSub: KpiSubItemDraft) => {
+    const isSubPct = String(currentSub.satuan ?? "").trim() === "%";
+    const cleanedTarget = isSubPct
+      ? applyAutoPercentInput(rawVal, currentSub.targetPerMonth ?? "")
+      : sanitizeKpiNumericInput(rawVal);
+    const subBlockedSet = resolveEffectiveBlockedMonthSet({
+      trackingPeriod: normalizeTrackingPeriod(trackingPeriod),
+      periodicTargetBlock: Boolean(currentSub.periodicTargetBlock ?? periodicTargetBlock),
+      blockedMonths: currentSub.blockedMonths ?? blockedMonths,
+      monthlyTargets: currentSub.monthlyTargets,
+    });
+    const nextMt: Record<string, string> = {};
+    MONTHS_LIST.forEach((mKey, mIdx) => {
+      nextMt[mKey] = subBlockedSet.has(mIdx) ? "" : cleanedTarget;
+    });
+    updateSingleSub(idx, {
+      targetPerMonth: cleanedTarget,
+      monthlyTargets: nextMt,
+    });
+  };
+
+  const handleSubSatuanChange = (idx: number, nextUnit: string, currentSub: KpiSubItemDraft) => {
+    let adjustedTarget = String(currentSub.targetPerMonth ?? "");
+    if (adjustedTarget) {
+      if (nextUnit === "%" && !adjustedTarget.endsWith("%")) {
+        adjustedTarget = `${adjustedTarget.replace(/%/g, "").trim()}%`;
+      } else if (nextUnit !== "%" && adjustedTarget.endsWith("%")) {
+        adjustedTarget = adjustedTarget.replace(/%/g, "").trim();
+      }
+    }
+    if (adjustedTarget !== String(currentSub.targetPerMonth ?? "")) {
+      const subBlockedSet = resolveEffectiveBlockedMonthSet({
+        trackingPeriod: normalizeTrackingPeriod(trackingPeriod),
+        periodicTargetBlock: Boolean(currentSub.periodicTargetBlock ?? periodicTargetBlock),
+        blockedMonths: currentSub.blockedMonths ?? blockedMonths,
+        monthlyTargets: currentSub.monthlyTargets,
+      });
+      const nextMt: Record<string, string> = {};
+      MONTHS_LIST.forEach((mKey, mIdx) => {
+        nextMt[mKey] = subBlockedSet.has(mIdx) ? "" : adjustedTarget;
+      });
+      updateSingleSub(idx, { satuan: nextUnit, targetPerMonth: adjustedTarget, monthlyTargets: nextMt });
+    } else {
+      updateSingleSub(idx, { satuan: nextUnit });
+    }
   };
 
   return (
@@ -3652,18 +3796,50 @@ function PeriodeTrackingAndSubTargetBlock({
                         % Pencapaian {sub.name.trim() || `Sub ${idx + 1}`} (auto)
                       </span>
                     </div>
-                    <div className="flex items-center rounded-lg border border-gray-200 bg-white overflow-hidden focus-within:border-[#1A284F] focus-within:ring-2 focus-within:ring-[#1A284F]/15">
-                      <span className="px-3 py-2 bg-slate-100 text-[#1A284F] text-xs font-bold border-r border-gray-200 whitespace-nowrap select-none">
-                        Target:
-                      </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.6fr)_minmax(130px,0.9fr)_minmax(130px,0.9fr)] gap-2 items-center">
+                      <div className="flex items-center rounded-lg border border-gray-200 bg-white overflow-hidden focus-within:border-[#1A284F] focus-within:ring-2 focus-within:ring-[#1A284F]/15">
+                        <span className="px-3 py-2 bg-slate-100 text-[#1A284F] text-xs font-bold border-r border-gray-200 whitespace-nowrap select-none">
+                          Target:
+                        </span>
+                        <input
+                          type="text"
+                          value={sub.name}
+                          onChange={(e) => updateSingleSub(idx, { name: e.target.value })}
+                          placeholder={idx === 0 ? "Contoh: Biaya Listrik" : idx === 1 ? "Contoh: Biaya Steam" : `Nama Sub KPI ${idx + 1}`}
+                          className="flex-1 min-w-0 text-sm px-3 py-2 outline-none text-gray-800 bg-white"
+                        />
+                      </div>
                       <input
                         type="text"
-                        value={sub.name}
-                        onChange={(e) => updateSingleSub(idx, { name: e.target.value })}
-                        placeholder={idx === 0 ? "Contoh: Biaya Listrik" : idx === 1 ? "Contoh: Biaya Steam" : `Nama Sub KPI ${idx + 1}`}
-                        className="flex-1 text-sm px-3 py-2 outline-none text-gray-800 bg-white"
+                        inputMode="decimal"
+                        value={sub.targetPerMonth ?? ""}
+                        onChange={(e) => handleSubTargetPerMonthChange(idx, e.target.value, sub)}
+                        placeholder={idx === 0 ? "Target/Bulan (mis: 320)" : idx === 1 ? "Target/Bulan (mis: 120)" : "Target/Bulan"}
+                        title="Target/Bulan — otomatis mengisi seluruh bulan aktif pada Monthly Target"
+                        className={inputCls}
                       />
+                      <select
+                        value={sub.satuan ?? ""}
+                        onChange={(e) => handleSubSatuanChange(idx, e.target.value, sub)}
+                        title="Pilih Satuan Sub KPI (mengacu pada Master Satuan)"
+                        className={inputCls}
+                      >
+                        <option value="">— Satuan —</option>
+                        {resolvedSatuanUnitOpts.map((u) => (
+                          <option key={u} value={u}>{u}</option>
+                        ))}
+                      </select>
                     </div>
+                    {(sub.name.trim() || (sub.targetPerMonth ?? "").trim() || (sub.satuan ?? "").trim()) && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-600 pt-0.5">
+                        <span className="font-semibold text-slate-500">Output:</span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded border border-sky-200 bg-sky-50 text-[#1A284F] font-semibold">
+                          Target: {sub.name.trim() || `Sub KPI ${idx + 1}`}
+                          {(sub.targetPerMonth ?? "").trim() ? ` ${(sub.targetPerMonth ?? "").trim()}` : ""}
+                          {(sub.satuan ?? "").trim() ? ` ${(sub.satuan ?? "").trim()}` : ""}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <MonthlyTargetTable
@@ -3675,7 +3851,7 @@ function PeriodeTrackingAndSubTargetBlock({
                     periodicTargetBlock={Boolean(sub.periodicTargetBlock ?? periodicTargetBlock)}
                     blockedMonths={sub.blockedMonths ?? blockedMonths}
                     baselineSample={baseline2025}
-                    satuan=""
+                    satuan={sub.satuan ?? ""}
                     polaritas={polaritas}
                     softYellowHighlight={softYellowHighlight}
                     softYellowSourceLabel={softYellowSourceLabel}
@@ -3761,6 +3937,8 @@ function PeriodeTrackingAndSubTargetBlock({
             softOrangeHighlight={softOrangeHighlight}
             softYellowHighlight={softYellowHighlight}
             softYellowSourceLabel={softYellowSourceLabel}
+            targetReferenceValue={tableTargetRef}
+            targetReferenceLabel={`Target ${KPI_CYCLE_YEAR} (Kolom Tabel)`}
             onChange={(mt, computed) => onUpdateFields({ monthlyTargets: mt, target2026: computed })}
           />
 
@@ -3840,10 +4018,15 @@ function resolveApproverKpiSnapshot(approverUser: ManagedUser | undefined): {
   if (chk === "Revision" || a1 === "Revision" || a2 === "Revision" || val === "Revision") {
     return { statusKind: "in_approval", statusText: "Revision", items: [] };
   }
-  let stageLabel = "Pending Check HR Unit";
-  if (a2 === "Approved" || a2.startsWith("Assessed")) stageLabel = "Pending Validate (HR ICF)";
-  else if (a1 === "Approved" || a1.startsWith("Assessed")) stageLabel = "Pending Approver 2";
-  else if (chk && chk !== "Revision") stageLabel = "Pending Approver 1";
+  const disp = deriveFourStepDisplayStatus(wfRec);
+  const stageLabel =
+    disp === "Pending-Validate"
+      ? "Pending Validate (HR ICF)"
+      : disp === "Pending-Approver 2"
+      ? "Pending Approver 2"
+      : disp === "Pending-Approver 1"
+      ? "Pending Approver 1"
+      : "Pending Check HR Unit";
   return { statusKind: "in_approval", statusText: stageLabel, items: [] };
 }
 
@@ -5697,6 +5880,11 @@ export function AddKPIModal({
                     ? (editingItem?.uploadedExcelTargetRef || editingItem?.target2026 || undefined)
                     : undefined
                 }
+                tableTargetRef={
+                  editingItem?.tableTargetRef ||
+                  form.tableTargetRef ||
+                  (isEditMode && editingItem?.target2026 ? editingItem.target2026 : undefined)
+                }
                 onUpdateFields={(patch) => setForm((p) => ({ ...p, ...patch }))}
               />
               </div>
@@ -7328,8 +7516,9 @@ function ColorValueBadge({ value }: { value: string; isBaseline?: boolean }) {
 
 // ─── Target Edit Mini Modal ───────────────────────────────────────────────────
 
-function TargetEditMiniModal({ item, onSave, onClose }: {
+function TargetEditMiniModal({ item, isBusinessTable = false, onSave, onClose }: {
   item: KPISetting;
+  isBusinessTable?: boolean;
   onSave: (updates: Partial<KPISetting>) => void;
   onClose: () => void;
 }) {
@@ -7528,6 +7717,12 @@ function TargetEditMiniModal({ item, onSave, onClose }: {
               setTarget2026(computed);
             }}
             softYellowHighlight={!String(target2026 ?? "").trim()}
+            targetReferenceValue={
+              isBusinessTable
+                ? (item.tableTargetRef || item.target2026 || undefined)
+                : undefined
+            }
+            targetReferenceLabel={`Target ${KPI_CYCLE_YEAR} (Kolom Tabel)`}
             onChange={(mt, computed) => { setMonthlyTargets(mt); setTarget2026(computed); }}
           />
           <Target2026Field
@@ -7635,7 +7830,9 @@ export function validateKpiRowStandard(item: KPISetting, master: MasterKpiStore)
     const sep = satRaw.indexOf("/");
     const uPart = sep >= 0 ? satRaw.slice(0, sep).trim() : satRaw;
     const pPart = sep >= 0 ? satRaw.slice(sep + 1).trim() : "";
-    if (!validUnits.includes(uPart) || (pPart && !validPeriodes.includes(pPart)) || sep < 0) {
+    const unitOk = validUnits.some((u) => u.trim().toLowerCase() === uPart.toLowerCase());
+    const perOk = !pPart || validPeriodes.some((p) => p.trim().toLowerCase() === pPart.toLowerCase());
+    if (!unitOk || !perOk || sep < 0) {
       issues.push(`Satuan "${satRaw}" wajib format Satuan/Periode standar`);
     }
   }
@@ -8165,13 +8362,13 @@ export function KPISettingTable({
                 : <textarea rows={3} value={row.kpi} onChange={(e) => setD({ kpi: e.target.value })} className={ci} />
               : <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{item.kpi}</p>}
             {Boolean(item.hasKpiSub && item.kpiSubs && item.kpiSubs.length > 0) && (
-              <div className="mt-1.5 flex flex-wrap gap-1">
+              <div className="mt-1.5 flex flex-col items-start gap-1">
                 {item.kpiSubs!.map((sub, sIdx) => (
                   <span
                     key={sub.id || sIdx}
                     className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${SUB_KPI_SOFT_TAG_CLASSES[sIdx % SUB_KPI_SOFT_TAG_CLASSES.length]}`}
                   >
-                    {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                    {formatSubKpiNumberedTag(sub, sIdx)}
                   </span>
                 ))}
               </div>
@@ -9554,13 +9751,13 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                           ? <textarea rows={3} value={row.kpi} onChange={(e) => setDraftField({ kpi: e.target.value })} className={cellInput} />
                           : <p className="text-[11px] font-medium text-gray-800 leading-relaxed">{row.kpi}</p>}
                         {Boolean(row.hasKpiSub && row.kpiSubs && row.kpiSubs.length > 0) && (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
+                          <div className="mt-1.5 flex flex-col items-start gap-1">
                             {row.kpiSubs!.map((sub, sIdx) => (
                               <span
                                 key={sub.id || sIdx}
                                 className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${SUB_KPI_SOFT_TAG_CLASSES[sIdx % SUB_KPI_SOFT_TAG_CLASSES.length]}`}
                               >
-                                {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                                {formatSubKpiNumberedTag(sub, sIdx)}
                               </span>
                             ))}
                           </div>
@@ -9699,17 +9896,37 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                             <Edit3 className="w-3.5 h-3.5 text-amber-800 shrink-0" />
                           </button>
                         ) : isEditing && isFieldEditable("target2026")
-                          ? <button
-                              onClick={() => setCorpTargetEdit({ ...row })}
-                              className="w-full flex items-center justify-between gap-1 px-2 py-1.5 rounded border border-[#1A284F]/30 bg-[#1A284F]/5 hover:bg-[#1A284F]/10 transition-colors"
-                            >
-                              {(row.colorIndicator || row.indicatorMode === "color" || isKnownKpiColorBandValue(row.target2026)) && row.target2026 ? (
-                                <ColorValueBadge value={row.target2026} />
+                          ? (
+                            <div className="flex items-center gap-1">
+                              {(row.colorIndicator || row.indicatorMode === "color") ? (
+                                <select
+                                  value={normalizeKpiColorBandValue(row.target2026)}
+                                  onChange={(e) => setDraftField({ target2026: e.target.value, tableTargetRef: e.target.value })}
+                                  className={cellInput + " text-center font-semibold flex-1 min-w-[74px]"}
+                                >
+                                  <option value="">— Warna —</option>
+                                  {KPI_COLOR_BAND_OPTIONS.map((o) => (
+                                    <option key={o.value} value={o.value}>{o.label}</option>
+                                  ))}
+                                </select>
                               ) : (
-                                <span className="text-[11px] font-bold text-[#1A284F] truncate">{row.target2026 || "— Set"}</span>
+                                <input
+                                  value={row.target2026}
+                                  onChange={(e) => setDraftField({ target2026: e.target.value, tableTargetRef: e.target.value })}
+                                  placeholder="Target"
+                                  className={cellInput + " text-center font-bold text-[#1A284F] flex-1 min-w-[68px]"}
+                                />
                               )}
-                              <Edit3 className="w-3 h-3 text-[#1A284F] shrink-0" />
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => setCorpTargetEdit({ ...row, tableTargetRef: row.tableTargetRef || row.target2026 })}
+                                title="Atur Monthly Target (dengan referensi Target kolom ini)"
+                                className="p-1.5 rounded border border-[#1A284F]/30 bg-[#1A284F]/5 hover:bg-[#1A284F]/15 text-[#1A284F] transition-colors shrink-0 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )
                           : (row.colorIndicator || row.indicatorMode === "color" || isKnownKpiColorBandValue(row.target2026))
                             ? <ColorValueBadge value={row.target2026} />
                             : <span className="text-[11px] font-bold text-[#1A284F]">{row.target2026 || "—"}</span>}
@@ -9842,6 +10059,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
     {corpTargetEdit && (
       <TargetEditMiniModal
         item={corpTargetEdit}
+        isBusinessTable
         onSave={(updates) => { setCorpRowPatch(corpTargetEdit.id, updates); setCorpTargetEdit(null); }}
         onClose={() => setCorpTargetEdit(null)}
       />
@@ -10747,12 +10965,17 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
 
   const handleExport = () => {
     const isGroupTable = Boolean(isCorporate && !isUnitWorkspace);
+    const monthExportCols = MONTHS_SHORT.map((m) => `${m}-${String(KPI_CYCLE_YEAR).slice(-2)}`);
     const baseCols = isGroupTable
-      ? ["No","Perspektif","KPI","Satuan","Formula Setahun","Scope","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking"]
+      ? ["No","Perspektif","KPI","Satuan","Formula Setahun","Scope","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking","Mode Indikator",...monthExportCols]
+      : isCorporate
+      ? ["No","Perspektif","KPI","Satuan","Formula Setahun","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking","Mode Indikator",...monthExportCols]
       : ["No","Perspektif","KPI","Satuan","Formula Setahun","Bobot","Definisi","Source","Baseline 2025","Target 2026","Polaritas","Detail Formula","Keterangan","Periode Tracking"];
     const totalColCount = isGroupTable ? baseCols.length + 3 : baseCols.length;
     const colWidths = isGroupTable
-      ? [7, 16, 34, 15, 16, 22, 10, 32, 22, 14, 14, 13, 32, 24, 16, 22, 22, 22]
+      ? [7, 16, 34, 15, 16, 22, 10, 32, 22, 14, 14, 13, 32, 24, 16, 15, ...monthExportCols.map(() => 11), 22, 22, 22]
+      : isCorporate
+      ? [7, 16, 34, 15, 16, 10, 32, 22, 14, 14, 13, 32, 24, 16, 15, ...monthExportCols.map(() => 11)]
       : [7, 16, 34, 15, 16, 10, 32, 22, 14, 14, 13, 32, 24, 16];
 
     const rowsOut: StyledExcelCell[][] = [];
@@ -10860,8 +11083,30 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         const pTrack = derivePeriodeTrackingFromSatuan(it.satuan, it.trackingPeriod);
         const maskedBase = maskConfidentialNetProfit && isSectionANetProfitRow(it) ? "confidential" : it.baseline2025;
         const maskedTgt = maskConfidentialNetProfit && isSectionANetProfitRow(it) ? "confidential" : it.target2026;
+        const modeLabel =
+          it.indicatorMode === "color" || it.colorIndicator
+            ? "Warna"
+            : it.indicatorMode === "ratio"
+            ? it.ratioType === "news"
+              ? "Rasio Berita"
+              : it.ratioType === "custom"
+              ? "Rasio Custom"
+              : "Rasio"
+            : "Numeric";
+        const rowBlockedSet = resolveEffectiveBlockedMonthSet({
+          trackingPeriod: normalizeTrackingPeriod(it.trackingPeriod, it.satuan),
+          periodicTargetBlock: Boolean(it.periodicTargetBlock),
+          blockedMonths: it.blockedMonths,
+          monthlyTargets: it.monthlyTargets,
+        });
+        const monthTargetVals = MONTHS_LIST.map((mKey, mIdx) => {
+          if (rowBlockedSet.has(mIdx)) return "Inactive";
+          return it.monthlyTargets?.[mKey] ?? "";
+        });
         const vals = isGroupTable
-          ? [it.no, it.perspektif, it.kpi, it.satuan, it.formula, it.scope ?? "", it.bobot, it.definisi, it.source, it.baseline2025, it.target2026, it.polaritas, it.detailFormula, it.keterangan ?? "", pTrack]
+          ? [it.no, it.perspektif, it.kpi, it.satuan, it.formula, it.scope ?? "", it.bobot, it.definisi, it.source, it.baseline2025, it.target2026, it.polaritas, it.detailFormula, it.keterangan ?? "", pTrack, modeLabel, ...monthTargetVals]
+          : isCorporate
+          ? [it.no, it.perspektif, it.kpi, it.satuan, it.formula, it.bobot, it.definisi, it.source, it.baseline2025, it.target2026, it.polaritas, it.detailFormula, it.keterangan ?? "", pTrack, modeLabel, ...monthTargetVals]
           : [it.no, it.perspektif, it.kpi, it.satuan, it.formula, it.bobot, it.definisi, it.source, maskedBase, maskedTgt, it.polaritas, it.detailFormula, it.keterangan ?? "", pTrack];
 
         const styledCells: StyledExcelCell[] = vals.map((v, ci) => ({
@@ -11337,8 +11582,38 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       const fcI = col(/^fc$/i);
       const pcI = col(/^pc$/i);
       const ccI = col(/^cc$/i);
+      const legacyRoleColIdx: Array<[keyof KPISetting, string, number]> = [
+        ["coo", "COO", col(/^coo$/i)],
+        ["gmVgmIndustry", "GM Industry", col(/^gm\s*industry$/i)],
+        ["gmVgmPerkebunan", "GM Perkebunan", col(/^gm\s*perkebunan$/i)],
+        ["gmAsd", "GM ASD", col(/^gm\s*asd$/i)],
+        ["gmRstm", "GM RSTM", col(/^gm\s*rstm$/i)],
+        ["gmGhs", "GM GHS", col(/^gm\s*ghs$/i)],
+      ];
+      const monthColIndices: number[] = MONTHS_SHORT.map((mShort, idx) => {
+        const idNames = ["jan","feb","mar","apr","mei","jun","jul","agu","sep","okt","nov","des"];
+        const pat = new RegExp(`^(${mShort}|${idNames[idx]})(?:[-\\s/']?\\d{2,4})?$`, "i");
+        return mergedHeaders.findIndex((h) => pat.test(h));
+      });
+      const hasMonthTargetCols = monthColIndices.some((ci) => ci >= 0);
 
       const g = (r: string[], idx: number) => (idx >= 0 ? String(r[idx] ?? "").trim() : "");
+      const canonicalUnits = masterForSection.satuan?.length ? masterForSection.satuan : SATUAN_UNIT_OPTIONS;
+      const canonicalPeriodes = (masterForSection.period?.length ? masterForSection.period : SATUAN_PERIODE_OPTIONS).filter(
+        (p) => p.toLowerCase() !== "hari",
+      );
+      const normalizeImportedSatuan = (rawSat: string, rawTrack: string): string => {
+        const clean = rawSat.trim();
+        if (!clean) return "";
+        const sep = clean.indexOf("/");
+        const rawU = sep >= 0 ? clean.slice(0, sep).trim() : clean;
+        const rawP = sep >= 0 ? clean.slice(sep + 1).trim() : normalizeTrackingPeriod(rawTrack || "Bulan");
+        const matchedU = canonicalUnits.find((u) => u.trim().toLowerCase() === rawU.toLowerCase()) ?? rawU;
+        const matchedP =
+          canonicalPeriodes.find((p) => p.trim().toLowerCase() === rawP.toLowerCase()) ??
+          (rawP.toLowerCase().startsWith("bul") ? "Bulan" : rawP.toLowerCase().startsWith("tah") ? "Tahun" : rawP || "Bulan");
+        return `${matchedU}/${matchedP}`;
+      };
 
       let curSec = "A";
       let curSecLabel = isCorporate ? "Kinerja K3L Terintegrasi (SMK3/HSE)" : "Objective KPI";
@@ -11379,17 +11654,49 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         if (sectionColI >= 0 && g(r, sectionColI)) {
           rowSec = g(r, sectionColI).toUpperCase().match(/[A-Z]/)?.[0] ?? curSec;
         }
-        const satuanVal = g(r, satuanI);
-        const trackVal = derivePeriodeTrackingFromSatuan(satuanVal, g(r, trackI) || "Bulan");
+        const rawSatuanVal = g(r, satuanI);
+        const trackVal = derivePeriodeTrackingFromSatuan(rawSatuanVal, g(r, trackI) || "Bulan");
+        const satuanVal = normalizeImportedSatuan(rawSatuanVal, trackVal);
         const rawBobot = g(r, bobotI);
         const normalizedBobot = /^\d+(?:\.\d+)?$/.test(rawBobot) ? `${rawBobot}%` : rawBobot;
         const rawMode = g(r, modeI).toLowerCase();
+        const rawBaseVal = g(r, baseI);
+        const rawTargetVal = g(r, targetI);
+        const inferredColor =
+          !rawMode && (isKnownKpiColorBandValue(rawTargetVal) || isKnownKpiColorBandValue(rawBaseVal));
+        const inferredRatio =
+          !rawMode && !inferredColor && (parseKpiRatioParts(rawTargetVal) !== null || parseNewsRatio(rawTargetVal) !== null);
         const parsedMode: "numeric" | "color" | "ratio" =
-          rawMode === "color" || rawMode === "warna"
+          rawMode === "color" || rawMode === "warna" || inferredColor
             ? "color"
-            : rawMode === "ratio" || rawMode === "rasio"
+            : rawMode.startsWith("ratio") || rawMode.startsWith("rasio") || inferredRatio
             ? "ratio"
             : "numeric";
+        const parsedRatioType: RatioSubType | undefined =
+          parsedMode === "ratio"
+            ? rawMode.includes("berita") || rawMode.includes("news")
+              ? "news"
+              : rawMode.includes("custom") || (rawTargetVal && !RATIO_OPTIONS.includes(rawTargetVal as (typeof RATIO_OPTIONS)[number]))
+              ? "custom"
+              : "default"
+            : undefined;
+
+        const parsedMonthlyTargets: Record<string, string> = {};
+        const parsedBlockedMonths: number[] = [];
+        if (hasMonthTargetCols) {
+          MONTHS_LIST.forEach((mKey, mIdx) => {
+            const ci = monthColIndices[mIdx];
+            if (ci < 0) return;
+            const mVal = g(r, ci);
+            if (/^(inactive|0\s*·\s*inactive)$/i.test(mVal)) {
+              parsedBlockedMonths.push(mIdx);
+              parsedMonthlyTargets[mKey] = "";
+            } else if (mVal && mVal !== "—") {
+              parsedMonthlyTargets[mKey] = mVal;
+            }
+          });
+        }
+        const hasRestoredMonthlyTargets = Object.values(parsedMonthlyTargets).some((v) => Boolean(v.trim()));
 
         const item: KPISetting = {
           id: `imp-${Date.now()}-${imported.length}`,
@@ -11402,25 +11709,27 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           kpi: kpiText,
           satuan: satuanVal,
           formula: g(r, formulaI),
-          scope: isGroupTable ? g(r, scopeI) : "",
+          scope: isGroupTable ? (g(r, scopeI) || "RSUP Group") : "",
           bobot: normalizedBobot,
           definisi: g(r, definisiI),
           source: g(r, sourceI),
-          baseline2025: g(r, baseI),
-          target2026: g(r, targetI),
-          uploadedExcelTargetRef: g(r, targetI),
-          needsUploadTargetAdjustment: true,
+          baseline2025: rawBaseVal,
+          target2026: rawTargetVal,
+          uploadedExcelTargetRef: hasRestoredMonthlyTargets ? undefined : rawTargetVal,
+          needsUploadTargetAdjustment: !hasRestoredMonthlyTargets,
           polaritas: g(r, polarI) as Polaritas,
           detailFormula: g(r, detailI),
           keterangan: g(r, ketI),
           trackingPeriod: trackVal,
-          monthlyTargets: {},
+          monthlyTargets: parsedMonthlyTargets,
+          blockedMonths: parsedBlockedMonths.length > 0 ? parsedBlockedMonths : undefined,
           colorIndicator: parsedMode === "color",
           indicatorMode: parsedMode,
+          ratioType: parsedRatioType,
           _uploadedCheck: true,
         };
 
-        if (isGroupTable && (fcI >= 0 || pcI >= 0 || ccI >= 0)) {
+        if (isGroupTable && (fcI >= 0 || pcI >= 0 || ccI >= 0 || legacyRoleColIdx.some(([, , ci]) => ci >= 0))) {
           const cmap: Record<string, string> = {};
           const applyRoleList = (rawList: string, code: "FC" | "PC" | "CC") => {
             rawList.split(/[,;]/).map((x) => x.trim()).filter(Boolean).forEach((roleName) => {
@@ -11437,6 +11746,13 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           applyRoleList(g(r, fcI), "FC");
           applyRoleList(g(r, pcI), "PC");
           applyRoleList(g(r, ccI), "CC");
+          legacyRoleColIdx.forEach(([propKey, roleLabel, ci]) => {
+            const val = g(r, ci).toUpperCase();
+            if (val === "FC" || val === "PC" || val === "CC") {
+              cmap[roleLabel] = val;
+              (item as unknown as Record<string, unknown>)[propKey] = val;
+            }
+          });
           if (Object.keys(cmap).length > 0) item.cascadingMap = cmap;
         }
 
@@ -11509,16 +11825,17 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           effStage !== "pending_checker" &&
           effStage !== "revision" &&
           effStage !== "unsubmitted";
+        const isHrValStepDone =
+          parsedScope.scopeType === "unit" &&
+          (Boolean(corpSt.hrValidated || corpSt.validatedBy) || isValDone);
         const isAp1Done =
           parsedScope.scopeType === "unit" &&
           (Boolean(corpSt.ap1Approved || corpSt.ap2Approved || corpSt.directorApproved) ||
             effStage === "pending_ap2" ||
-            effStage === "pending_validator" ||
             effStage === "validated");
         const isAp2Done =
           parsedScope.scopeType === "unit" &&
           (Boolean(corpSt.ap2Approved || corpSt.directorApproved) ||
-            effStage === "pending_validator" ||
             effStage === "validated");
         const canCancelBizSubmit =
           !isViewOnly &&
@@ -11543,10 +11860,16 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
             ? [
                 { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
                 {
-                  label: "Checker (Checked)",
+                  label: "Approval Check KPI Business",
                   done: isCheckedDone,
                   active: effStage === "pending_checker",
                   sub: corpSt.checkedBy,
+                },
+                {
+                  label: "HR ICF (Validate)",
+                  done: isHrValStepDone,
+                  active: effStage === "pending_validator",
+                  sub: corpSt.validatedBy,
                 },
                 {
                   label: "Approver (AP1/AP2)",
@@ -11554,20 +11877,20 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                   active: effStage === "pending_ap1" || effStage === "pending_ap2",
                   sub: corpSt.ap1ApprovedBy || corpSt.ap2ApprovedBy || unitChain?.ap1User?.name || unitChain?.ap2User?.name,
                 },
-                {
-                  label: "HR ICF (Validate)",
-                  done: isValDone,
-                  active: effStage === "pending_validator",
-                  sub: corpSt.validatedBy,
-                },
               ]
             : [
                 { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
                 {
-                  label: "Checker (Checked)",
+                  label: "Approval Check KPI Business",
                   done: isCheckedDone,
                   active: effStage === "pending_checker",
                   sub: corpSt.checkedBy,
+                },
+                {
+                  label: "HR ICF (Validate)",
+                  done: isHrValStepDone,
+                  active: effStage === "pending_validator",
+                  sub: corpSt.validatedBy,
                 },
                 {
                   label: "Approver 1 (AP1)",
@@ -11580,12 +11903,6 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                   done: isAp2Done,
                   active: effStage === "pending_ap2",
                   sub: corpSt.ap2ApprovedBy || unitChain?.ap2User?.name,
-                },
-                {
-                  label: "HR ICF (Validate)",
-                  done: isValDone,
-                  active: effStage === "pending_validator",
-                  sub: corpSt.validatedBy,
                 },
               ];
         return (

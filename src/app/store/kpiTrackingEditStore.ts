@@ -6,6 +6,7 @@ import {
   getActiveUser,
   isAdminOrHrIcfRole,
   loadManagedUsers,
+  resolvePersonalFourStepProfile,
   resolveUniqueUserByApproverRef,
   shouldBypassCheckerForSubmission,
   type ManagedUser,
@@ -83,56 +84,104 @@ export function resolveKpiTrackingEditChain(
   steps: KpiTrackingEditChainStep[];
   bypassChecker: boolean;
   sameAp1Ap2: boolean;
+  initialStage: KpiTrackingEditStage;
   allApproverIds: string[];
 } {
-  const bypassChecker = shouldBypassCheckerForSubmission(ownerUser.employeeId);
+  const profile = resolvePersonalFourStepProfile(ownerUser, "KPI");
+  const bypassChecker = profile.bypassChecker || shouldBypassCheckerForSubmission(ownerUser.employeeId, allUsers);
   const checkerUser = findHrUnitCheckerUserForCompany(ownerUser.company, ownerUser.employeeId, allUsers);
   const ap1User = resolveUserByRef(allUsers, ownerUser.regNoAp1);
   const ap2User = resolveUserByRef(allUsers, ownerUser.regNoAp2) ?? ap1User;
   const validatorUser = findHrIcfValidatorUser(allUsers);
 
   const sameAp1Ap2 = Boolean(
-    ap1User &&
-      ap2User &&
-      ap1User.employeeId.trim().toLowerCase() === ap2User.employeeId.trim().toLowerCase(),
+    profile.sameAp1Ap2 ||
+      (ap1User &&
+        ap2User &&
+        ap1User.employeeId.trim().toLowerCase() === ap2User.employeeId.trim().toLowerCase()),
   );
 
-  const steps: KpiTrackingEditChainStep[] = [
-    {
-      stage: "checker",
-      label: "HR Unit Checker",
-      employeeId: checkerUser?.employeeId ?? "",
-      name: checkerUser?.name ?? `HR Unit (${ownerUser.company})`,
-      position: bypassChecker
-        ? "Bypass otomatis (pengajuan milik HR Unit Checker)"
-        : checkerUser?.position ?? "HR Unit Checker",
-      bypassed: bypassChecker,
-    },
-    {
-      stage: "approver1",
-      label: "Approver 1",
-      employeeId: ap1User?.employeeId ?? "",
-      name: ap1User?.name ?? (ownerUser.regNoAp1 || "Belum terdaftar"),
-      position: ap1User?.position ?? "Atasan Langsung (AP1)",
-    },
-    {
-      stage: "approver2",
-      label: "Approver 2",
-      employeeId: ap2User?.employeeId ?? "",
-      name: ap2User?.name ?? (ownerUser.regNoAp2 || ap1User?.name || "Belum terdaftar"),
-      position: ap2User?.position ?? "Atasan Tidak Langsung (AP2)",
-    },
-    {
-      stage: "validator",
-      label: "HR ICF Validator",
-      employeeId: validatorUser?.employeeId ?? "",
-      name: validatorUser?.name ?? "HR ICF",
-      position: validatorUser?.position ?? "HR ICF Validator",
-    },
-  ];
+  let steps: KpiTrackingEditChainStep[];
+  if (profile.mode === "director_icf_only") {
+    steps = [
+      {
+        stage: "validator",
+        label: "HR ICF Validator",
+        employeeId: validatorUser?.employeeId ?? "",
+        name: validatorUser?.name ?? "HR ICF",
+        position: validatorUser?.position ?? "HR ICF Validator",
+      },
+    ];
+  } else if (profile.mode === "gm_vgm_icf_first") {
+    steps = [
+      {
+        stage: "validator",
+        label: "HR ICF Validator",
+        employeeId: validatorUser?.employeeId ?? "",
+        name: validatorUser?.name ?? "HR ICF",
+        position: validatorUser?.position ?? "HR ICF Validator",
+      },
+      ...(profile.hasAp1
+        ? [
+            {
+              stage: "approver1" as const,
+              label: sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1",
+              employeeId: ap1User?.employeeId ?? "",
+              name: ap1User?.name ?? (ownerUser.regNoAp1 || "Belum terdaftar"),
+              position: ap1User?.position ?? "Atasan Langsung (AP1)",
+            },
+          ]
+        : []),
+      ...(profile.hasAp2 && !sameAp1Ap2
+        ? [
+            {
+              stage: "approver2" as const,
+              label: "Approver 2",
+              employeeId: ap2User?.employeeId ?? "",
+              name: ap2User?.name ?? (ownerUser.regNoAp2 || ap1User?.name || "Belum terdaftar"),
+              position: ap2User?.position ?? "Atasan Tidak Langsung (AP2)",
+            },
+          ]
+        : []),
+    ];
+  } else {
+    steps = [
+      {
+        stage: "checker",
+        label: "HR Unit Checker",
+        employeeId: checkerUser?.employeeId ?? "",
+        name: checkerUser?.name ?? `HR Unit (${ownerUser.company})`,
+        position: bypassChecker
+          ? "Bypass otomatis (pengajuan milik HR Unit Checker)"
+          : checkerUser?.position ?? "HR Unit Checker",
+        bypassed: bypassChecker,
+      },
+      {
+        stage: "approver1",
+        label: "Approver 1",
+        employeeId: ap1User?.employeeId ?? "",
+        name: ap1User?.name ?? (ownerUser.regNoAp1 || "Belum terdaftar"),
+        position: ap1User?.position ?? "Atasan Langsung (AP1)",
+      },
+      {
+        stage: "approver2",
+        label: "Approver 2",
+        employeeId: ap2User?.employeeId ?? "",
+        name: ap2User?.name ?? (ownerUser.regNoAp2 || ap1User?.name || "Belum terdaftar"),
+        position: ap2User?.position ?? "Atasan Tidak Langsung (AP2)",
+      },
+      {
+        stage: "validator",
+        label: "HR ICF Validator",
+        employeeId: validatorUser?.employeeId ?? "",
+        name: validatorUser?.name ?? "HR ICF",
+        position: validatorUser?.position ?? "HR ICF Validator",
+      },
+    ];
+  }
 
   const allIdSet = new Set<string>();
-  if (!bypassChecker) {
+  if (profile.mode === "standard" && !bypassChecker) {
     allUsers
       .filter(
         (u) =>
@@ -142,16 +191,29 @@ export function resolveKpiTrackingEditChain(
       )
       .forEach((u) => allIdSet.add(u.employeeId));
   }
-  if (ap1User?.employeeId) allIdSet.add(ap1User.employeeId);
-  if (ap2User?.employeeId) allIdSet.add(ap2User.employeeId);
+  if (profile.mode !== "director_icf_only") {
+    if (ap1User?.employeeId) allIdSet.add(ap1User.employeeId);
+    if (ap2User?.employeeId) allIdSet.add(ap2User.employeeId);
+  }
   allUsers
     .filter((u) => u.status === "Active" && canUserValidateHrIcf(u))
     .forEach((u) => allIdSet.add(u.employeeId));
+
+  const firstStage = steps.find((s) => !s.bypassed)?.stage ?? "validator";
+  const initialStage: KpiTrackingEditStage =
+    firstStage === "checker"
+      ? "pending_checker"
+      : firstStage === "approver1"
+      ? "pending_ap1"
+      : firstStage === "approver2"
+      ? "pending_ap2"
+      : "pending_validator";
 
   return {
     steps,
     bypassChecker,
     sameAp1Ap2,
+    initialStage,
     allApproverIds: Array.from(allIdSet),
   };
 }
@@ -279,10 +341,11 @@ export function isViewerInTrackingEditChain(
       u.employeeId.toLowerCase() === req.employeeId.toLowerCase(),
   );
   const viewerIdLower = viewer.employeeId.trim().toLowerCase();
+  const profile = resolvePersonalFourStepProfile(owner, "KPI");
   if (viewerIdLower === req.employeeId.trim().toLowerCase()) return false;
-  if (!req.bypassChecker && canCheckerHandleCompanyUnit(viewer, req.companyUnit)) return true;
+  if (profile.mode === "standard" && !req.bypassChecker && canCheckerHandleCompanyUnit(viewer, req.companyUnit)) return true;
   if (canUserValidateHrIcf(viewer) || isAdminOrHrIcfRole(viewer.role)) return true;
-  if (owner) {
+  if (owner && profile.mode !== "director_icf_only") {
     const ap1 = resolveUserByRef(allUsers, owner.regNoAp1);
     const ap2 = resolveUserByRef(allUsers, owner.regNoAp2) ?? ap1;
     if (ap1 && ap1.employeeId.trim().toLowerCase() === viewerIdLower) return true;
@@ -302,7 +365,7 @@ export function submitKpiTrackingEditRequest(params: {
   const chain = resolveKpiTrackingEditChain(params.ownerUser, allUsers);
   const todayStr = formatTodayDDMMYYYY();
   const nowIso = new Date().toISOString();
-  const initialStage: KpiTrackingEditStage = chain.bypassChecker ? "pending_ap1" : "pending_checker";
+  const initialStage: KpiTrackingEditStage = chain.initialStage;
 
   const existing = loadKpiTrackingEditRequests().map((r) =>
     normalizeEmployeeId(r.employeeId) === normalizeEmployeeId(params.ownerUser.employeeId) &&
@@ -415,6 +478,13 @@ export function approveKpiTrackingEditRequest(
     },
   ];
 
+  const ownerForApprove = allUsers.find(
+    (u) =>
+      normalizeEmployeeId(u.employeeId) === normalizeEmployeeId(req.employeeId) ||
+      u.employeeId.toLowerCase() === req.employeeId.toLowerCase(),
+  );
+  const approveProfile = resolvePersonalFourStepProfile(ownerForApprove, "KPI");
+
   let nextStage: KpiTrackingEditStage = "approved";
   if (stageRole === "checker") {
     nextStage = "pending_ap1";
@@ -429,14 +499,29 @@ export function approveKpiTrackingEditRequest(
         note: note?.trim() || undefined,
         decidedAt: todayStr,
       });
-      nextStage = "pending_validator";
+      nextStage = approveProfile.mode === "gm_vgm_icf_first" ? "approved" : "pending_validator";
     } else {
-      nextStage = "pending_ap2";
+      nextStage =
+        approveProfile.mode === "gm_vgm_icf_first" && !approveProfile.hasAp2
+          ? "approved"
+          : "pending_ap2";
     }
   } else if (stageRole === "approver2") {
-    nextStage = "pending_validator";
+    nextStage = approveProfile.mode === "gm_vgm_icf_first" ? "approved" : "pending_validator";
   } else {
-    nextStage = "approved";
+    if (approveProfile.mode === "gm_vgm_icf_first") {
+      const a1Already = nextDecisions.some((d) => d.stage === "approver1" && d.decision === "Approved");
+      const a2Already = nextDecisions.some((d) => d.stage === "approver2" && d.decision === "Approved");
+      if (approveProfile.hasAp1 && !a1Already) {
+        nextStage = "pending_ap1";
+      } else if (approveProfile.hasAp2 && !req.sameAp1Ap2 && !a2Already) {
+        nextStage = "pending_ap2";
+      } else {
+        nextStage = "approved";
+      }
+    } else {
+      nextStage = "approved";
+    }
   }
 
   let previousCellsSnapshot = req.previousCellsSnapshot;

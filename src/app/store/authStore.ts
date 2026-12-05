@@ -555,6 +555,11 @@ function normGroupKey(val?: string | null): string {
     .replace(/\s+/g, " ");
 }
 
+export {
+  updateEmployeeNewPasswordAsync,
+  validateNewPasswordPolicy,
+} from "./loginManagementStore";
+
 export function isDirectorRoleOrGrouping(user?: { role?: string; groupings?: string; position?: string } | null): boolean {
   if (!user) return false;
   const g = normGroupKey(user.groupings);
@@ -566,6 +571,92 @@ export function isDirectorRoleOrGrouping(user?: { role?: string; groupings?: str
   if (g === "direktur/director" || g === "director" || g === "direktur") return true;
   if (user.role === "Director" || user.role === "DirectorNonOpr") return true;
   return false;
+}
+
+export function isVgmRole(user?: { role?: string | null } | null): boolean {
+  const r = String(user?.role ?? "").trim().toLowerCase();
+  return r === "vgm";
+}
+
+export function isGmOrVgmRole(user?: { role?: string; groupings?: string; position?: string } | null): boolean {
+  if (!user || isDirectorRoleOrGrouping(user)) return false;
+  const r = String(user.role ?? "").trim().toLowerCase();
+  return r === "gm" || r === "vgm";
+}
+
+export type PersonalFourStepMode = "standard" | "gm_vgm_icf_first" | "director_icf_only";
+
+export interface PersonalFourStepProfile {
+  mode: PersonalFourStepMode;
+  orderedStages: WorkflowStageRole[];
+  bypassChecker: boolean;
+  hasAp1: boolean;
+  hasAp2: boolean;
+  sameAp1Ap2: boolean;
+}
+
+/**
+ * Menentukan urutan tahapan wajib pada modul 4-step:
+ * - KPI & RCA milik Director: Submit -> HR ICF Validate -> Done (`["validator"]`)
+ * - KPI & RCA milik GM / VGM: Submit -> HR ICF Validate -> AP1 -> AP2 -> Done (`["validator", "approver1", "approver2"]`)
+ * - Modul lainnya (termasuk SMART Goals) & role non-eksekutif: Submit -> HR Unit Check -> AP1 -> AP2 -> HR ICF Validate -> Done
+ */
+export function resolvePersonalFourStepProfile(
+  ownerUser?: ManagedUser | null,
+  moduleType = "",
+): PersonalFourStepProfile {
+  const ap1Ref = String(ownerUser?.regNoAp1 ?? "").trim();
+  const ap2Ref = String(ownerUser?.regNoAp2 ?? "").trim();
+  const hasAp1 = Boolean(ap1Ref);
+  const hasAp2 = Boolean(ap2Ref);
+  const sameAp1Ap2 = Boolean(hasAp1 && hasAp2 && ap1Ref.toLowerCase() === ap2Ref.toLowerCase());
+  const isKpiOrRca = moduleType === "KPI" || moduleType === "RCA";
+
+  if (isKpiOrRca && ownerUser && isDirectorRoleOrGrouping(ownerUser)) {
+    return {
+      mode: "director_icf_only",
+      orderedStages: ["validator"],
+      bypassChecker: true,
+      hasAp1: false,
+      hasAp2: false,
+      sameAp1Ap2: false,
+    };
+  }
+
+  if (isKpiOrRca && ownerUser && isGmOrVgmRole(ownerUser)) {
+    const orderedStages: WorkflowStageRole[] = ["validator"];
+    if (hasAp1) {
+      orderedStages.push("approver1");
+    }
+    if (hasAp2 && !sameAp1Ap2) {
+      orderedStages.push("approver2");
+    }
+    return {
+      mode: "gm_vgm_icf_first",
+      orderedStages,
+      bypassChecker: true,
+      hasAp1,
+      hasAp2,
+      sameAp1Ap2,
+    };
+  }
+
+  const bypassChecker = Boolean(
+    ownerUser && (ownerUser.role === "HR Unit" || Boolean(ownerUser.isHrUnitChecker)),
+  );
+  const orderedStages: WorkflowStageRole[] = [];
+  if (!bypassChecker) orderedStages.push("checker");
+  orderedStages.push("approver1");
+  if (!sameAp1Ap2) orderedStages.push("approver2");
+  orderedStages.push("validator");
+  return {
+    mode: "standard",
+    orderedStages,
+    bypassChecker,
+    hasAp1,
+    hasAp2,
+    sameAp1Ap2,
+  };
 }
 
 let _authComputedEpoch = 1;
@@ -1487,9 +1578,11 @@ export function resolveWorkflowStageForTarget(
   });
 
   const isFourStepModule = moduleType === "KPI" || moduleType === "SMART Goals" || moduleType === "RCA";
+  const profile = isFourStepModule ? resolvePersonalFourStepProfile(target, moduleType) : null;
   const checkerDone = Boolean(workflowStepState?.checkerDone);
   const a1Done = Boolean(workflowStepState?.a1Done);
   const a2Done = Boolean(workflowStepState?.a2Done);
+  const validatorDone = Boolean(workflowStepState?.validatorDone);
 
   const ap1 = (target?.regNoAp1 ?? "").trim().toLowerCase();
   const ap2 = (target?.regNoAp2 ?? "").trim().toLowerCase();
@@ -1502,12 +1595,33 @@ export function resolveWorkflowStageForTarget(
   const isHrUnitChecker = Boolean(
     !isSelf &&
       isFourStepModule &&
+      profile?.mode === "standard" &&
       target &&
       canCheckerHandleCompanyUnit(viewer, target.company),
   );
-  const isHrIcfValidator = canUserValidateHrIcf(viewer);
+  const isHrIcfValidator = canUserValidateHrIcf(viewer) || identities.some((u) => canUserValidateHrIcf(u));
 
   if (isFourStepModule) {
+    if (profile?.mode === "director_icf_only") {
+      return canUserValidateHrIcf(viewer) || identities.some((u) => canUserValidateHrIcf(u))
+        ? "validator"
+        : null;
+    }
+    if (profile?.mode === "gm_vgm_icf_first") {
+      if (isHrIcfValidator && !validatorDone) {
+        return "validator";
+      }
+      if (isAp1 && profile.hasAp1 && (!isAp2 || !a1Done)) {
+        return "approver1";
+      }
+      if (isAp2 && profile.hasAp2 && !profile.sameAp1Ap2 && (!a2Done || viewer.role !== "HR ICF")) {
+        return "approver2";
+      }
+      if (isHrIcfValidator) return "validator";
+      if (isAp1 && profile.hasAp1) return "approver1";
+      if (isAp2 && profile.hasAp2) return "approver2";
+      return null;
+    }
     if (isHrUnitChecker && !checkerDone) {
       return "checker";
     }

@@ -1,5 +1,5 @@
 import type { ApprovalRow } from "../../components/ReviewDrawer";
-import { registerWorkflowRows, workflowAlias, loadWorkflowRecords, saveWorkflowAssessment, saveWorkflowDecision, workflowRowStatus, normalizeEmployeeId, findBestWorkflowRecordForEmployee } from "./appraisalWorkflowStore";
+import { registerWorkflowRows, workflowAlias, loadWorkflowRecords, saveWorkflowAssessment, saveWorkflowDecision, workflowRowStatus, normalizeEmployeeId, findBestWorkflowRecordForEmployee, evaluateFourStepWorkflowState, deriveFourStepDisplayStatus } from "./appraisalWorkflowStore";
 import { saveAppraisalApprover } from "./appraisalFormStore";
 import { saveMSApproverEntry } from "./msStore";
 import { upsertApprovalDecision } from "./smartGoalsStore";
@@ -339,28 +339,41 @@ export function resolveDynamicApprovalRowsForUser(
     }
 
     const wfRec = findBestWorkflowRecordForEmployee(workflows, row.employeeId, row.type, phase, "2026");
+    const isFourStepRow = row.type === "KPI" || row.type === "SMART Goals" || row.type === "RCA";
+    const fourStepEval =
+      isFourStepRow && wfRec
+        ? evaluateFourStepWorkflowState(wfRec, ownerManaged, managedUsers)
+        : null;
     const bypassCheck =
-      (row.type === "KPI" || row.type === "SMART Goals" || row.type === "RCA") &&
-      shouldBypassCheckerForSubmission(row.employeeId);
-    const checkerDone = Boolean(
-      bypassCheck ||
-        (wfRec?.decisions.checker && wfRec.decisions.checker.status !== "Revision"),
-    );
-    const a1Done = Boolean(
-      wfRec?.decisions.approver1 &&
-        (wfRec.decisions.approver1.status === "Approved" ||
-          wfRec.decisions.approver1.status.startsWith("Assessed")),
-    );
-    const a2Done = Boolean(
-      wfRec?.decisions.approver2 &&
-        (wfRec.decisions.approver2.status === "Approved" ||
-          wfRec.decisions.approver2.status.startsWith("Assessed") ||
-          wfRec.decisions.approver2.status === "Validated"),
-    );
-    const validatorDone = Boolean(
-      wfRec?.decisions.validator?.status === "Validated" ||
-        wfRec?.decisions.approver2?.status === "Validated",
-    );
+      isFourStepRow &&
+      shouldBypassCheckerForSubmission(row.employeeId, managedUsers);
+    const checkerDone = fourStepEval
+      ? fourStepEval.checkerDone
+      : Boolean(
+          bypassCheck ||
+            (wfRec?.decisions.checker && wfRec.decisions.checker.status !== "Revision"),
+        );
+    const a1Done = fourStepEval
+      ? fourStepEval.a1Done
+      : Boolean(
+          wfRec?.decisions.approver1 &&
+            (wfRec.decisions.approver1.status === "Approved" ||
+              wfRec.decisions.approver1.status.startsWith("Assessed")),
+        );
+    const a2Done = fourStepEval
+      ? fourStepEval.a2Done
+      : Boolean(
+          wfRec?.decisions.approver2 &&
+            (wfRec.decisions.approver2.status === "Approved" ||
+              wfRec.decisions.approver2.status.startsWith("Assessed") ||
+              wfRec.decisions.approver2.status === "Validated"),
+        );
+    const validatorDone = fourStepEval
+      ? fourStepEval.validatorStepDone
+      : Boolean(
+          wfRec?.decisions.validator?.status === "Validated" ||
+            wfRec?.decisions.approver2?.status === "Validated",
+        );
     const stageForRow = resolveWorkflowStageForTarget(
       activeUser,
       row.employeeId,
@@ -430,7 +443,12 @@ export function resolveDynamicApprovalRowsForUser(
       ? { ...rowWithCanonicalNo, status: ov.status, approvalDate: ov.approvalDate, reviewerRoleForRow: roleForRow, workflowStageForRow: stageForRow ?? "validator", globalHistoryOnly: isGlobalHistoryFallback }
       : rowWithCanonicalNo;
     if (isGlobalHistoryFallback && resolvedRow.status === "Pending") {
-      resolvedRow.status = a1Done ? "Pending-Approver 2" : checkerDone ? "Pending-Approver 1" : "Pending-Approver 1";
+      resolvedRow.status =
+        isFourStepRow && wfRec
+          ? deriveFourStepDisplayStatus(wfRec, ownerManaged, managedUsers)
+          : a1Done
+          ? "Pending-Approver 2"
+          : "Pending-Approver 1";
     }
     result.push(resolvedRow);
   }

@@ -174,6 +174,23 @@ export function FeedbackPage({ tab }: { tab: Tab }) {
     };
   }, []);
 
+  // Buka otomatis detail/follow-up feedback ketika dinavigasi dari Notifikasi (?feedbackId=...)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const targetId = params.get("feedbackId");
+    if (!targetId) return;
+    const found = items.find((f) => f.id === targetId);
+    if (!found) return;
+    if (tab === "follow-up" && hasRolePermission(activeUser.role || "Employee", "feedback_followup") && feedbackStatusOf(found) === "Open") {
+      setFollowTarget(found);
+      setDecision(found.followUp?.decision ?? "Done");
+      setNote(found.followUp?.note ?? "");
+      setFollowFiles(found.followUp?.attachments ?? []);
+    } else {
+      setViewing(found);
+    }
+  }, [location.search, items, tab, activeUser.role]);
+
   const role = activeUser.role || "Employee";
   const canForm = hasRolePermission(role, "feedback_form");
   const canFollowUp = hasRolePermission(role, "feedback_followup");

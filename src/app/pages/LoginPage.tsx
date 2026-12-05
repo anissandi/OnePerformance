@@ -108,6 +108,7 @@ export function LoginPage() {
   const otpRef = useRef<HTMLInputElement>(null);
   const [, setUsersTick] = useState(0);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
+  const [passwordChangedNotice, setPasswordChangedNotice] = useState(false);
 
   // Password login & change-default-password states
   const unitLoginCfg = getUnitLoginConfig(selectedLoc.company);
@@ -156,6 +157,42 @@ export function LoginPage() {
     }
     if (expired) {
       setSessionExpiredNotice(true);
+    }
+
+    const locState = (location.state as { passwordChanged?: boolean; company?: string; employeeId?: string } | null) ?? null;
+    let pwdChanged = Boolean(locState?.passwordChanged);
+    let pwdCompany = locState?.company ?? "";
+    let pwdEmpId = locState?.employeeId ?? "";
+    try {
+      if (sessionStorage.getItem(PASSWORD_CHANGED_NOTICE_KEY) === "1") {
+        pwdChanged = true;
+        sessionStorage.removeItem(PASSWORD_CHANGED_NOTICE_KEY);
+      }
+      const storedComp = sessionStorage.getItem(PASSWORD_CHANGED_COMPANY_KEY);
+      if (storedComp) {
+        pwdCompany = pwdCompany || storedComp;
+        sessionStorage.removeItem(PASSWORD_CHANGED_COMPANY_KEY);
+      }
+      const storedEmp = sessionStorage.getItem(PASSWORD_CHANGED_EMPID_KEY);
+      if (storedEmp) {
+        pwdEmpId = pwdEmpId || storedEmp;
+        sessionStorage.removeItem(PASSWORD_CHANGED_EMPID_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    if (pwdChanged) {
+      setPasswordChangedNotice(true);
+      if (pwdCompany) {
+        const matchedLoc = locations.find((l) => isSameCompanyUnit(l.company, pwdCompany));
+        if (matchedLoc) {
+          setSelectedLoc(matchedLoc);
+          setStep("login");
+        }
+      }
+      if (pwdEmpId) {
+        setEmployeeId(pwdEmpId);
+      }
     }
 
     const onUsersRefresh = () => setUsersTick((t) => t + 1);
@@ -391,6 +428,18 @@ export function LoginPage() {
                 </div>
               )}
 
+              {passwordChangedNotice && (
+                <div className="mb-5 w-full max-w-xl rounded-xl border border-emerald-300 bg-emerald-50/95 px-4 py-3 text-xs text-emerald-900 flex items-start gap-2.5 shadow-sm">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <div>
+                    <p className="font-bold text-emerald-900">Password Berhasil Diperbarui / Password Updated</p>
+                    <p className="mt-0.5 text-emerald-800">
+                      Silakan login kembali menggunakan <strong>password baru</strong> Anda (Please sign in using your <strong>new password</strong>).
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4.5 w-full">
                 {locations.map((loc, idx) => (
                   <motion.button
@@ -445,6 +494,17 @@ export function LoginPage() {
               transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
               className="w-full max-w-[420px] bg-white/80 backdrop-blur-md rounded-2xl shadow-xl border border-white/80 px-8 py-8"
             >
+              {passwordChangedNotice && !mustChangeStep && (
+                <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-start gap-2 shadow-2xs">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <div>
+                    <p className="font-bold text-emerald-900">Password Berhasil Diperbarui</p>
+                    <p className="mt-0.5 text-emerald-800">
+                      Anda telah otomatis logout. Silakan login menggunakan <strong>password baru</strong> Anda.
+                    </p>
+                  </div>
+                </div>
+              )}
               {!mustChangeStep && (
                 <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-200/70">
                   <button
@@ -817,3 +877,8 @@ export function LoginPage() {
     </div>
   );
 }
+import {
+  PASSWORD_CHANGED_COMPANY_KEY,
+  PASSWORD_CHANGED_EMPID_KEY,
+  PASSWORD_CHANGED_NOTICE_KEY,
+} from "../components/ChangePasswordModal";

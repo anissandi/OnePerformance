@@ -15,6 +15,7 @@ import { KpiTrackingEditReviewDrawer } from "../../components/KpiTrackingEditRev
 import { TargetEditRequestsSection } from "../../components/TargetEditRequestsSection";
 import { loadSubmittedGoals } from "../shared/smartGoalsStore";
 import { applyOverrides, resolveDynamicApprovalRowsForUser, saveOverride } from "../shared/approvalsStore";
+import { workflowRowStatus } from "../shared/appraisalWorkflowStore";
 import {
   COMPANY_UNIT_LOCATIONS,
   getAllowedApprovalTypesForUser,
@@ -552,7 +553,9 @@ function ApprovalsTable({
       uiHistoryStatus = decisionStatus;
     }
     saveOverride(row.no, decisionStatus, todayStr, note);
-    onDataChange(data.map((r) => r.no === row.no ? { ...r, status: uiHistoryStatus, approvalDate: todayStr } : r));
+    const resolvedAfter = workflowRowStatus(row, effectiveRole);
+    const finalUiStatus = resolvedAfter?.status ?? uiHistoryStatus;
+    onDataChange(data.map((r) => r.no === row.no ? { ...r, status: finalUiStatus, approvalDate: todayStr } : r));
     setReviewRow(null);
     setActiveTab("Approval History");
   };

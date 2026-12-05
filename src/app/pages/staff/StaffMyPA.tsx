@@ -1,4 +1,5 @@
 import { resolveGradeForScore } from "../shared/scoringWeightStore";
+import { getAvailableAppraisalYears, loadCycleManagementState, loadEmployeeCycleArchive } from "../../store/cycleStore";
 // @refresh reset
 import { useAppraisalRevision } from "../shared/useAppraisalRevision";
 import React, { useEffect, useState } from "react";
@@ -1484,12 +1485,13 @@ function ScoreSummaryBanner({ year }: { year: string }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-const YEARS = ["2026"];
-
 export function StaffMyPA() {
   const revision = useAppraisalRevision();
+  const activeCycleYr = loadCycleManagementState().activeCycleYear || "2026";
+  const yearList = getAvailableAppraisalYears();
   const [activeTab, setActiveTab] = useRouteTab<Tab>(TABS.map((t) => t.id), "KPI");
-  const [selectedYear, setSelectedYear] = useState("2026");
+  const [selectedYear, setSelectedYear] = useState(activeCycleYr);
+  const archivedMe = selectedYear !== activeCycleYr ? loadEmployeeCycleArchive(selectedYear, STAFF_PROFILE.employeeId) : undefined;
 
   return (
     <div className="w-full flex flex-col gap-6">
@@ -1508,16 +1510,24 @@ export function StaffMyPA() {
               onChange={(e) => setSelectedYear(e.target.value)}
               className="text-sm font-medium text-gray-700 bg-transparent border-none outline-none cursor-pointer pr-1"
             >
-              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+              {yearList.map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
-          {selectedYear === "2026" ? (
+          {selectedYear === activeCycleYr ? (
             <div className="px-4 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 font-medium text-sm rounded-full">In Progress</div>
           ) : (
             <div className="px-4 py-1.5 bg-green-50 text-green-700 border border-green-200 font-medium text-sm rounded-full">Done</div>
           )}
         </div>
       </div>
+
+      {archivedMe && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-3.5 text-xs text-emerald-900 flex items-center justify-between flex-wrap gap-2">
+          <span>
+            Menampilkan <strong>Arsip Histori Tahun {selectedYear}</strong> — Total Score: <strong>{archivedMe.totalScore.toFixed(1)}%</strong> · Grade <strong>{archivedMe.grade}</strong> ({archivedMe.modulesCompletedCount}/{archivedMe.modulesTotalCount} modul selesai).
+          </span>
+        </div>
+      )}
 
       {/* Identity Card */}
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm px-6 py-4 flex items-center gap-4 flex-wrap">

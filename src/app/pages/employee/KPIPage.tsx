@@ -3,6 +3,7 @@ import React, { useState, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { DatePickerID } from "../../components/DatePickerID";
 import { normalizeDateDDMMYYYY } from "../../utils/dateFormat";
+import { formatSubKpiNumberedTag } from "../../utils/kpiSubFormat";
 import {
   KPI_COLOR_BAND_OPTIONS,
   computeStabilizeAchievement,
@@ -96,6 +97,7 @@ import {
   loadWorkflowRecords,
   normalizeEmployeeId,
   readTrackedKpiMonthLabels,
+  deriveFourStepDisplayStatus,
   resolvePersonalKpiSubmittedContext,
   submitWorkflowModule,
   type EditedKpiCellDiff,
@@ -133,11 +135,14 @@ import {
   canViewerSeeConfidentialNetProfit,
   enforceRsupPersonalSectionA,
   findRsupOperationalDirector,
+  getGroupObjectiveSectionATrackingSource,
   getRsupDirectorValidatedSectionATracking,
   isRsupGroupCompanyUnit,
   isRsupOperationalDirectorUser,
+  isSectionAFatalityRow,
   isSectionANetProfitRow,
   syncRsupDirectorSectionAFromBackend,
+  type DirectorValidatedSectionATracking,
   type SectionAKpiLike,
 } from "../../store/rsupPersonalSectionAStore";
 
@@ -215,6 +220,8 @@ interface SubRow {
 export interface KpiSubConfigItem {
   id: string;
   name: string;
+  targetPerMonth?: string;
+  satuan?: string;
   monthlyTargets: Record<string, string>;
   blockedMonths?: number[];
   periodicTargetBlock?: boolean;
@@ -1199,6 +1206,8 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
       ? rawSubsList.slice(0, 6).map((s, sIdx) => ({
           id: String(s.id ?? `sub-${sIdx + 1}`),
           name: String(s.name ?? "").trim() || `Sub ${sIdx + 1}`,
+          targetPerMonth: s.targetPerMonth != null ? String(s.targetPerMonth) : undefined,
+          satuan: s.satuan != null ? String(s.satuan) : undefined,
           monthlyTargets:
             s.monthlyTargets && typeof s.monthlyTargets === "object"
               ? (s.monthlyTargets as Record<string, string>)
@@ -1215,13 +1224,15 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
           const pctIndices: number[] = [];
           mappedKpiSubs.forEach((subCfg, sIdx) => {
             const cleanName = subCfg.name;
+            const unitHint = subCfg.satuan?.trim() ? ` (${subCfg.satuan.trim()})` : "";
+            const numPrefix = `${sIdx + 1}. `;
             const actualIdx = sIdx * 3;
             const targetIdx = sIdx * 3 + 1;
             const pctIdx = sIdx * 3 + 2;
-            built.push({ label: cleanName });
-            built.push({ label: /^target\b/i.test(cleanName) ? cleanName : `Target ${cleanName}` });
+            built.push({ label: `${numPrefix}${cleanName}${unitHint}` });
+            built.push({ label: `Target ${numPrefix}${cleanName}${unitHint}` });
             built.push({
-              label: `% Pencapaian ${cleanName}`,
+              label: `% Pencapaian ${numPrefix}${cleanName}`,
               bold: true,
               compute: { type: "ratio", actualIdx, targetIdx, minimize: isMinPol },
             });
@@ -1391,30 +1402,47 @@ export function evaluateEmployeeKPITracking(employeeId: string): EmployeeKPITrac
       normalizeEmployeeId(u.employeeId) === normId ||
       u.employeeId.trim().toLowerCase() === employeeId.trim().toLowerCase(),
   );
-  const isNonDirRsupOwner = Boolean(
-    ownerUser && isRsupGroupCompanyUnit(ownerUser.company) && !isRsupOperationalDirectorUser(ownerUser),
-  );
+  void isRsupOperationalDirectorUser;
+  const isRsupOwner = Boolean(ownerUser && isRsupGroupCompanyUnit(ownerUser.company));
+  const isNonDirRsupOwner = isRsupOwner;
   const opDir = isNonDirRsupOwner ? findRsupOperationalDirector() : undefined;
   const dirRawKey = opDir?.employeeId ? safeGetLocalRaw(`${KPI_STORE_KEY}_${normalizeEmployeeId(opDir.employeeId)}`) : null;
   const wfRawKey = safeGetLocalRaw("appraisal_workflow_v1");
   const snapRawKey = safeGetLocalRaw(KPI_SUBMITTED_SNAPSHOTS_KEY);
-  const combinedEmpCacheKey = `${byEmpRaw ?? ""}||dir:${dirRawKey ?? ""}||wf:${wfRawKey ?? ""}||snap:${snapRawKey ?? ""}`;
+  const bizTrkMonthsRaw = safeGetLocalRaw("kpi_business_tracking_months_v1");
+  const bizTrkCellsRaw = safeGetLocalRaw("kpi_business_tracking_cells_v2");
+  const combinedEmpCacheKey = `${byEmpRaw ?? ""}||dir:${dirRawKey ?? ""}||wf:${wfRawKey ?? ""}||snap:${snapRawKey ?? ""}||grpM:${bizTrkMonthsRaw ?? ""}||grpC:${bizTrkCellsRaw ?? ""}`;
   const cachedEval = _cachedEvalKpiByNorm.get(normId);
   if (cachedEval && cachedEval.empRaw === combinedEmpCacheKey && cachedEval.setRaw === rawSet) {
     return cachedEval.evalRes;
   }
 
   if (!byEmpRaw) {
-    const fastTotal = resolveEmployeeTrackingKpiItems(employeeId).length;
+    const empItemsNoRaw = resolveEmployeeTrackingKpiItems(employeeId);
+    const fastTotal = empItemsNoRaw.length;
+    let secACount = 0;
+    let secAWeighted = 0;
+    if (isRsupOwner) {
+      const dirTrack = getRsupDirectorValidatedSectionATracking();
+      for (const k of empItemsNoRaw) {
+        if ((k.section || "A").toUpperCase() === "A" && (isSectionANetProfitRow(k) || isSectionAFatalityRow(k))) {
+          const ach = computeGroupObjectiveSectionAAchievement(k, ownerUser?.company, dirTrack);
+          if (ach !== null) {
+            secACount++;
+            secAWeighted += (Math.min(ach, 100) / 100) * parseBobotDecimal(k.bobot) * 100;
+          }
+        }
+      }
+    }
     const emptyRes: EmployeeKPITrackingEvaluation = {
       months: [],
       cellsMap: {},
       trackedMonthsCount: 0,
       isFullYearMonthsComplete: false,
-      ytdScore: 0,
+      ytdScore: secAWeighted > 0 ? Math.round(secAWeighted * 10) / 10 : 0,
       hasAnyTrackingData: false,
       totalKPI: fastTotal,
-      trackedKpiCount: 0,
+      trackedKpiCount: secACount,
     };
     _cachedEvalKpiByNorm.set(normId, { empRaw: combinedEmpCacheKey, setRaw: rawSet, evalRes: emptyRes });
     return emptyRes;
@@ -1461,34 +1489,21 @@ export function evaluateEmployeeKPITracking(employeeId: string): EmployeeKPITrac
 
   let trackedKpiCount = 0;
   let weightedSum = 0;
-  if (hasAnyTrackingData) {
-    const personalSubCtx = resolvePersonalKpiSubmittedContext(employeeId);
-    const dirSecATracking = isNonDirRsupOwner ? getRsupDirectorValidatedSectionATracking() : null;
-    const dirMonthEntries: MonthEntry[] = dirSecATracking
-      ? dirSecATracking.validatedMonths.map((vm) => ({
-          id: vm.id,
-          label: vm.label,
-          cells: dirSecATracking.validatedCellsByMonthLabel[vm.label] ?? {},
-        }))
-      : [];
-    const dirSubCtx: KpiSubmittedTrackingContext | undefined = dirSecATracking
-      ? {
-          submittedMonthLabels: new Set(dirSecATracking.validatedMonths.map((vm) => vm.label)),
-          submittedCellsByMonthLabel: dirSecATracking.validatedCellsByMonthLabel,
-          year: 2026,
-        }
-      : undefined;
-    for (const k of empKpiList) {
-      const isAutoSecA = isNonDirRsupOwner && (k.section || "A").toUpperCase() === "A";
-      const ach = isAutoSecA
-        ? (dirMonthEntries.length > 0
-            ? computeKPIAchievement(k, dirSecATracking!.validatedCellsByMonthLabel, dirMonthEntries, dirSubCtx)
-            : null)
-        : computeKPIAchievement(k, cellsMap, months, personalSubCtx);
-      if (ach !== null) {
-        trackedKpiCount++;
-        weightedSum += (Math.min(ach, 100) / 100) * parseBobotDecimal(k.bobot) * 100;
-      }
+  const personalSubCtx = hasAnyTrackingData ? resolvePersonalKpiSubmittedContext(employeeId) : undefined;
+  const dirSecATracking = isRsupOwner ? getRsupDirectorValidatedSectionATracking() : null;
+  for (const k of empKpiList) {
+    const isAutoSecA =
+      isRsupOwner &&
+      (k.section || "A").toUpperCase() === "A" &&
+      (isSectionANetProfitRow(k) || isSectionAFatalityRow(k));
+    const ach = isAutoSecA
+      ? computeGroupObjectiveSectionAAchievement(k, ownerUser?.company, dirSecATracking)
+      : hasAnyTrackingData
+      ? computeKPIAchievement(k, cellsMap, months, personalSubCtx)
+      : null;
+    if (ach !== null) {
+      trackedKpiCount++;
+      weightedSum += (Math.min(ach, 100) / 100) * parseBobotDecimal(k.bobot) * 100;
     }
   }
   const ytdScore = weightedSum > 0 ? Math.round(weightedSum * 10) / 10 : 0;
@@ -2192,8 +2207,7 @@ function AddMonthModal({
             <div className="rounded-xl border border-blue-200 bg-blue-50/75 px-4 py-3 flex items-start gap-2.5 text-xs text-blue-900">
               <Lock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               <div className="leading-relaxed">
-                <strong>A. Objective KPI (20%)</strong> dikunci dan otomatis mengambil nilai capaian yang sudah <strong>Validated</strong> dari KPI Tracking Personal <strong>Direktur Operasional RSUP Group</strong>
-                {maskConfidentialNetProfit ? <> (nilai <em>Net Profit</em> bersifat <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">confidential</span>)</> : null}. Anda cukup mengisi realisasi <strong>Section B (Functional KPI)</strong> di bawah ini.
+                <strong>A. Objective KPI (20% — Net Profit &amp; Fatality Accident)</strong> otomatis mengambil bagian <strong>Achievement</strong> dari <strong>KPI Tracking Group</strong> unit usaha Anda dan terkalkulasi langsung dengan skor <strong>Section B (Functional KPI)</strong>. Anda cukup mengisi realisasi <strong>Section B (Functional KPI)</strong> di bawah ini.
               </div>
             </div>
           )}
@@ -3586,6 +3600,7 @@ function KPITable({
   maskConfidentialNetProfit = false,
   suppressSectionARca = false,
   directorSectionATracking,
+  ownerCompany,
   submittedContext,
 }: {
   months: MonthEntry[];
@@ -3617,6 +3632,7 @@ function KPITable({
     validatedMonths: Array<{ id: string; label: string }>;
     validatedCellsByMonthLabel: Record<string, Record<string, string>>;
   };
+  ownerCompany?: string;
   submittedContext?: KpiSubmittedTrackingContext;
 }) {
   const sectionItems = (sec: string) => kpiItems.filter((k) => k.section === sec);
@@ -3681,9 +3697,12 @@ function KPITable({
   }, [directorSectionATracking]);
 
   const computeEffectiveKpiAchievement = (kpi: KPIItem): number | null => {
-    if (readOnlySectionA && (kpi.section || "A").toUpperCase() === "A") {
-      if (!directorSectionATracking || directorValidatedMonthEntries.length === 0) return null;
-      return computeKPIAchievement(kpi, directorSectionATracking.validatedCellsByMonthLabel, directorValidatedMonthEntries, directorSubmittedContext);
+    if (
+      readOnlySectionA &&
+      (kpi.section || "A").toUpperCase() === "A" &&
+      (isSectionANetProfitRow(kpi) || isSectionAFatalityRow(kpi))
+    ) {
+      return computeGroupObjectiveSectionAAchievement(kpi, ownerCompany, directorSectionATracking);
     }
     return computeKPIAchievement(kpi, effectiveCells, months, submittedContext);
   };
@@ -3714,10 +3733,14 @@ function KPITable({
   const renderSectionRows = (sec: string) =>
     sectionItems(sec).map((kpi) => {
       const isSecARow = (kpi.section || "A").toUpperCase() === "A";
+      const isAchievementOnlySecARow = Boolean(
+        readOnlySectionA && isSecARow && (isSectionANetProfitRow(kpi) || isSectionAFatalityRow(kpi)),
+      );
       const isMaskedConfidentialRow = Boolean(maskConfidentialNetProfit && isSectionANetProfitRow(kpi));
-      return kpi.subRows.map((sub, si) => {
+      const renderedSubRows = isAchievementOnlySecARow ? [kpi.subRows[0]] : kpi.subRows;
+      return renderedSubRows.map((sub, si) => {
         const isFirst = si === 0;
-        const rs = kpi.subRows.length;
+        const rs = renderedSubRows.length;
         const isComputed = !!sub.compute;
 
         return (
@@ -3736,13 +3759,13 @@ function KPITable({
                   style={{ position: "sticky", left: W_NO + W_PERSP, zIndex: 12, minWidth: W_KPI, maxWidth: W_KPI, boxShadow: "2px 0 5px -2px rgba(15,23,42,0.12)" }}>
                   <p className="text-xs font-medium text-gray-800 whitespace-pre-line leading-relaxed">{kpi.kpi}</p>
                   {Boolean(kpi.hasKpiSub && kpi.kpiSubs && kpi.kpiSubs.length > 0) && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
+                    <div className="mt-1.5 flex flex-col items-start gap-1">
                       {kpi.kpiSubs!.map((sub, sIdx) => (
                         <span
                           key={sub.id || sIdx}
                           className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${TRACKING_SUB_KPI_TAG_CLASSES[sIdx % TRACKING_SUB_KPI_TAG_CLASSES.length]}`}
                         >
-                          {sub.name?.trim() || `Sub KPI ${sIdx + 1}`}
+                          {formatSubKpiNumberedTag(sub, sIdx)}
                         </span>
                       ))}
                     </div>
@@ -3795,9 +3818,16 @@ function KPITable({
             )}
 
             {/* Sub-row label */}
-            <td className={`border border-gray-200 py-2 px-3 text-xs ${sub.bold ? "font-bold text-gray-800" : "text-gray-600"}`} style={{ minWidth: 170 }}>
+            <td className={`border border-gray-200 py-2 px-3 text-xs ${isAchievementOnlySecARow ? "bg-indigo-50/45 font-semibold text-[#1A284F]" : sub.bold ? "font-bold text-gray-800" : "text-gray-600"}`} style={{ minWidth: 170 }}>
               <div className="flex items-center gap-1 flex-wrap">
-                {sub.label}
+                {isAchievementOnlySecARow ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-800">
+                    <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                    Achievement KPI Group
+                  </span>
+                ) : (
+                  sub.label
+                )}
                 {isComputed && <span className="text-[9px] text-emerald-600 font-normal">(auto)</span>}
                 {kpi.indicatorMode === "ratio" && sub.label === "News Negatif" && (
                   <span className="text-[9px] text-red-500 font-normal">(berita negatif)</span>
@@ -3810,6 +3840,18 @@ function KPITable({
 
             {/* Monthly cells */}
             {months.map((m) => {
+              if (isAchievementOnlySecARow) {
+                return (
+                  <td
+                    key={m.id}
+                    className="border border-gray-200 bg-slate-50/70 text-center align-middle py-2 px-2 text-slate-400 text-xs select-none"
+                    style={{ minWidth: 120 }}
+                    title="Section Objective menampilkan bagian Achievement otomatis dari KPI Tracking Group."
+                  >
+                    —
+                  </td>
+                );
+              }
               if (isMaskedConfidentialRow) {
                 if (!isFirst) return null;
                 return (
@@ -4051,7 +4093,15 @@ function KPITable({
             })}
 
             {/* Total cell */}
-            {isMaskedConfidentialRow ? (
+            {isAchievementOnlySecARow ? (
+              <td
+                className="border border-gray-200 bg-slate-50/70 text-center align-middle py-2 px-2 text-slate-400 text-xs select-none"
+                style={{ minWidth: 120 }}
+                title="Section Objective menampilkan bagian Achievement otomatis dari KPI Tracking Group."
+              >
+                —
+              </td>
+            ) : isMaskedConfidentialRow ? (
               isFirst ? (
                 <td
                   rowSpan={rs}
@@ -5149,10 +5199,12 @@ function KPIWorkspace({
   const effectiveDataOwnerKey = isBusinessWorkspace ? businessScopeKey : activeUser.employeeId;
 
   const isRsupPersonalWorkspace = !isBusinessWorkspace && isRsupGroupCompanyUnit(activeUser.company);
-  const canActorTrackRsupSectionA = isRsupPersonalWorkspace && canEditOrTrackRsupSectionA(activeUser, actorUser, "measurement");
-  const readOnlyPersonalSectionA = isRsupPersonalWorkspace && !canActorTrackRsupSectionA;
+  void canEditOrTrackRsupSectionA;
+  // Section Objective (Net Profit & Fatality Accident) pada KPI Personal seluruh karyawan dalam Group
+  // otomatis mengambil bagian Achievement dari KPI Tracking Group sehingga terkalkulasi dengan Section Functional.
+  const readOnlyPersonalSectionA = isRsupPersonalWorkspace;
   const maskConfidentialNetProfit = isRsupPersonalWorkspace && !canViewerSeeConfidentialNetProfit(actorUser, "measurement");
-  const suppressPersonalSectionARca = isRsupPersonalWorkspace && !isRsupOperationalDirectorUser(activeUser);
+  const suppressPersonalSectionARca = isRsupPersonalWorkspace;
 
   const readBusinessSubmitState = (monthsList: MonthEntry[]): { submitted: boolean; submittedDate: string } => {
     const rec = loadKpiBusinessStatus("measurement", businessSettingScopeKey);
@@ -5340,16 +5392,14 @@ function KPIWorkspace({
     let statusText = "Belum Disubmit";
     if (isVal) {
       statusText = "Validated";
-    } else if (stVal === "Revision" || stA2 === "Revision" || stA1 === "Revision" || stChk === "Revision") {
-      statusText = "Revision";
-    } else if (stA2 === "Approved" || stA2.startsWith("Assessed")) {
-      statusText = "Pending-Validate (HR ICF)";
-    } else if (stA1 === "Approved" || stA1.startsWith("Assessed")) {
-      statusText = "Pending-Approver 2";
-    } else if (stChk && stChk !== "Revision") {
-      statusText = "Pending-Approver 1";
     } else if (wfSetting) {
-      statusText = "Submitted · Pending Check HR Unit";
+      const disp = deriveFourStepDisplayStatus(wfSetting, activeUser);
+      statusText =
+        disp === "Pending-Validate"
+          ? "Pending-Validate (HR ICF)"
+          : disp === "Pending-Check"
+          ? "Submitted · Pending Check HR Unit"
+          : disp;
     }
     return { isValidated: isVal, statusText };
   })();
@@ -5398,7 +5448,7 @@ function KPIWorkspace({
     void Promise.all([
       fetchEmployeeWorkflowRecordsLive(activeUser.employeeId),
       fetchEmployeeKpiSettingsLive(activeUser.employeeId),
-      ...(isRsupGroupCompanyUnit(activeUser.company) ? [syncRsupDirectorSectionAFromBackend()] : []),
+      syncRsupDirectorSectionAFromBackend(activeUser.company),
     ]).then(([remoteWf, remoteRows]) => {
       if (!cancelled && (remoteWf.length > 0 || remoteRows.length > 0)) {
         setWfRefreshTick((t) => t + 1);
@@ -5861,8 +5911,7 @@ function KPIWorkspace({
       : undefined;
     const computeExportAch = (k: KPIItem, mList: MonthEntry[]) => {
       if (readOnlyPersonalSectionA && (k.section || "A").toUpperCase() === "A") {
-        if (!dirValidatedSecA || dirExportMonthEntries.length === 0) return null;
-        return computeKPIAchievement(k, dirValidatedSecA.validatedCellsByMonthLabel, dirExportMonthEntries, dirExportSubCtx);
+        return computeGroupObjectiveSectionAAchievement(k, activeUser.company, dirValidatedSecA);
       }
       return computeKPIAchievement(k, effectiveExportMap, mList, exportSubCtx);
     };
@@ -6040,8 +6089,7 @@ function KPIWorkspace({
   // - Kolom bulan lengkap Jan-{{tahun}} sampai Des-{{tahun}}
   // - Disertai Note 1 & Note 2 di bawah tabel (otomatis diabaikan saat Upload)
   const handleDownloadTrackingPersonalTemplate = () => {
-    if (isBusinessWorkspace) return;
-    const targetList = trackingKpiItems;
+    const targetList = isBusinessWorkspace ? businessTrackingItems : trackingKpiItems;
     if (targetList.length === 0) {
       toast.error("Belum ada data KPI Setting yang Validated untuk dibuatkan Template KPI Tracking Personal.");
       return;
@@ -6462,7 +6510,14 @@ function KPIWorkspace({
 
         let si = subRowCounter[currentKpiNo] ?? 0;
         if (trackingLabel) {
-          const matchedSi = kpiObj.subRows.findIndex((sr) => sr.label.trim().toLowerCase() === trackingLabel.toLowerCase());
+          const normTrackLbl = trackingLabel.trim().toLowerCase();
+          const matchedSi = kpiObj.subRows.findIndex((sr) => {
+            const srLow = sr.label.trim().toLowerCase();
+            if (srLow === normTrackLbl) return true;
+            // Toleransi label Sub KPI lama vs bernomor baru ("Biaya Listrik" <-> "1. Biaya Listrik (Kwh)")
+            const stripped = srLow.replace(/^(?:target\s+)?\d+\.\s*/, "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+            return !srLow.startsWith("target ") && !srLow.startsWith("% ") && stripped === normTrackLbl;
+          });
           if (matchedSi >= 0) si = matchedSi;
         }
         subRowCounter[currentKpiNo] = si + 1;
@@ -6470,8 +6525,8 @@ function KPIWorkspace({
         const subDef = kpiObj.subRows[si];
         if (!subDef || subDef.compute) continue; // baris % Pencapaian dihitung otomatis
         const isTargetSubRow = subDef.label.trim().toLowerCase().startsWith("target");
-        if (!isBusinessWorkspace && isTargetSubRow) {
-          // Pada KPI Tracking Personal, baris Target selalu dikunci mengikuti KPI Setting Validated
+        if (isTargetSubRow) {
+          // Pada KPI Tracking (Personal maupun Business), baris Target mengikuti KPI Setting Validated
           continue;
         }
         if (readOnlyPersonalSectionA && (kpiObj.section || "A").toUpperCase() === "A") continue; // Section A hanya di-track oleh Direktur Operasional RSUP Group
@@ -6489,10 +6544,24 @@ function KPIWorkspace({
           if (!mId) return;
           if (isMonthBlockedForKpiSubRow(kpiObj, si, normLbl)) return;
           const cellVal = String(r[monthStartIdx + li] ?? "").trim();
-          if (!cellVal || /^inactive$/i.test(cellVal) || /^confidential$/i.test(cellVal)) return;
+          if (
+            !cellVal ||
+            cellVal === "—" ||
+            cellVal === "-" ||
+            /^(?:0\s*·\s*)?inactive$/i.test(cellVal) ||
+            /^confidential$/i.test(cellVal) ||
+            /^achievement\s+kpi\s+group/i.test(cellVal)
+          ) {
+            return;
+          }
 
           const existingMonth = months.find((month) => month.label === normLbl);
           if (existingMonth && !editableMonthIds.has(existingMonth.id)) {
+            const prevStoredVal = String(baseCells[existingMonth.id]?.[ck(currentKpiNo, si)] ?? "").trim();
+            if (prevStoredVal === cellVal) {
+              // Sel pada bulan yang sudah disubmit tidak berubah dari file Download -> abaikan tanpa error
+              return;
+            }
             validationIssues.push(
               `KPI #${kpiObj.no} (${kpiObj.kpi.split("\n")[0]}) [${normLbl}]: Bulan ini sudah diajukan atau disetujui dan tidak dapat ditimpa melalui upload.`,
             );
@@ -7089,7 +7158,7 @@ function KPIWorkspace({
           {isCurrentTabValidated && (
             <ExportImportButton
               onExport={handleExport}
-              onDownloadTemplate={!isBusinessWorkspace ? handleDownloadTrackingPersonalTemplate : undefined}
+              onDownloadTemplate={handleDownloadTrackingPersonalTemplate}
               onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined}
             />
           )}
@@ -7147,16 +7216,17 @@ function KPIWorkspace({
             effStage !== "pending_checker" &&
             effStage !== "revision" &&
             effStage !== "unsubmitted";
+          const isHrValStepDone =
+            effectiveBizScopeType === "unit" &&
+            (Boolean(rec.hrValidated || rec.validatedBy) || isValDone);
           const isAp1Done =
             effectiveBizScopeType === "unit" &&
             (Boolean(rec.ap1Approved || rec.ap2Approved || rec.directorApproved) ||
               effStage === "pending_ap2" ||
-              effStage === "pending_validator" ||
               effStage === "validated");
           const isAp2Done =
             effectiveBizScopeType === "unit" &&
             (Boolean(rec.ap2Approved || rec.directorApproved) ||
-              effStage === "pending_validator" ||
               effStage === "validated");
           const steps =
             effectiveBizScopeType === "group"
@@ -7173,10 +7243,16 @@ function KPIWorkspace({
               ? [
                   { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
                   {
-                    label: "Checker (Checked)",
+                    label: "Approval Check KPI Business",
                     done: isCheckedDone,
                     active: effStage === "pending_checker",
                     sub: rec.checkedBy,
+                  },
+                  {
+                    label: "HR ICF (Validate)",
+                    done: isHrValStepDone,
+                    active: effStage === "pending_validator",
+                    sub: rec.validatedBy,
                   },
                   {
                     label: "Approver (AP1/AP2)",
@@ -7184,20 +7260,20 @@ function KPIWorkspace({
                     active: effStage === "pending_ap1" || effStage === "pending_ap2",
                     sub: rec.ap1ApprovedBy || rec.ap2ApprovedBy || unitChain?.ap1User?.name || unitChain?.ap2User?.name,
                   },
-                  {
-                    label: "HR ICF (Validate)",
-                    done: isValDone,
-                    active: effStage === "pending_validator",
-                    sub: rec.validatedBy,
-                  },
                 ]
               : [
                   { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
                   {
-                    label: "Checker (Checked)",
+                    label: "Approval Check KPI Business",
                     done: isCheckedDone,
                     active: effStage === "pending_checker",
                     sub: rec.checkedBy,
+                  },
+                  {
+                    label: "HR ICF (Validate)",
+                    done: isHrValStepDone,
+                    active: effStage === "pending_validator",
+                    sub: rec.validatedBy,
                   },
                   {
                     label: "Approver 1 (AP1)",
@@ -7210,12 +7286,6 @@ function KPIWorkspace({
                     done: isAp2Done,
                     active: effStage === "pending_ap2",
                     sub: rec.ap2ApprovedBy || unitChain?.ap2User?.name,
-                  },
-                  {
-                    label: "HR ICF (Validate)",
-                    done: isValDone,
-                    active: effStage === "pending_validator",
-                    sub: rec.validatedBy,
                   },
                 ];
           return (
@@ -7711,7 +7781,7 @@ function KPIWorkspace({
                 {isTableFullscreen && isCurrentTabValidated && (
                   <ExportImportButton
                     onExport={handleExport}
-                    onDownloadTemplate={!isBusinessWorkspace ? handleDownloadTrackingPersonalTemplate : undefined}
+                    onDownloadTemplate={handleDownloadTrackingPersonalTemplate}
                     onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined}
                     size="sm"
                   />
@@ -7741,6 +7811,7 @@ function KPIWorkspace({
               maskConfidentialNetProfit={maskConfidentialNetProfit}
               suppressSectionARca={suppressPersonalSectionARca}
               directorSectionATracking={directorValidatedSectionA}
+              ownerCompany={activeUser.company}
               submittedContext={activeSubmittedContext}
             />
           </div>
@@ -8403,4 +8474,64 @@ export function getEmployeeRcaMonitoringStats(employeeId: string): {
     completed: Math.min(closedSubs.length, required),
     closedKeys: closedSubs.map((s) => s.key),
   };
+}
+/**
+ * Menghitung Achievement (%) pada baris Section Objective KPI Personal (`Net Profit` & `Fatality Accident`)
+ * secara otomatis dari KPI Tracking Group `{{nama group}}` unit usaha karyawan (dengan fallback ke tracking Direktur lama).
+ */
+export function computeGroupObjectiveSectionAAchievement(
+  personalKpi: KPIItem,
+  ownerCompany?: string,
+  fallbackDirTracking?: {
+    validatedMonths: Array<{ id: string; label: string }>;
+    validatedCellsByMonthLabel: Record<string, Record<string, string>>;
+  } | null,
+): number | null {
+  const isNetProfit = isSectionANetProfitRow(personalKpi);
+  const isFatality = isSectionAFatalityRow(personalKpi);
+  if (!isNetProfit && !isFatality) return null;
+
+  const grpSrc = getGroupObjectiveSectionATrackingSource(ownerCompany);
+  if (grpSrc.groupMonths.length > 0 && grpSrc.groupSettingRows.length > 0) {
+    const matchedRow = grpSrc.groupSettingRows.find((r) => {
+      const kpiText = String(r.kpi ?? "").trim().toLowerCase();
+      return isNetProfit ? kpiText.includes("net profit") : kpiText.includes("fatality");
+    });
+    if (matchedRow) {
+      const mappedGroupItem = mapStoredSettingRowsToTrackingItems([matchedRow])[0];
+      if (mappedGroupItem) {
+        const groupEntries: MonthEntry[] = grpSrc.groupMonths.map((m) => ({
+          id: m.id,
+          label: m.label,
+          cells: grpSrc.groupCellsMap[m.id] ?? {},
+        }));
+        const grpAch = computeKPIAchievement(
+          mappedGroupItem,
+          grpSrc.groupCellsMap,
+          groupEntries,
+          grpSrc.effectiveSubmittedContext,
+        );
+        if (grpAch !== null) return grpAch;
+      }
+    }
+  }
+
+  const dirTrack: DirectorValidatedSectionATracking | {
+    validatedMonths: Array<{ id: string; label: string }>;
+    validatedCellsByMonthLabel: Record<string, Record<string, string>>;
+  } | null = fallbackDirTracking === undefined ? getRsupDirectorValidatedSectionATracking() : fallbackDirTracking;
+  if (dirTrack && dirTrack.validatedMonths.length > 0) {
+    const dirEntries: MonthEntry[] = dirTrack.validatedMonths.map((vm) => ({
+      id: vm.id,
+      label: vm.label,
+      cells: dirTrack.validatedCellsByMonthLabel[vm.label] ?? {},
+    }));
+    const dirSubCtx: KpiSubmittedTrackingContext = {
+      submittedMonthLabels: new Set(dirTrack.validatedMonths.map((vm) => vm.label)),
+      submittedCellsByMonthLabel: dirTrack.validatedCellsByMonthLabel,
+      year: 2026,
+    };
+    return computeKPIAchievement(personalKpi, dirTrack.validatedCellsByMonthLabel, dirEntries, dirSubCtx);
+  }
+  return null;
 }

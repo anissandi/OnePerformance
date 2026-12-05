@@ -1,6 +1,12 @@
 import { useState, useMemo, useEffect } from "react";
+import { useNavigate } from "react-router";
 import { CheckCircle2, Calendar, Users, ArrowRight } from "lucide-react";
-import { loadPersistedState } from "../../services/supabaseClient";
+import { useAuthStore, resolvePortalPathForRole, resolveEffectiveUserGrouping } from "../../store/authStore";
+import {
+  CYCLE_UPDATED_EVENT,
+  buildRoleScopedCycleHistoryCards,
+  refreshCycleArchivesFromBackend,
+} from "../../store/cycleStore";
 
 type Role = "hr" | "supervisor" | "employee";
 
@@ -12,6 +18,7 @@ interface GradeBar {
 
 interface CycleData {
   year: number;
+  status?: "Completed" | "In Progress";
   period: string;
   completedEmployees: number;
   employee: {
@@ -215,20 +222,28 @@ function HRView({ cycle }: { cycle: CycleData }) {
   );
 }
 
-function CycleCard({ cycle, role }: { cycle: CycleData; role: Role }) {
+function CycleCard({ cycle, role, onOpenDetail }: { cycle: CycleData; role: Role; onOpenDetail: (year: number) => void }) {
+  const isCompleted = cycle.status !== "In Progress";
   return (
     <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 space-y-4">
       {/* Top Row */}
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-4">
           <span className="text-2xl font-bold text-[#1A284F]">{cycle.year}</span>
-          <span className="rounded-full px-3 py-0.5 text-xs font-semibold border bg-green-50 text-green-700 border-green-200">
-            Completed
+          <span
+            className={`rounded-full px-3 py-0.5 text-xs font-semibold border ${
+              isCompleted
+                ? "bg-green-50 text-green-700 border-green-200"
+                : "bg-blue-50 text-blue-700 border-blue-200"
+            }`}
+          >
+            {isCompleted ? "Completed" : "In Progress"}
           </span>
         </div>
         <button
-          onClick={() => {}}
-          className="flex items-center gap-1.5 border border-gray-200 rounded-xl px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50 transition-colors font-medium flex-shrink-0"
+          type="button"
+          onClick={() => onOpenDetail(cycle.year)}
+          className="flex items-center gap-1.5 border border-gray-200 rounded-xl px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50 transition-colors font-medium flex-shrink-0 cursor-pointer"
         >
           {buttonLabelByRole[role]}
           <ArrowRight className="w-4 h-4" />
@@ -267,15 +282,53 @@ function CycleCard({ cycle, role }: { cycle: CycleData; role: Role }) {
   );
 }
 
-const YEAR_FILTERS = ["All", "2026"] as const;
-
 export function CycleHistory({ role = "employee" }: { role?: Role }) {
+  const { activeUser } = useAuthStore();
+  const navigate = useNavigate();
   const [yearFilter, setYearFilter] = useState<string>("All");
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    void refreshCycleArchivesFromBackend();
+    const bump = () => setTick((t) => t + 1);
+    window.addEventListener(CYCLE_UPDATED_EVENT, bump);
+    window.addEventListener("pa-db-hydrated", bump);
+    window.addEventListener("appraisal-updated", bump);
+    return () => {
+      window.removeEventListener(CYCLE_UPDATED_EVENT, bump);
+      window.removeEventListener("pa-db-hydrated", bump);
+      window.removeEventListener("appraisal-updated", bump);
+    };
+  }, []);
+
+  const liveCycles = useMemo<CycleData[]>(
+    () => buildRoleScopedCycleHistoryCards(activeUser),
+    [activeUser, tick],
+  );
+  const yearTabs = useMemo(
+    () => ["All", ...Array.from(new Set(liveCycles.map((c) => String(c.year))))],
+    [liveCycles],
+  );
 
   const filtered = useMemo(() => {
-    if (yearFilter === "All") return cycles;
-    return cycles.filter((c) => String(c.year) === yearFilter);
-  }, [yearFilter]);
+    if (yearFilter === "All") return liveCycles;
+    return liveCycles.filter((c) => String(c.year) === yearFilter);
+  }, [yearFilter, liveCycles]);
+
+  const handleOpenDetail = (yr: number) => {
+    const portal = resolvePortalPathForRole(
+      activeUser.role,
+      activeUser.position,
+      resolveEffectiveUserGrouping(activeUser),
+    );
+    if (role === "hr") {
+      navigate(`${portal}/summary?year=${yr}`);
+    } else if (role === "supervisor") {
+      navigate(`${portal}/monitoring/kpi?year=${yr}`);
+    } else {
+      navigate(`${portal}/profile?year=${yr}`);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gray-50 p-6 space-y-6">
@@ -287,7 +340,7 @@ export function CycleHistory({ role = "employee" }: { role?: Role }) {
 
       {/* Year Filter Tabs */}
       <div className="flex gap-1 bg-white border border-gray-100 shadow-sm rounded-xl p-1 w-fit">
-        {YEAR_FILTERS.map((yr) => (
+        {yearTabs.map((yr) => (
           <button
             key={yr}
             onClick={() => setYearFilter(yr)}
@@ -310,7 +363,7 @@ export function CycleHistory({ role = "employee" }: { role?: Role }) {
           </div>
         )}
         {filtered.map((cycle) => (
-          <CycleCard key={cycle.year} cycle={cycle} role={role} />
+          <CycleCard key={cycle.year} cycle={cycle} role={role} onOpenDetail={handleOpenDetail} />
         ))}
       </div>
     </div>

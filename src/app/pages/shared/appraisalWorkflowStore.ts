@@ -16,8 +16,11 @@ import {
   findHrUnitCheckerUserForCompany,
   getActiveUser,
   loadManagedUsers,
+  resolvePersonalFourStepProfile,
   resolveUserAllowedModules,
   shouldBypassCheckerForSubmission,
+  type ManagedUser,
+  type PersonalFourStepProfile,
   type WorkflowStageRole,
 } from "../../store/authStore";
 import { triggerApprovalTransactionNotification } from "../../store/notificationStore";
@@ -108,8 +111,149 @@ function workflowProgressScore(rec: WorkflowRecord): number {
   if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") return 15;
   if (a2 === "Approved" || a2.startsWith("Assessed")) return 40;
   if (a1 === "Approved" || a1.startsWith("Assessed")) return 30;
+  if (val === "Validated-ICF") return 25;
   if (chk && chk !== "Bypassed") return 20;
   return 10;
+}
+
+export interface FourStepEvaluatedState {
+  profile: PersonalFourStepProfile;
+  ownerUser?: ManagedUser;
+  isRev: boolean;
+  checkerDone: boolean;
+  a1Done: boolean;
+  a2Done: boolean;
+  validatorStepDone: boolean;
+  isFinalValidated: boolean;
+  activeStage: WorkflowStageRole | "validated" | "revision";
+}
+
+/**
+ * Mengevaluasi status tahapan pada modul 4-step (`KPI`, `SMART Goals`, `RCA`) secara deterministik
+ * berdasarkan profil role pengaju (`Director`, `GM`/`VGM`, atau standar) dan kompatibel dengan record in-flight lama.
+ */
+export function evaluateFourStepWorkflowState(
+  record: WorkflowRecord,
+  ownerOverride?: ManagedUser | null,
+  allUsers?: ManagedUser[],
+): FourStepEvaluatedState {
+  const users = allUsers ?? loadManagedUsers();
+  const normEmp = normalizeEmployeeId(record.employeeId);
+  const ownerUser =
+    ownerOverride ??
+    users.find(
+      (u) =>
+        normalizeEmployeeId(u.employeeId) === normEmp ||
+        u.employeeId.trim().toLowerCase() === String(record.employeeId ?? "").trim().toLowerCase(),
+    );
+  const profile = resolvePersonalFourStepProfile(ownerUser, record.module);
+  const chk = record.decisions.checker;
+  const a1 = record.decisions.approver1;
+  const a2 = record.decisions.approver2;
+  const val = record.decisions.validator;
+
+  const isRev = Boolean(
+    chk?.status === "Revision" ||
+      a1?.status === "Revision" ||
+      a2?.status === "Revision" ||
+      val?.status === "Revision",
+  );
+  const checkerDone = Boolean(
+    profile.bypassChecker || (chk && chk.status !== "Revision"),
+  );
+  const a1Done = Boolean(
+    a1 &&
+      (a1.status === "Approved" ||
+        a1.status.startsWith("Assessed") ||
+        a1.status === "Validated"),
+  );
+  const a2Done = Boolean(
+    (a2 &&
+      (a2.status === "Approved" ||
+        a2.status.startsWith("Assessed") ||
+        a2.status === "Validated" ||
+        a2.status === "Closed")) ||
+      (profile.sameAp1Ap2 && a1Done),
+  );
+  const validatorStepDone = Boolean(
+    (val && (val.status === "Validated" || val.status === "Validated-ICF")) ||
+      a2?.status === "Validated",
+  );
+  const isFinalValidated = Boolean(
+    !isRev && (val?.status === "Validated" || a2?.status === "Validated"),
+  );
+
+  if (isFinalValidated) {
+    return {
+      profile,
+      ownerUser,
+      isRev,
+      checkerDone,
+      a1Done,
+      a2Done,
+      validatorStepDone: true,
+      isFinalValidated: true,
+      activeStage: "validated",
+    };
+  }
+  if (isRev) {
+    return {
+      profile,
+      ownerUser,
+      isRev,
+      checkerDone,
+      a1Done,
+      a2Done,
+      validatorStepDone,
+      isFinalValidated: false,
+      activeStage: "revision",
+    };
+  }
+
+  for (const st of profile.orderedStages) {
+    if (st === "checker" && !checkerDone) {
+      return { profile, ownerUser, isRev, checkerDone, a1Done, a2Done, validatorStepDone, isFinalValidated: false, activeStage: "checker" };
+    }
+    if (st === "validator" && !validatorStepDone) {
+      return { profile, ownerUser, isRev, checkerDone, a1Done, a2Done, validatorStepDone, isFinalValidated: false, activeStage: "validator" };
+    }
+    if (st === "approver1" && !a1Done) {
+      return { profile, ownerUser, isRev, checkerDone, a1Done, a2Done, validatorStepDone, isFinalValidated: false, activeStage: "approver1" };
+    }
+    if (st === "approver2" && !a2Done) {
+      return { profile, ownerUser, isRev, checkerDone, a1Done, a2Done, validatorStepDone, isFinalValidated: false, activeStage: "approver2" };
+    }
+  }
+  return {
+    profile,
+    ownerUser,
+    isRev,
+    checkerDone,
+    a1Done,
+    a2Done,
+    validatorStepDone: true,
+    isFinalValidated: true,
+    activeStage: "validated",
+  };
+}
+
+/**
+ * Mengembalikan label status tampilan standar (`Pending-Check` / `Pending-Approver 1` / `Pending-Approver 2` / `Pending-Validate` / `Revision` / `Validated`)
+ * sesuai tahapan aktif yang sesungguhnya pada record 4-step.
+ */
+export function deriveFourStepDisplayStatus(
+  record?: WorkflowRecord | null,
+  ownerOverride?: ManagedUser | null,
+  allUsers?: ManagedUser[],
+): "Unsubmitted" | "Pending-Check" | "Pending-Approver 1" | "Pending-Approver 2" | "Pending-Validate" | "Revision" | "Validated" {
+  if (!record) return "Unsubmitted";
+  const evalState = evaluateFourStepWorkflowState(record, ownerOverride, allUsers);
+  if (evalState.activeStage === "validated") return "Validated";
+  if (evalState.activeStage === "revision") return "Revision";
+  if (evalState.activeStage === "checker") return "Pending-Check";
+  if (evalState.activeStage === "approver1") return "Pending-Approver 1";
+  if (evalState.activeStage === "approver2") return "Pending-Approver 2";
+  return "Pending-Validate";
 }
 
 /**
@@ -528,9 +672,20 @@ export function submitWorkflowModule(
   const normalizedDate = normalizeDateDDMMYYYY(date);
   const effectiveDate = normalizedDate === "—" ? formatTodayDDMMYYYY() : normalizedDate;
   const key = keyFor(employeeId, module, phase);
+  const allUsersForSubmit = loadManagedUsers();
+  const normEmp = normalizeEmployeeId(employeeId);
+  const submitOwner = allUsersForSubmit.find(
+    (u) =>
+      normalizeEmployeeId(u.employeeId) === normEmp ||
+      u.employeeId.trim().toLowerCase() === String(employeeId ?? "").trim().toLowerCase(),
+  );
+  const submitProfile =
+    module === "KPI" || module === "SMART Goals" || module === "RCA"
+      ? resolvePersonalFourStepProfile(submitOwner, module)
+      : null;
   const bypassChecker =
     (module === "KPI" || module === "SMART Goals" || module === "RCA") &&
-    shouldBypassCheckerForSubmission(employeeId);
+    (Boolean(submitProfile?.bypassChecker) || shouldBypassCheckerForSubmission(employeeId, allUsersForSubmit));
   const existing = loadWorkflowRecords().find((item) => item.key === key);
   const validatedMonths = existing?.validatedMonths ?? [];
   let submittedMonths: string[] | undefined;
@@ -550,7 +705,6 @@ export function submitWorkflowModule(
   const mergedEditedDiff = isResubmitEdit
     ? { ...(existing?.editedCellsDiff ?? {}), ...(options?.editedCellsDiff ?? {}) }
     : existing?.editedCellsDiff;
-  const normEmp = normalizeEmployeeId(employeeId);
   const mergedSubmittedCells =
     module === "KPI" && phase === "measurement"
       ? saveSubmittedKpiTrackingSnapshotMap(
@@ -677,29 +831,6 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
   const record: WorkflowRecord = existing ?? { ...alias, decisions: {}, assessments: {}, revisionHistory: [] };
   const isFourStep = alias.module === "KPI" || alias.module === "SMART Goals" || alias.module === "RCA";
   const effectiveDate = date && date !== "-" ? normalizeDateDDMMYYYY(date) : "-";
-  const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(alias.employeeId);
-  const checkerDone = Boolean(
-    bypassCheck ||
-      (record.decisions.checker && record.decisions.checker.status !== "Revision"),
-  );
-
-  let effectiveStage: WorkflowStageRole = alias.stage ?? alias.role;
-  if (isFourStep) {
-    if (
-      (activeUser.role === "HR Unit" || activeUser.isHrUnitChecker) &&
-      !checkerDone &&
-      alias.stage !== "approver2" &&
-      alias.stage !== "validator"
-    ) {
-      effectiveStage = "checker";
-    } else if (
-      canUserValidateHrIcf(activeUser) &&
-      alias.stage === "validator"
-    ) {
-      effectiveStage = "validator";
-    }
-  }
-
   const decisions: WorkflowRecord["decisions"] = { ...record.decisions };
   const assessments = { ...record.assessments };
   const allUsers = loadManagedUsers();
@@ -708,6 +839,37 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
       normalizeEmployeeId(u.employeeId) === alias.employeeId ||
       u.employeeId.trim().toLowerCase() === alias.employeeId.trim().toLowerCase(),
   );
+  const stateBefore = isFourStep ? evaluateFourStepWorkflowState(record, ownerUser, allUsers) : null;
+  const profile = stateBefore?.profile ?? null;
+  const checkerDone = Boolean(stateBefore?.checkerDone);
+
+  let effectiveStage: WorkflowStageRole = alias.stage ?? alias.role;
+  if (isFourStep && profile) {
+    if (profile.mode === "director_icf_only") {
+      effectiveStage = "validator";
+    } else if (profile.mode === "gm_vgm_icf_first") {
+      if (
+        canUserValidateHrIcf(activeUser) &&
+        (alias.stage === "validator" || !stateBefore?.validatorStepDone)
+      ) {
+        effectiveStage = "validator";
+      }
+    } else {
+      if (
+        (activeUser.role === "HR Unit" || activeUser.isHrUnitChecker) &&
+        !checkerDone &&
+        alias.stage !== "approver2" &&
+        alias.stage !== "validator"
+      ) {
+        effectiveStage = "checker";
+      } else if (
+        canUserValidateHrIcf(activeUser) &&
+        alias.stage === "validator"
+      ) {
+        effectiveStage = "validator";
+      }
+    }
+  }
   const resolvedCheckerName =
     activeUser.role === "HR Unit" || Boolean(activeUser.isHrUnitChecker)
       ? activeUser.name
@@ -759,9 +921,14 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
         date: effectiveDate !== "-" ? effectiveDate : formatTodayDDMMYYYY(),
       };
     }
-    delete decisions.approver2;
-    delete decisions.validator;
-    delete assessments.approver2;
+    if (!isFourStep || profile?.mode === "standard") {
+      delete decisions.approver2;
+      delete decisions.validator;
+      delete assessments.approver2;
+    } else if (!sameAp1Ap2 && a1Status === "Revision") {
+      delete decisions.approver2;
+      delete assessments.approver2;
+    }
     notifStatus = a1Status;
     notifRole = "approver1";
     if (sameAp1Ap2 && a1Status !== "Revision") {
@@ -801,11 +968,23 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
         date: effectiveDate !== "-" ? effectiveDate : formatTodayDDMMYYYY(),
       };
     }
-    delete decisions.validator;
+    if (profile?.mode === "standard") {
+      delete decisions.validator;
+    }
     notifStatus = a2Status;
     notifRole = "approver2";
   } else if (isFourStep && effectiveStage === "validator") {
-    const valStatus = status === "Revision" ? "Revision" : "Validated";
+    const isIntermediateIcf =
+      status !== "Revision" &&
+      profile?.mode === "gm_vgm_icf_first" &&
+      ((profile.orderedStages.includes("approver1") && !stateBefore?.a1Done) ||
+        (profile.orderedStages.includes("approver2") && !stateBefore?.a2Done));
+    const valStatus =
+      status === "Revision"
+        ? "Revision"
+        : isIntermediateIcf
+        ? "Validated-ICF"
+        : "Validated";
     decisions.validator = {
       status: valStatus,
       date: effectiveDate,
@@ -883,8 +1062,32 @@ export function saveWorkflowDecision(no: string, status: string, date: string, n
       ts: Date.now() + 1,
     });
   }
+  if (isFourStep && status !== "Revision") {
+    const afterEval = evaluateFourStepWorkflowState({ ...record, decisions }, ownerUser, allUsers);
+    if (afterEval.activeStage === "validated") {
+      if (decisions.validator && decisions.validator.status === "Validated-ICF") {
+        decisions.validator = {
+          ...decisions.validator,
+          status: "Validated",
+        };
+      } else if (!decisions.validator) {
+        decisions.validator = {
+          status: "Validated",
+          date: effectiveDate !== "-" ? effectiveDate : formatTodayDDMMYYYY(),
+          approverName: storedDecision?.approverName || activeUser.name,
+        };
+      }
+      if (profile?.mode === "gm_vgm_icf_first" && (effectiveStage === "approver1" || effectiveStage === "approver2")) {
+        notifStatus = "Validated";
+      }
+    }
+  }
   let validatedMonths = record.validatedMonths ?? [];
-  if (logStage === "validator" && storedDecision?.status === "Validated" && record.submittedMonths?.length) {
+  if (
+    status !== "Revision" &&
+    (decisions.validator?.status === "Validated" || decisions.approver2?.status === "Validated") &&
+    record.submittedMonths?.length
+  ) {
     validatedMonths = Array.from(new Set([...validatedMonths, ...record.submittedMonths]));
   }
   write({ ...record, decisions, assessments, revisionHistory, decisionLog, validatedMonths });
@@ -1036,28 +1239,21 @@ export function workflowRowStatus(row: ApprovalRow, role: ReviewerRole): Partial
   const stage: WorkflowStageRole = row.workflowStageForRow ?? alias?.stage ?? role;
 
   if (isFourStep) {
-    const bypassCheck = shouldBypassCheckerForSubmission(record.employeeId);
+    const evalState = evaluateFourStepWorkflowState(record);
+    const { profile, isRev, checkerDone, a1Done, a2Done, validatorStepDone, activeStage } = evalState;
     const chk = record.decisions.checker;
     const a1 = record.decisions.approver1;
     const a2 = record.decisions.approver2;
     const val = record.decisions.validator;
 
-    const isRev =
-      chk?.status === "Revision" ||
-      a1?.status === "Revision" ||
-      a2?.status === "Revision" ||
-      val?.status === "Revision";
-
-    const checkerDone = Boolean(bypassCheck || (chk && chk.status !== "Revision"));
-    const a1Done = Boolean(a1 && (a1.status === "Approved" || a1.status.startsWith("Assessed") || a1.status === "Validated"));
-    const a2Done = Boolean(a2 && (a2.status === "Approved" || a2.status.startsWith("Assessed") || a2.status === "Validated"));
-    const validatorDone = Boolean(val?.status === "Validated" || a2?.status === "Validated");
-
-    if (validatorDone) {
+    if (activeStage === "validated") {
       return {
         status: "Validated",
         submittedDate: record.submittedDate,
-        approvalDate: val?.date || a2?.date || a1?.date || chk?.date || "-",
+        approvalDate:
+          (profile.mode === "gm_vgm_icf_first"
+            ? a2?.date || a1?.date || val?.date
+            : val?.date || a2?.date || a1?.date || chk?.date) || "-",
       };
     }
 
@@ -1066,6 +1262,53 @@ export function workflowRowStatus(row: ApprovalRow, role: ReviewerRole): Partial
         status: "Revision",
         submittedDate: record.submittedDate,
         approvalDate: "-",
+      };
+    }
+
+    if (profile.mode === "director_icf_only") {
+      if (stage === "validator") {
+        return { status: "Pending", submittedDate: record.submittedDate, approvalDate: "-" };
+      }
+      return { status: "Pending-Validate", submittedDate: record.submittedDate, approvalDate: "-" };
+    }
+
+    if (profile.mode === "gm_vgm_icf_first") {
+      if (activeStage === "validator") {
+        if (stage === "validator") {
+          return { status: "Pending", submittedDate: record.submittedDate, approvalDate: "-" };
+        }
+        return { status: "Awaiting HR ICF Validate", submittedDate: record.submittedDate, approvalDate: "-" };
+      }
+      if (activeStage === "approver1") {
+        if (stage === "validator") {
+          return {
+            status: "Pending-Approver 1",
+            submittedDate: record.submittedDate,
+            approvalDate: val?.date || "-",
+          };
+        }
+        if (stage === "approver1") {
+          return { status: "Pending", submittedDate: record.submittedDate, approvalDate: "-" };
+        }
+        return { status: "Awaiting Approver 1", submittedDate: record.submittedDate, approvalDate: "-" };
+      }
+      if (activeStage === "approver2") {
+        if (stage === "validator" || stage === "approver1") {
+          return {
+            status: "Pending-Approver 2",
+            submittedDate: record.submittedDate,
+            approvalDate: (stage === "validator" ? val?.date : a1?.date) || val?.date || "-",
+          };
+        }
+        if (stage === "approver2") {
+          return { status: "Pending", submittedDate: record.submittedDate, approvalDate: "-" };
+        }
+        return { status: "Awaiting Approver 2", submittedDate: record.submittedDate, approvalDate: "-" };
+      }
+      return {
+        status: validatorStepDone ? "Validated" : "Pending-Validate",
+        submittedDate: record.submittedDate,
+        approvalDate: a2?.date || a1?.date || val?.date || "-",
       };
     }
 
@@ -1190,7 +1433,41 @@ export function getLiveUserModuleApprovals(includeManagerial = false): LiveModul
 
   const buildFourStep = (modLabel: string, modKey: string, phase: "setting" | "measurement"): LiveModuleApprovalData => {
     const rec = findBestWorkflowRecordForEmployee(allRecords, activeUser.employeeId, modKey, phase, "2026");
+    const profile = resolvePersonalFourStepProfile(activeUser, modKey);
     if (!rec) {
+      if (profile.mode === "director_icf_only") {
+        return {
+          module: modLabel,
+          overallStatus: "Pending",
+          steps: [
+            { label: "HR ICF Validate", description: "Validation by HR ICF", status: "pending" },
+          ],
+        };
+      }
+      if (profile.mode === "gm_vgm_icf_first") {
+        const pendingSteps: LiveApprovalStep[] = [
+          { label: "HR ICF Validate", description: "Initial validation by HR ICF", status: "pending" },
+        ];
+        if (profile.hasAp1) {
+          pendingSteps.push({
+            label: profile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1",
+            description: `Approval (${activeUser.regNoAp1 || "AP1"})`,
+            status: "pending",
+          });
+        }
+        if (profile.hasAp2 && !profile.sameAp1Ap2) {
+          pendingSteps.push({
+            label: "Approver 2",
+            description: `Second-level approval (${activeUser.regNoAp2 || "AP2"})`,
+            status: "pending",
+          });
+        }
+        return {
+          module: modLabel,
+          overallStatus: "Pending",
+          steps: pendingSteps,
+        };
+      }
       return {
         module: modLabel,
         overallStatus: "Pending",
@@ -1202,11 +1479,46 @@ export function getLiveUserModuleApprovals(includeManagerial = false): LiveModul
         ],
       };
     }
-    const a1Done = Boolean(rec.decisions.approver1 && (rec.decisions.approver1.status === "Approved" || rec.decisions.approver1.status.startsWith("Assessed") || rec.decisions.approver1.status === "Validated"));
-    const a2Done = Boolean(rec.decisions.approver2 && (rec.decisions.approver2.status === "Approved" || rec.decisions.approver2.status.startsWith("Assessed") || rec.decisions.approver2.status === "Validated"));
-    const valDone = Boolean(rec.decisions.validator?.status === "Validated" || rec.decisions.approver2?.status === "Validated");
-    const checkDone = Boolean(bypassCheck || a1Done || a2Done || (rec.decisions.checker && rec.decisions.checker.status !== "Revision"));
+    const evalState = evaluateFourStepWorkflowState(rec, activeUser);
+    const { checkerDone: checkDone, a1Done, a2Done, validatorStepDone, isFinalValidated: valDone, activeStage } = evalState;
     const overallStatus = valDone ? "Approved" : "In Progress";
+    if (profile.mode === "director_icf_only") {
+      return {
+        module: modLabel,
+        overallStatus,
+        steps: [
+          {
+            label: "HR ICF Validate",
+            description: "Validation by HR ICF",
+            status: valDone ? "completed" : "in_progress",
+          },
+        ],
+      };
+    }
+    if (profile.mode === "gm_vgm_icf_first") {
+      const steps: LiveApprovalStep[] = [
+        {
+          label: "HR ICF Validate",
+          description: "Initial validation by HR ICF",
+          status: validatorStepDone ? "completed" : "in_progress",
+        },
+      ];
+      if (profile.hasAp1) {
+        steps.push({
+          label: profile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1",
+          description: `Approval (${activeUser.regNoAp1 || "AP1"})`,
+          status: a1Done ? "completed" : activeStage === "approver1" ? "in_progress" : "pending",
+        });
+      }
+      if (profile.hasAp2 && !profile.sameAp1Ap2) {
+        steps.push({
+          label: "Approver 2",
+          description: `Second-level approval (${activeUser.regNoAp2 || "AP2"})`,
+          status: a2Done ? "completed" : activeStage === "approver2" ? "in_progress" : "pending",
+        });
+      }
+      return { module: modLabel, overallStatus, steps };
+    }
     return {
       module: modLabel,
       overallStatus,

@@ -416,6 +416,8 @@ function resolveEffectiveStageServer(scopeType, scopeName, rec, allUsers) {
   if (scopeType === "group") return "pending_validator";
   const checkedDone = Boolean(
     rec.checked ||
+      rec.hrValidated ||
+      rec.validatedBy ||
       rec.ap1Approved ||
       rec.ap2Approved ||
       rec.directorApproved ||
@@ -425,16 +427,17 @@ function resolveEffectiveStageServer(scopeType, scopeName, rec, allUsers) {
       rec.stage === "pending_validator",
   );
   if (!checkedDone) return "pending_checker";
-  if (rec.ap2Approved || rec.directorApproved || rec.stage === "pending_validator") return "pending_validator";
+  const hrValDone = Boolean(rec.hrValidated || rec.validatedBy);
+  if (!hrValDone) return "pending_validator";
   const owner = resolveUnitOwnerServer(scopeName, rec, allUsers);
   const ap1Ref = cleanApproverRef(owner?.regNoAp1);
   const ap2Ref = cleanApproverRef(owner?.regNoAp2);
   const sameAp = Boolean(ap1Ref && ap2Ref && ap1Ref.toLowerCase() === ap2Ref.toLowerCase());
-  if (rec.ap1Approved) return sameAp || !ap2Ref ? "pending_validator" : "pending_ap2";
-  if (rec.stage === "pending_ap2" && ap2Ref) return "pending_ap2";
-  if (ap1Ref) return "pending_ap1";
-  if (ap2Ref) return "pending_ap2";
-  return "pending_validator";
+  const ap1Done = Boolean(rec.ap1Approved || rec.directorApproved);
+  const ap2Done = Boolean(rec.ap2Approved || rec.directorApproved || (sameAp && ap1Done));
+  if (ap1Ref && !ap1Done) return "pending_ap1";
+  if (ap2Ref && !sameAp && !ap2Done) return "pending_ap2";
+  return "validated";
 }
 
 function resolveUnitOwnerServer(unitName, rec, allUsers) {
@@ -515,7 +518,15 @@ async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKe
 
   // 2. Cancel Submit -> kembali ke unsubmitted (hanya bila belum diproses approver)
   if (!nextRec?.submitted && nextStage === "unsubmitted") {
-    if (prevStage === "pending_ap1" || prevStage === "pending_ap2" || (scopeType === "unit" && prevStage === "pending_validator" && prevRec?.checked)) {
+    if (
+      prevRec?.checked ||
+      prevRec?.hrValidated ||
+      prevRec?.ap1Approved ||
+      prevRec?.ap2Approved ||
+      prevStage === "pending_ap1" ||
+      prevStage === "pending_ap2" ||
+      (scopeType === "unit" && prevStage === "pending_validator")
+    ) {
       return { ok: false, error: "Cancel Submit tidak diizinkan karena pengajuan sudah diproses oleh tahap sebelumnya." };
     }
     if (!cleanActorId) return { ok: true };
@@ -565,7 +576,7 @@ async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKe
     return { ok: true };
   }
 
-  // 4. Forward progression (Checked -> AP1 -> AP2 -> Validated)
+  // 4. Forward progression (Group: Submitted -> Validated; Unit: Checked -> HR ICF Validate -> AP1 -> AP2 -> Validated)
   if (prevStage === "pending_checker") {
     if (scopeType !== "unit" || !nextRec?.checked || nextRec?.approved) {
       return { ok: false, error: "Transisi dari tahap Checker tidak valid." };
@@ -577,7 +588,11 @@ async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKe
   }
 
   if (prevStage === "pending_ap1") {
-    if (scopeType !== "unit" || !nextRec?.ap1Approved || nextRec?.approved) {
+    if (
+      scopeType !== "unit" ||
+      !nextRec?.ap1Approved ||
+      (nextStage !== "pending_ap2" && nextStage !== "validated" && nextStage !== "pending_validator")
+    ) {
       return { ok: false, error: "Transisi dari tahap AP1 tidak valid." };
     }
     if (!canActOnPrevStage()) {
@@ -587,7 +602,11 @@ async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKe
   }
 
   if (prevStage === "pending_ap2") {
-    if (scopeType !== "unit" || !nextRec?.ap2Approved || nextRec?.approved) {
+    if (
+      scopeType !== "unit" ||
+      !nextRec?.ap2Approved ||
+      (nextStage !== "validated" && nextStage !== "pending_validator")
+    ) {
       return { ok: false, error: "Transisi dari tahap AP2 tidak valid." };
     }
     if (!canActOnPrevStage()) {
@@ -597,8 +616,16 @@ async function validateKpiBusinessStatusTransitionServer(cfg, stateKey, recordKe
   }
 
   if (prevStage === "pending_validator") {
-    if (nextStage !== "validated") {
+    if (scopeType === "group" && nextStage !== "validated") {
       return { ok: false, error: "Tahap HR ICF Validator hanya dapat menghasilkan status Validated atau Revision." };
+    }
+    if (
+      scopeType === "unit" &&
+      nextStage !== "pending_ap1" &&
+      nextStage !== "pending_ap2" &&
+      nextStage !== "validated"
+    ) {
+      return { ok: false, error: "Transisi HR ICF Validator pada KPI Unit tidak valid." };
     }
     if (!canActOnPrevStage()) {
       return { ok: false, error: "Aktor tidak memiliki kewenangan Approval Validate HR ICF." };

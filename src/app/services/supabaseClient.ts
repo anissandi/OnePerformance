@@ -2023,6 +2023,7 @@ function workflowStatusPriority(rec?: Record<string, unknown> | null): number {
   if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") return 15;
   if (a2 === "Approved" || a2.startsWith("Assessed")) return 40;
   if (a1 === "Approved" || a1.startsWith("Assessed")) return 30;
+  if (val === "Validated-ICF") return 25;
   if (chk && chk !== "Bypassed") return 20;
   return 10;
 }

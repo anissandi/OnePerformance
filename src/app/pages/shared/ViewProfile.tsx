@@ -9,9 +9,17 @@ import {
   ChevronRight, Award,
   BarChart2, Star, Activity, MessageSquare, Clock, CheckCircle2, ChevronDown, Users,
   StickyNote, UserCheck, Target, ClipboardCheck, Sparkles, Trash2, IdCard, Layers, GitBranch, ShieldCheck,
-  Pencil, X, Save, Upload,
+  Pencil, X, Save, Upload, KeyRound,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useLanguage } from "../../context/LangContext";
+import { ChangePasswordModal } from "../../components/ChangePasswordModal";
+import {
+  CYCLE_UPDATED_EVENT,
+  getAvailableAppraisalYears,
+  loadCycleManagementState,
+  loadEmployeeCycleArchive,
+} from "../../store/cycleStore";
 import { DatePickerID } from "../../components/DatePickerID";
 import { normalizeDateDDMMYYYY } from "../../utils/dateFormat";
 import {
@@ -393,9 +401,16 @@ type Tab = "overview" | "results";
 
 export function ViewProfile() {
   const { activeUser } = useAuthStore();
+  const { lang } = useLanguage();
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
   const [tab, setTab] = useRouteTab<Tab>(["overview", "results"], "overview");
   const [expandedModule, setExpandedModule] = useState<string | null>(null);
-  const [selectedYear, setSelectedYear] = useState<number>(CURRENT_YEAR);
+  const activeCycleYearNum = Number(loadCycleManagementState().activeCycleYear) || CURRENT_YEAR;
+  const availableYearsNum = useMemo(
+    () => getAvailableAppraisalYears().map((y) => Number(y)).filter(Number.isFinite),
+    [activeCycleYearNum],
+  );
+  const [selectedYear, setSelectedYear] = useState<number>(activeCycleYearNum);
   const [yearOpen, setYearOpen] = useState(false);
   const [tick, setTick] = useState(0);
   const [summaryNoteOpen, setSummaryNoteOpen] = useState(false);
@@ -510,12 +525,29 @@ export function ViewProfile() {
       window.removeEventListener(SCORE_WEIGHT_EVENT, onRefresh);
       window.removeEventListener(ACCESS_UPDATED_EVENT, onRefresh);
       window.removeEventListener(PROFILE_PHOTO_EVENT, onRefresh);
+      window.removeEventListener(CYCLE_UPDATED_EVENT, onRefresh);
       window.removeEventListener("storage", onRefresh);
     };
   }, []);
 
-  const isCurrent = selectedYear === CURRENT_YEAR;
-  const yearData = YEAR_DATA[selectedYear];
+  const isCurrent = selectedYear === activeCycleYearNum;
+  const archivedMe = useMemo(
+    () => (!isCurrent ? loadEmployeeCycleArchive(selectedYear, activeUser.employeeId) : undefined),
+    [isCurrent, selectedYear, activeUser.employeeId, tick],
+  );
+  const yearData: YearRecord = archivedMe
+    ? {
+        score: archivedMe.totalScore,
+        grade: archivedMe.grade,
+        isFinal: true,
+        lastUpdated: "Archived",
+        modulesApproved: archivedMe.modulesCompletedCount,
+        modulesTotal: archivedMe.modulesTotalCount,
+        kpiScore: archivedMe.kpiScore,
+        kpiGrade: archivedMe.kpiScore > 0 ? resolveGradeForScore(archivedMe.kpiScore, activeUser.company) : "N/A",
+        summaryNotes: [],
+      }
+    : YEAR_DATA[selectedYear] ?? YEAR_DATA[2026];
 
   // Live 2026 KPI score — same computation as My Appraisal page
   // Inject live KPI score into 2026 module results
@@ -586,10 +618,28 @@ export function ViewProfile() {
     return base.map((m) => {
       const weight = resolveWeight(m.weightIndicatorKey, m.weight);
       if (!isCurrent) {
+        const archScore =
+          m.module === "KPI"
+            ? archivedMe?.kpiScore ?? m.score
+            : m.module === "SMART Goals"
+            ? archivedMe?.smartGoalsScore ?? m.score
+            : m.module === "Appraisal Form"
+            ? archivedMe?.appraisalFormScore ?? m.score
+            : m.module === "Project Outside Job Scope"
+            ? archivedMe?.projectScore ?? m.score
+            : m.module === "Managerial Skill"
+            ? archivedMe?.managerialSkillScore ?? m.score
+            : m.module === "Management Interview"
+            ? archivedMe?.managementInterviewScore ?? m.score
+            : m.score;
+        const archGrade = archScore <= 0 ? "N/A" : resolveGradeForScore(archScore, activeUser.company);
         return {
           ...m,
+          score: archScore,
+          grade: archGrade,
+          status: "approved" as const,
           weight,
-          weightedScore: parseFloat(((m.score * weight) / 100).toFixed(2)),
+          weightedScore: parseFloat(((archScore * weight) / 100).toFixed(2)),
         };
       }
       let score = 0;
@@ -1029,15 +1079,15 @@ export function ViewProfile() {
               </button>
               {yearOpen && (
                 <div className="absolute right-0 top-full mt-1 bg-white rounded-xl shadow-xl border border-gray-100 py-1 z-50 min-w-[140px]">
-                  {AVAILABLE_YEARS.map((yr) => (
+                  {(availableYearsNum.length > 0 ? availableYearsNum : AVAILABLE_YEARS).map((yr) => (
                     <button
                       key={yr}
                       onClick={() => { setSelectedYear(yr); setYearOpen(false); setExpandedModule(null); }}
                       className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-semibold hover:bg-gray-50 transition-colors ${selectedYear === yr ? "text-[#1A284F]" : "text-gray-600"}`}
                     >
                       <span>{yr}</span>
-                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${yr === CURRENT_YEAR ? "bg-amber-100 text-amber-600" : "bg-green-100 text-green-600"}`}>
-                        {yr === CURRENT_YEAR ? "Current" : "Final"}
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${yr === activeCycleYearNum ? "bg-amber-100 text-amber-600" : "bg-green-100 text-green-600"}`}>
+                        {yr === activeCycleYearNum ? "Current" : "Final"}
                       </span>
                     </button>
                   ))}
@@ -1091,17 +1141,40 @@ export function ViewProfile() {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={openEditProfileModal}
-                  title="Edit Foto Profile, No. Handphone, Email, dan Tanggal Masuk"
-                  className="ml-auto inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-amber-50/80 hover:bg-amber-100/90 border border-amber-200/90 shadow-xs hover:shadow transition-all cursor-pointer group/editbtn shrink-0"
-                >
-                  <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs transition-transform group-hover/editbtn:scale-105">
-                    <Pencil className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-xs font-bold text-[#1A284F]">Edit Profile</span>
-                </button>
+                <div className="ml-auto flex items-center gap-2.5 flex-wrap shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setChangePwdOpen(true)}
+                    title={lang === "EN" ? "Change account password" : "Ganti password akun"}
+                    className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-indigo-50/85 hover:bg-indigo-100/90 border border-indigo-200/90 shadow-xs hover:shadow transition-all cursor-pointer group/pwdbtn"
+                  >
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#1A284F] to-[#2d4a8f] text-white flex items-center justify-center shadow-xs transition-transform group-hover/pwdbtn:scale-105">
+                      <KeyRound className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="text-xs font-bold text-[#1A284F]">
+                      {lang === "EN" ? "Change Password" : "Ganti Password"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openEditProfileModal}
+                    title="Edit Foto Profile, No. Handphone, Email, dan Tanggal Masuk"
+                    className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-amber-50/80 hover:bg-amber-100/90 border border-amber-200/90 shadow-xs hover:shadow transition-all cursor-pointer group/editbtn"
+                  >
+                    <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs transition-transform group-hover/editbtn:scale-105">
+                      <Pencil className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="text-xs font-bold text-[#1A284F]">Edit Profile</span>
+                  </button>
+                </div>
+              </div>
+              {changePwdOpen && (
+                <ChangePasswordModal
+                  user={activeUser}
+                  onClose={() => setChangePwdOpen(false)}
+                />
+              )}
+              <div>
               </div>
             </div>
           </div>

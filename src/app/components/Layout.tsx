@@ -5,6 +5,7 @@ import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { LangProvider } from "../context/LangContext";
 import { AppFrame } from "./AppFrame";
+import { AppraisalCycleYearShell } from "./AppraisalCycleYearShell";
 import { ApproverLoginReminderModal } from "./ApproverLoginReminderModal";
 import { evaluateRecurringThreeDayApproverReminders } from "../store/approverReminderStore";
 import { syncNotificationsFromBackendRealtime } from "../store/notificationStore";
@@ -214,7 +215,9 @@ export function AppLayout() {
               onToggleSidebar={handleToggleSidebar}
             />}>
         <div key={activeUser.employeeId} className="contents">
-          <Outlet />
+          <AppraisalCycleYearShell>
+            <Outlet />
+          </AppraisalCycleYearShell>
         </div>
         <ApproverLoginReminderModal />
       </AppFrame>

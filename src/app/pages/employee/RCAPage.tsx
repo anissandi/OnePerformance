@@ -10,7 +10,7 @@ import { DatePickerID } from "../../components/DatePickerID";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
 import { ApproverNotesHistory } from "../../components/ApproverNotesHistory";
 import { getActiveUser } from "../../store/authStore";
-import { loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
+import { deriveFourStepDisplayStatus, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../../utils/dateFormat";
 import { getKpiTrackingRcaCandidates, toIdShortPeriode } from "./KPIPage";
 import {
@@ -1759,23 +1759,14 @@ export function RCAPage() {
     let wfDerivedStatus: ApprovalStatus | null = null;
     let wfLastDate = "—";
     if (wfRec) {
-      if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
-        wfDerivedStatus = "Revision";
-      } else if (val === "Validated" || a2 === "Validated") {
-        wfDerivedStatus = "Validated";
-        wfLastDate = wfRec.decisions.validator?.date || wfRec.decisions.approver2?.date || "—";
-      } else if (a2 === "Approved" || a2.startsWith("Assessed")) {
-        wfDerivedStatus = "Pending-Validate";
-        wfLastDate = wfRec.decisions.approver2?.date || "—";
-      } else if (a1 === "Approved" || a1.startsWith("Assessed")) {
-        wfDerivedStatus = "Pending-Approver 2";
-        wfLastDate = wfRec.decisions.approver1?.date || "—";
-      } else if (chk && chk !== "Revision") {
-        wfDerivedStatus = "Pending-Approver 1";
-        wfLastDate = wfRec.decisions.checker?.date || "—";
-      } else {
-        wfDerivedStatus = "Pending-Check";
-      }
+      const disp = deriveFourStepDisplayStatus(wfRec, activeUser);
+      wfDerivedStatus = disp === "Unsubmitted" ? "Pending-Check" : disp;
+      wfLastDate =
+        wfRec.decisions.approver2?.date ||
+        wfRec.decisions.approver1?.date ||
+        wfRec.decisions.validator?.date ||
+        wfRec.decisions.checker?.date ||
+        "—";
     }
 
     const nextOpen: RCARow[] = [];
@@ -1986,23 +1977,14 @@ export function AppraisalRCASection({ employeeId }: { employeeId?: string } = {}
       let wfDerivedStatus: ApprovalStatus | null = null;
       let wfLastDate = "—";
       if (wfRec) {
-        if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
-          wfDerivedStatus = "Revision";
-        } else if (val === "Validated" || a2 === "Validated") {
-          wfDerivedStatus = "Validated";
-          wfLastDate = wfRec.decisions.validator?.date || wfRec.decisions.approver2?.date || "—";
-        } else if (a2 === "Approved" || a2.startsWith("Assessed")) {
-          wfDerivedStatus = "Pending-Validate";
-          wfLastDate = wfRec.decisions.approver2?.date || "—";
-        } else if (a1 === "Approved" || a1.startsWith("Assessed")) {
-          wfDerivedStatus = "Pending-Approver 2";
-          wfLastDate = wfRec.decisions.approver1?.date || "—";
-        } else if (chk && chk !== "Revision") {
-          wfDerivedStatus = "Pending-Approver 1";
-          wfLastDate = wfRec.decisions.checker?.date || "—";
-        } else {
-          wfDerivedStatus = "Pending-Check";
-        }
+        const disp = deriveFourStepDisplayStatus(wfRec);
+        wfDerivedStatus = disp === "Unsubmitted" ? "Pending-Check" : disp;
+        wfLastDate =
+          wfRec.decisions.approver2?.date ||
+          wfRec.decisions.approver1?.date ||
+          wfRec.decisions.validator?.date ||
+          wfRec.decisions.checker?.date ||
+          "—";
       }
 
       const built: RCARow[] = stored.map((s, idx) => {

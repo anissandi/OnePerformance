@@ -21,7 +21,7 @@ import {
   shouldBypassCheckerForSubmission,
   useAuthStore,
 } from "../../store/authStore";
-import { getLiveUserModuleApprovals, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
+import { evaluateFourStepWorkflowState, getLiveUserModuleApprovals, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../../utils/dateFormat";
 import { getLiveTransactionalEmployeeById } from "../../data/mockEmployees";
 import { buildLiveCycleStepsFromActivation, getActiveAppraisalYear } from "../hr/ModuleActivation";
@@ -41,6 +41,15 @@ import { loadGroupSoyApprovals, resolveGroupSoyRoleForUser, SOY_EVENT } from "..
 import { loadPersistedState } from "../../services/supabaseClient";
 import { getPendingTargetEditRequestsForViewer, KPI_TARGET_EDIT_EVENT } from "../../store/kpiTargetEditStore";
 import { getGroupCompaniesForUnit, isDirectorRoleOrGrouping } from "../../store/authStore";
+import {
+  canViewerApproveKpiUnitStage,
+  canViewerCheckKpiUnit,
+  canViewerValidateKpiBusiness,
+  parseKpiBusinessSettingScopeKey,
+  resolveEffectiveKpiBusinessStage,
+  type KpiBusinessPhase,
+  type KpiBusinessStatusRecord,
+} from "../../store/kpiBusinessWorkflowStore";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -189,119 +198,107 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
     }));
   }, [activeUser, allUsers, tick]);
 
-  // Task Approval KPI Business: Checker Khusus -> Director (untuk KPI Unit) -> HR ICF (Validate)
+  // Task Approval KPI Business:
+  // - KPI Group: Submitted -> HR ICF Validate -> Done
+  // - KPI Unit: Submitted -> Approval Check KPI Business -> HR ICF Validate -> AP1 -> AP2 -> Done
   const kpiBusinessItems = useMemo<PendingItem[]>(() => {
     const out: PendingItem[] = [];
-    const statusMap = loadPersistedState<Record<string, { submitted?: boolean; checked?: boolean; stage?: string; directorApproved?: boolean; approved?: boolean; companyUnit?: string; submittedDate?: string; submittedBy?: string }>>("pa_kpi_business_status_v1", {});
-    const isDir = isDirectorRoleOrGrouping(activeUser);
-    const isVal = canUserValidateHrIcf(activeUser);
-    const isBizChecker = Boolean(activeUser.isKpiBusinessChecker);
-    const checkerScopes = (activeUser.kpiBusinessCheckerUnits ?? []).filter(Boolean);
-    const dirUnits = isDir ? getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits) : [];
+    const sources: Array<{ phase: KpiBusinessPhase; map: Record<string, KpiBusinessStatusRecord> }> = [
+      {
+        phase: "setting",
+        map: loadPersistedState<Record<string, KpiBusinessStatusRecord>>("pa_kpi_business_status_v1", {}),
+      },
+      {
+        phase: "measurement",
+        map: loadPersistedState<Record<string, KpiBusinessStatusRecord>>("pa_kpi_business_tracking_status_v1", {}),
+      },
+    ];
+    for (const { phase, map } of sources) {
+      const phaseTag = phase === "setting" ? "Setting" : "Tracking";
+      for (const [scopeKey, st] of Object.entries(map)) {
+        if (!st?.submitted || st.approved) continue;
+        const { scopeType, scopeName } = parseKpiBusinessSettingScopeKey(scopeKey);
+        const effStage = resolveEffectiveKpiBusinessStage(scopeType, scopeName, st, allUsers);
+        if (effStage === "unsubmitted" || effStage === "validated" || effStage === "revision") continue;
 
-    for (const [scopeKey, st] of Object.entries(statusMap)) {
-      if (!st?.submitted || st.approved) continue;
-      const awaitingChecker =
-        !st.directorApproved &&
-        (st.stage === "pending_checker" || (st.checked === false && st.stage !== "revision"));
-      if (scopeKey.startsWith("unit-")) {
-        const unitName = st.companyUnit || scopeKey.replace(/^unit-/, "");
-        const canCheckThisUnit =
-          isBizChecker && (checkerScopes.length === 0 || checkerScopes.some((s) => s === unitName));
-        if (awaitingChecker) {
-          if (canCheckThisUnit) {
+        if (scopeType === "group") {
+          if (effStage === "pending_validator" && canViewerValidateKpiBusiness(activeUser, phase, allUsers)) {
             out.push({
-              id: `kpibiz-chk-${scopeKey}`,
+              id: `kpibiz-${phase}-grp-${scopeKey}`,
               employeeId: "-",
-              employeeName: `KPI (Unit) — ${unitName}`,
-              position: `Disubmit oleh ${st.submittedBy || "GM"}`,
-              unit: unitName,
-              division: "-",
-              module: "KPI" as Module,
-              phase: "setting" as const,
-              submissionType: "KPI Business — KPI (Unit)",
-              actionNeeded: "Check",
-              submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
-              notes: `Pengajuan KPI (Unit) ${unitName} menunggu pemeriksaan (Checked) oleh Checker KPI Business.`,
-              urgent: false,
-            });
-          }
-        } else if (isDir && !st.directorApproved && dirUnits.includes(unitName)) {
-          out.push({
-            id: `kpibiz-dir-${scopeKey}`,
-            employeeId: "-",
-            employeeName: `KPI (Unit) — ${unitName}`,
-            position: `Disubmit oleh ${st.submittedBy || "GM"}`,
-            unit: unitName,
-            division: "-",
-            module: "KPI" as Module,
-            phase: "setting" as const,
-            submissionType: "KPI Business — KPI (Unit)",
-            actionNeeded: "Approve",
-            submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
-            notes: `Pengajuan KPI (Unit) ${unitName} menunggu persetujuan (Approve) Director.`,
-            urgent: false,
-          });
-        } else if (isVal && st.directorApproved) {
-          out.push({
-            id: `kpibiz-val-${scopeKey}`,
-            employeeId: "-",
-            employeeName: `KPI (Unit) — ${unitName}`,
-            position: `Approved by Director · Penyusun: ${st.submittedBy || "GM"}`,
-            unit: unitName,
-            division: "-",
-            module: "KPI" as Module,
-            phase: "setting" as const,
-            submissionType: "KPI Business — KPI (Unit)",
-            actionNeeded: "Review & Validate",
-            submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
-            notes: `KPI (Unit) ${unitName} telah disetujui Director dan menunggu Validate HR ICF.`,
-            urgent: false,
-          });
-        }
-      } else if (scopeKey.startsWith("corporate-")) {
-        const groupLabel = scopeKey.replace(/^corporate-/, "") || "RSUP Group";
-        const canCheckGroup =
-          isBizChecker && (checkerScopes.length === 0 || checkerScopes.includes("KPI Group"));
-        if (awaitingChecker) {
-          if (canCheckGroup) {
-            out.push({
-              id: `kpibiz-chk-${scopeKey}`,
-              employeeId: "-",
-              employeeName: `KPI (Group) — ${groupLabel}`,
-              position: `Disubmit oleh ${st.submittedBy || "Director"}`,
+              employeeName: `KPI (Group) — ${scopeName}`,
+              position: `Disubmit oleh ${st.submittedBy || "Director"} (${phaseTag})`,
               unit: st.companyUnit || "PT RSUP (Industry)",
               division: "-",
               module: "KPI" as Module,
-              phase: "setting" as const,
-              submissionType: "KPI Business — KPI (Group)",
-              actionNeeded: "Check",
+              phase,
+              submissionType: `KPI Business — KPI (Group) ${phaseTag}`,
+              actionNeeded: "Review & Validate",
               submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
-              notes: `Pengajuan KPI (Group) ${groupLabel} menunggu pemeriksaan (Checked) oleh Checker KPI Business.`,
+              notes: `Pengajuan KPI (Group) ${scopeName} (${phaseTag}) menunggu validasi (Validate) HR ICF.`,
               urgent: false,
             });
           }
-        } else if (isVal) {
-          out.push({
-            id: `kpibiz-grp-${scopeKey}`,
-            employeeId: "-",
-            employeeName: `KPI (Group) — ${groupLabel}`,
-            position: `Checked · Penyusun: ${st.submittedBy || "Director"}`,
-            unit: st.companyUnit || "PT RSUP (Industry)",
-            division: "-",
-            module: "KPI" as Module,
-            phase: "setting" as const,
-            submissionType: "KPI Business — KPI (Group)",
-            actionNeeded: "Review & Validate",
-            submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
-            notes: `Pengajuan KPI (Group) ${groupLabel} telah diperiksa Checker dan menunggu validasi (Validate) HR ICF.`,
-            urgent: false,
-          });
+        } else {
+          const unitName = st.companyUnit || scopeName;
+          if (effStage === "pending_checker" && canViewerCheckKpiUnit(activeUser, unitName, phase, allUsers)) {
+            out.push({
+              id: `kpibiz-${phase}-chk-${scopeKey}`,
+              employeeId: "-",
+              employeeName: `KPI (Unit) — ${unitName}`,
+              position: `Disubmit oleh ${st.submittedBy || "GM"} (${phaseTag})`,
+              unit: unitName,
+              division: "-",
+              module: "KPI" as Module,
+              phase,
+              submissionType: `KPI Business — KPI (Unit) ${phaseTag}`,
+              actionNeeded: "Check",
+              submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
+              notes: `Pengajuan KPI (Unit) ${unitName} (${phaseTag}) menunggu pemeriksaan Approval Check KPI Business.`,
+              urgent: false,
+            });
+          } else if (effStage === "pending_validator" && canViewerValidateKpiBusiness(activeUser, phase, allUsers)) {
+            out.push({
+              id: `kpibiz-${phase}-val-${scopeKey}`,
+              employeeId: "-",
+              employeeName: `KPI (Unit) — ${unitName}`,
+              position: `Checked · Penyusun: ${st.submittedBy || "GM"} (${phaseTag})`,
+              unit: unitName,
+              division: "-",
+              module: "KPI" as Module,
+              phase,
+              submissionType: `KPI Business — KPI (Unit) ${phaseTag}`,
+              actionNeeded: "Review & Validate",
+              submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
+              notes: `KPI (Unit) ${unitName} (${phaseTag}) telah diperiksa Checker dan menunggu HR ICF Validate.`,
+              urgent: false,
+            });
+          } else if (
+            (effStage === "pending_ap1" && canViewerApproveKpiUnitStage(activeUser, unitName, "ap1", st, phase, allUsers)) ||
+            (effStage === "pending_ap2" && canViewerApproveKpiUnitStage(activeUser, unitName, "ap2", st, phase, allUsers))
+          ) {
+            const apLabel = effStage === "pending_ap1" ? "AP1" : "AP2";
+            out.push({
+              id: `kpibiz-${phase}-${apLabel.toLowerCase()}-${scopeKey}`,
+              employeeId: "-",
+              employeeName: `KPI (Unit) — ${unitName}`,
+              position: `HR ICF Validated · Penyusun: ${st.submittedBy || "GM"} (${phaseTag})`,
+              unit: unitName,
+              division: "-",
+              module: "KPI" as Module,
+              phase,
+              submissionType: `KPI Business — KPI (Unit) ${phaseTag}`,
+              actionNeeded: "Approve",
+              submittedDate: st.submittedDate || formatTodayDDMMYYYY(),
+              notes: `Pengajuan KPI (Unit) ${unitName} (${phaseTag}) menunggu persetujuan ${apLabel}.`,
+              urgent: false,
+            });
+          }
         }
       }
     }
     return out;
-  }, [activeUser, tick]);
+  }, [activeUser, allUsers, tick]);
 
   // Task Approval Open Lock (khusus HR ICF / Administrator)
   const openLockItems = useMemo<PendingItem[]>(() => {
@@ -1469,33 +1466,26 @@ export function SupervisorDashboard() {
     for (const soyRec of Object.values(loadGroupSoyApprovals())) {
       if (soyRec.status === "Pending" && resolveGroupSoyRoleForUser(activeUser, soyRec.unitName, false)) return true;
     }
-    const bizMap = loadPersistedState<Record<string, { submitted?: boolean; checked?: boolean; stage?: string; directorApproved?: boolean; approved?: boolean; companyUnit?: string }>>("pa_kpi_business_status_v1", {});
-    const isBizChecker = Boolean(activeUser.isKpiBusinessChecker);
-    const bizCheckerScopes = (activeUser.kpiBusinessCheckerUnits ?? []).filter(Boolean);
-    for (const [sk, st] of Object.entries(bizMap)) {
-      if (!st?.submitted || st.approved) continue;
-      const awaitingChk = !st.directorApproved && (st.stage === "pending_checker" || (st.checked === false && st.stage !== "revision"));
-      if (sk.startsWith("unit-")) {
-        const uName = st.companyUnit || sk.replace(/^unit-/, "");
-        if (awaitingChk) {
-          if (isBizChecker && (bizCheckerScopes.length === 0 || bizCheckerScopes.includes(uName))) return true;
-          continue;
+    const bizSources: Array<{ phase: KpiBusinessPhase; map: Record<string, KpiBusinessStatusRecord> }> = [
+      { phase: "setting", map: loadPersistedState<Record<string, KpiBusinessStatusRecord>>("pa_kpi_business_status_v1", {}) },
+      { phase: "measurement", map: loadPersistedState<Record<string, KpiBusinessStatusRecord>>("pa_kpi_business_tracking_status_v1", {}) },
+    ];
+    for (const { phase, map } of bizSources) {
+      for (const [sk, st] of Object.entries(map)) {
+        if (!st?.submitted || st.approved) continue;
+        const { scopeType, scopeName } = parseKpiBusinessSettingScopeKey(sk);
+        const effStage = resolveEffectiveKpiBusinessStage(scopeType, scopeName, st, allUsers);
+        if (scopeType === "group") {
+          if (effStage === "pending_validator" && canViewerValidateKpiBusiness(activeUser, phase, allUsers)) return true;
+        } else {
+          const uName = st.companyUnit || scopeName;
+          if (effStage === "pending_checker" && canViewerCheckKpiUnit(activeUser, uName, phase, allUsers)) return true;
+          if (effStage === "pending_validator" && canViewerValidateKpiBusiness(activeUser, phase, allUsers)) return true;
+          if (effStage === "pending_ap1" && canViewerApproveKpiUnitStage(activeUser, uName, "ap1", st, phase, allUsers)) return true;
+          if (effStage === "pending_ap2" && canViewerApproveKpiUnitStage(activeUser, uName, "ap2", st, phase, allUsers)) return true;
         }
-        if (isDir && !st.directorApproved && getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits).includes(uName)) return true;
-        if (isVal && st.directorApproved) return true;
-      } else if (sk.startsWith("corporate-")) {
-        if (awaitingChk) {
-          if (isBizChecker && (bizCheckerScopes.length === 0 || bizCheckerScopes.includes("KPI Group"))) return true;
-          continue;
-        }
-        if (isVal) return true;
       }
     }
-    const checkerBypassIds = new Set(
-      allUsers
-        .filter((u) => u.role === "HR Unit" || Boolean(u.isHrUnitChecker))
-        .map((u) => normalizeEmployeeId(u.employeeId)),
-    );
     const workflows = loadWorkflowRecords();
     for (const wf of workflows) {
       const chk = wf.decisions.checker?.status ?? "";
@@ -1504,20 +1494,24 @@ export function SupervisorDashboard() {
       const val = wf.decisions.validator?.status ?? "";
       if (chk === "Revision" || a1 === "Revision" || a2 === "Revision" || val === "Revision") continue;
       const isFour = wf.module === "KPI" || wf.module === "SMART Goals" || wf.module === "RCA";
-      const chkDone = Boolean(checkerBypassIds.has(normalizeEmployeeId(wf.employeeId)) || (chk && chk !== "Revision"));
-      const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-      const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-      const valDone = Boolean(val === "Validated" || a2 === "Validated");
-      if (isFour && valDone) continue;
-      if (!isFour && a2Done) continue;
-      const stage = resolveWorkflowStageForTarget(activeUser, wf.employeeId, wf.module, { checkerDone: chkDone, a1Done, a2Done, validatorDone: valDone }, allUsers);
-      if (!stage) continue;
       if (isFour) {
-        if (!chkDone && stage === "checker") return true;
-        if (chkDone && !a1Done && stage === "approver1") return true;
-        if (chkDone && a1Done && !a2Done && stage === "approver2") return true;
-        if (chkDone && a1Done && a2Done && !valDone && stage === "validator") return true;
+        const ev = evaluateFourStepWorkflowState(wf, undefined, allUsers);
+        if (ev.activeStage === "validated" || ev.activeStage === "revision") continue;
+        const stage = resolveWorkflowStageForTarget(
+          activeUser,
+          wf.employeeId,
+          wf.module,
+          { checkerDone: ev.checkerDone, a1Done: ev.a1Done, a2Done: ev.a2Done, validatorDone: ev.validatorStepDone },
+          allUsers,
+          wf.phase,
+        );
+        if (stage && stage === ev.activeStage) return true;
       } else {
+        const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
+        const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
+        if (a2Done) continue;
+        const stage = resolveWorkflowStageForTarget(activeUser, wf.employeeId, wf.module, { a1Done, a2Done }, allUsers, wf.phase);
+        if (!stage) continue;
         if (!a1Done && stage === "approver1") return true;
         if (a1Done && !a2Done && stage === "approver2") return true;
       }

@@ -13,6 +13,7 @@ import { KpiTrackingEditReviewDrawer } from "../../components/KpiTrackingEditRev
 import { TargetEditRequestsSection } from "../../components/TargetEditRequestsSection";
 import { loadSubmittedGoals } from "../shared/smartGoalsStore";
 import { applyOverrides, resolveDynamicApprovalRowsForUser, saveOverride } from "../shared/approvalsStore";
+import { workflowRowStatus } from "../shared/appraisalWorkflowStore";
 import { saveRCAApprovalDecision } from "../shared/rcaApprovalStore";
 import { feedbackApprovalRows, refreshFeedbackSubmissionsFromBackend } from "../shared/interDepartmentFeedbackStore";
 import { projectApprovalRows } from "../../store/projectStore";
@@ -561,7 +562,9 @@ function ApprovalsTable({
       uiHistoryStatus = decisionStatus;
     }
     saveOverride(row.no, decisionStatus, todayStr, note);
-    onDataChange(data.map((r) => r.no === row.no ? { ...r, status: uiHistoryStatus, approvalDate: todayStr } : r));
+    const resolvedAfter = workflowRowStatus(row, effectiveRole);
+    const finalUiStatus = resolvedAfter?.status ?? uiHistoryStatus;
+    onDataChange(data.map((r) => r.no === row.no ? { ...r, status: finalUiStatus, approvalDate: todayStr } : r));
     if (row.type === "RCA" && (stage === "approver1" || stage === "approver2")) {
       saveRCAApprovalDecision({
         approverName: activeUser.name || "Approver",

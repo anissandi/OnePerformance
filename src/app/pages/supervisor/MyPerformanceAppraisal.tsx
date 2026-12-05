@@ -1,6 +1,7 @@
 import { resolveGradeForScore } from "../shared/scoringWeightStore";
 // @refresh reset
 import { useAppraisalRevision } from "../shared/useAppraisalRevision";
+import { getAvailableAppraisalYears, loadCycleManagementState, loadEmployeeCycleArchive } from "../../store/cycleStore";
 import React, { useState, useEffect } from "react";
 import { useRouteTab } from "../../utils/useRouteTab";
 import { TrendingUp, Lightbulb, ClipboardList, SearchCode, ChevronDown, ChevronUp, FolderKanban, CheckCircle2, AlertTriangle, Clock, XCircle, Activity, Lock, Target, ListChecks, ShieldCheck, ShieldX, MessageCircle, ArrowLeftRight, Paperclip, Download, FileText, Eye, X, Check } from "lucide-react";
@@ -2472,11 +2473,11 @@ function _LegacyInterDeptFeedbackTabUnused() {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-const YEARS = ["2026"];
-
 export function SupervisorMyPerformanceAppraisal() {
   const revision = useAppraisalRevision();
   const { activeUser, allowedModules } = useAuthStore();
+  const activeCycleYr = loadCycleManagementState().activeCycleYear || "2026";
+  const yearList = getAvailableAppraisalYears();
   const visibleTabs = TABS.filter((t) => {
     if (t.id === "KPI" || t.id === "RCA") return allowedModules.includes("KPI (Setting/Measurement)");
     if (t.id === "SMART Goals") return allowedModules.includes("SMART Goals (Setting/Measurement)");
@@ -2488,7 +2489,8 @@ export function SupervisorMyPerformanceAppraisal() {
     return true;
   });
   const [activeTab, setActiveTab] = useRouteTab<Tab>(TABS.map((t) => t.id), "KPI");
-  const [selectedYear, setSelectedYear] = useState("2026");
+  const [selectedYear, setSelectedYear] = useState(activeCycleYr);
+  const archivedMe = selectedYear !== activeCycleYr ? loadEmployeeCycleArchive(selectedYear, activeUser.employeeId) : undefined;
   const userInitials = activeUser.name
     .split(" ")
     .filter((w) => /^[A-Za-z]/.test(w))
@@ -2513,16 +2515,24 @@ export function SupervisorMyPerformanceAppraisal() {
               onChange={(e) => setSelectedYear(e.target.value)}
               className="text-sm font-medium text-gray-700 bg-transparent border-none outline-none cursor-pointer pr-1"
             >
-              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+              {yearList.map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
-          {selectedYear === "2026" ? (
+          {selectedYear === activeCycleYr ? (
             <div className="px-4 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 font-medium text-sm rounded-full">In Progress</div>
           ) : (
             <div className="px-4 py-1.5 bg-green-50 text-green-700 border border-green-200 font-medium text-sm rounded-full">Done</div>
           )}
         </div>
       </div>
+
+      {archivedMe && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-3.5 text-xs text-emerald-900 flex items-center justify-between flex-wrap gap-2">
+          <span>
+            Menampilkan <strong>Arsip Histori Tahun {selectedYear}</strong> — Total Score: <strong>{archivedMe.totalScore.toFixed(1)}%</strong> · Grade <strong>{archivedMe.grade}</strong> ({archivedMe.modulesCompletedCount}/{archivedMe.modulesTotalCount} modul selesai).
+          </span>
+        </div>
+      )}
 
       {/* Identity Card */}
       <div className="bg-white rounded-2xl border border-gray-100 shadow-sm px-6 py-4 flex items-center gap-4 flex-wrap">

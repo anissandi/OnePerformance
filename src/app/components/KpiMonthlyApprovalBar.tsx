@@ -1,4 +1,5 @@
 import {
+  evaluateFourStepWorkflowState,
   getKpiMonthStatuses,
   loadWorkflowRecords,
   normalizeEmployeeId,
@@ -33,12 +34,11 @@ export function getKpiMonthVisuals(employeeId: string): KpiMonthVisual[] {
   );
   let stage: string | undefined;
   if (rec) {
-    const d = rec.decisions;
-    const ok = (s?: string) => Boolean(s && s !== "Revision");
-    if (!ok(d.checker?.status)) stage = "Check";
-    else if (!ok(d.approver1?.status)) stage = "Approver 1";
-    else if (!ok(d.approver2?.status)) stage = "Approver 2";
-    else if (d.validator?.status !== "Validated") stage = "Validate";
+    const ev = evaluateFourStepWorkflowState(rec);
+    if (ev.activeStage === "checker") stage = "Check";
+    else if (ev.activeStage === "approver1") stage = "Approver 1";
+    else if (ev.activeStage === "approver2") stage = "Approver 2";
+    else if (ev.activeStage === "validator") stage = "Validate";
   }
   return getKpiMonthStatuses(employeeId).map((m) => {
     if (m.state === "not_submitted" && tracked.has(m.label)) return { label: m.label, state: "draft" };

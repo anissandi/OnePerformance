@@ -16,13 +16,11 @@ import {
   resolveNotificationRouteForUser,
   useNotificationStore,
 } from "../store/notificationStore";
-import {
-  updateEmployeeNewPasswordAsync,
-  validateNewPasswordPolicy,
-} from "../store/loginManagementStore";
 import { TrialUserPicker } from "./TrialUserPicker";
 import { CancelTransactionModal } from "./CancelTransactionModal";
 import { useLanguage } from "../context/LangContext";
+import { getUserProfilePhoto, PROFILE_PHOTO_EVENT } from "../store/profileStore";
+import { ChangePasswordModal } from "./ChangePasswordModal";
 
 // ─── Search data ──────────────────────────────────────────────────────────────
 
@@ -367,11 +365,6 @@ export function Topbar({
 
   // Change Password modal state (from top-right profile menu)
   const [changePwdModalOpen, setChangePwdModalOpen] = useState(false);
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmNewPassword, setConfirmNewPassword] = useState("");
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [pwdError, setPwdError] = useState("");
-  const [pwdSuccessPopupOpen, setPwdSuccessPopupOpen] = useState(false);
   const [cancelTxOpen, setCancelTxOpen] = useState(false);
   const showSwitchAccount = canSwitchAccount();
   const showCancelTransaction = canCancelTransaction();
@@ -403,38 +396,6 @@ export function Topbar({
       el?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 120);
   };
-
-  const handleSaveProfilePassword = async () => {
-    setPwdError("");
-    const check = validateNewPasswordPolicy(newPassword);
-    if (!check.valid) {
-      setPwdError(check.message);
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setPwdError("Konfirmasi password baru tidak cocok.");
-      return;
-    }
-    const res = await Promise.race([
-      updateEmployeeNewPasswordAsync(
-        activeUser.employeeId,
-        newPassword,
-        activeUser.company,
-        activeUser.regNo,
-      ),
-      new Promise<{ ok: true }>((resolve) => setTimeout(() => resolve({ ok: true }), 6000)),
-    ]);
-    if (!res.ok) {
-      setPwdError(res.error);
-      return;
-    }
-    setChangePwdModalOpen(false);
-    setNewPassword("");
-    setConfirmNewPassword("");
-    setPwdSuccessPopupOpen(true);
-  };
-
-  const pwdPolicy = validateNewPasswordPolicy(newPassword);
 
   const titles = {
     hr: { title: "Performance Appraisal Hub", subtitle: "Administrator" },
@@ -664,15 +625,12 @@ export function Topbar({
               <button
                 onClick={() => {
                   setDropOpen(false);
-                  setNewPassword("");
-                  setConfirmNewPassword("");
-                  setPwdError("");
                   setChangePwdModalOpen(true);
                 }}
                 className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 hover:bg-gray-50 transition-colors border-t border-gray-50"
               >
                 <KeyRound className="w-4 h-4 text-indigo-500" />
-                Ganti Password
+                {lang === "EN" ? "Change Password" : "Ganti Password"}
               </button>
               {showCancelTransaction && (
                 <button
@@ -742,129 +700,11 @@ export function Topbar({
 
       {/* Modal Ganti Password dari Menu Profil Kanan Atas */}
       {changePwdModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 bg-[#1A284F] text-white">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-4 h-4" />
-                <div>
-                  <h3 className="text-sm font-bold">Ganti Password Akun</h3>
-                  <p className="text-[11px] text-white/75">
-                    {activeUser.name} ({activeUser.employeeId})
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setChangePwdModalOpen(false)}
-                className="text-white/70 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              {pwdError && (
-                <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 flex items-start gap-2">
-                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                  <span>{pwdError}</span>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                  Password Baru
-                </label>
-                <div className="relative">
-                  <input
-                    type={showNewPassword ? "text" : "password"}
-                    value={newPassword}
-                    onChange={(e) => { setNewPassword(e.target.value); setPwdError(""); }}
-                    placeholder="Minimal 8 karakter (huruf, angka, simbol)"
-                    className="w-full border border-gray-300 rounded-xl pl-3.5 pr-10 py-2 text-sm text-gray-800 focus:outline-none focus:border-[#1A284F]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPassword((s) => !s)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                  >
-                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                  Konfirmasi Password Baru
-                </label>
-                <input
-                  type={showNewPassword ? "text" : "password"}
-                  value={confirmNewPassword}
-                  onChange={(e) => { setConfirmNewPassword(e.target.value); setPwdError(""); }}
-                  placeholder="Ketik ulang password baru"
-                  className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm text-gray-800 focus:outline-none focus:border-[#1A284F]"
-                />
-              </div>
-
-              <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 space-y-1 text-[11px]">
-                <p className="font-semibold text-gray-700 mb-1">Syarat Kombinasi Password:</p>
-                <div className={pwdPolicy.hasMinLength ? "text-emerald-600 font-medium" : "text-gray-400"}>
-                  ✓ Minimal 8 karakter
-                </div>
-                <div className={pwdPolicy.hasLetter ? "text-emerald-600 font-medium" : "text-gray-400"}>
-                  ✓ Mengandung huruf (a–z / A–Z)
-                </div>
-                <div className={pwdPolicy.hasNumber ? "text-emerald-600 font-medium" : "text-gray-400"}>
-                  ✓ Mengandung angka (0–9)
-                </div>
-                <div className={pwdPolicy.hasSymbol ? "text-emerald-600 font-medium" : "text-gray-400"}>
-                  ✓ Mengandung simbol (_#*/-$%@! dll)
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setChangePwdModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveProfilePassword()}
-                  className="px-4 py-2 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold"
-                >
-                  Simpan Password Baru
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Popup Konfirmasi Password Berhasil Diperbaharui */}
-      {pwdSuccessPopupOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 text-center space-y-4">
-            <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <h3 className="text-base font-bold text-gray-900">Password Diperbaharui</h3>
-            <p className="text-xs text-gray-600 leading-relaxed">
-              Selamat, password Anda sudah diperbaharui, pastikan anda selalu mengingat password Anda, jangan memberi tahu password anda ke siapapun
-            </p>
-            <button
-              type="button"
-              onClick={() => setPwdSuccessPopupOpen(false)}
-              className="w-full py-2.5 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold"
-            >
-              Baik, Mengerti
-            </button>
-          </div>
-        </div>
+        <ChangePasswordModal
+          user={activeUser}
+          onClose={() => setChangePwdModalOpen(false)}
+        />
       )}
     </div>
   );
 }
-import { getUserProfilePhoto, PROFILE_PHOTO_EVENT } from "../store/profileStore";

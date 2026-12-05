@@ -857,7 +857,7 @@ function EditModal({
                   className="rounded border-gray-300"
                 />
                 <span>
-                  <strong>Approval Check KPI Business (KPI Group &amp; KPI Unit)</strong> (Checker khusus KPI Unit pada Setting &amp; Tracking sebelum masuk ke Approver AP1/AP2 — otomatis memunculkan submenu KPI Business di /approvals/settings/kpi)
+                  <strong>Approval Check KPI Business (KPI Group &amp; KPI Unit)</strong> (Checker khusus KPI Unit pada Setting &amp; Tracking sebelum masuk ke HR ICF Validate lalu Approver AP1/AP2 — otomatis memunculkan submenu KPI Business di /approvals/settings/kpi)
                 </span>
               </label>
             </div>
@@ -916,7 +916,7 @@ function EditModal({
                   placeholder="— Pilih Unit Usaha —"
                 />
                 <p className="text-[11px] text-gray-500">
-                  User ini memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> untuk <strong>KPI Unit (Setting &amp; Tracking)</strong> pada menu <strong>/approvals/settings/kpi</strong> sebelum diteruskan ke Approver AP1/AP2 lalu HR ICF Validate.
+                  User ini memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> untuk <strong>KPI Unit (Setting &amp; Tracking)</strong> pada menu <strong>/approvals/settings/kpi</strong> sebelum diteruskan ke HR ICF Validate lalu Approver AP1/AP2.
                 </p>
               </div>
             )}
