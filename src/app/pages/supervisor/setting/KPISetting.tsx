@@ -3,15 +3,23 @@ import React, { useState, useEffect, useRef } from "react";
 import { useBlocker } from "react-router";
 import { useRouteTab } from "../../../utils/useRouteTab";
 import {
+  getFilteredMasterCascadingForGroup,
+  getFilteredMasterScopesForGroup,
   loadMasterKpi,
   loadMasterKpiFormats,
   MASTER_KPI_FORMATS_KEY,
   MASTER_KPI_FORMATS_UPDATED_EVENT,
   MASTER_KPI_UPDATED_EVENT,
   resolveSyncedBusinessKpiItems,
+  sortAlphaId,
   syncBidirectionalBusinessKpiScope,
   type MasterKpiStore,
 } from "../../hr/settings/masterKpiStore";
+import {
+  MASTER_COMPANY_UPDATED_EVENT,
+  resolveMasterGroupNameForUnit,
+} from "../../hr/settings/masterCompanyStore";
+import { useSelectedAppraisalYear } from "../../../components/appraisalYearContext";
 import {
   canEditOrTrackRsupSectionA,
   canViewerSeeConfidentialNetProfit,
@@ -75,7 +83,7 @@ import {
 import { ModuleApprovalStatusBar } from "../../../components/ModuleApprovalStatusBar";
 import { ApproverNotesHistory } from "../../../components/ApproverNotesHistory";
 import { formatTodayDDMMYYYY } from "../../../utils/dateFormat";
-import { AlertCircle, Eye, Send, CheckCircle2, Edit3, Plus, Trash2, X, FileEdit, UserCircle2, Paperclip, Lock, Layers, Download, FileSpreadsheet, FileText, ArrowUp, ArrowDown, RotateCcw } from "lucide-react";
+import { AlertCircle, Eye, Send, CheckCircle2, Edit3, Plus, Trash2, X, FileEdit, UserCircle2, Paperclip, Lock, Layers, Download, FileSpreadsheet, FileText, ArrowUp, ArrowDown, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { CopyKpiFromSourceModal } from "./CopyKpiFromSourceModal";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "../../../components/EvidenceViewerModal";
@@ -962,10 +970,14 @@ function useMasterKpi(): MasterKpiStore {
     const refresh = () => setMaster(loadMasterKpi());
     window.addEventListener("storage", refresh);
     window.addEventListener(MASTER_KPI_UPDATED_EVENT, refresh);
+    window.addEventListener(MASTER_COMPANY_UPDATED_EVENT, refresh);
+    window.addEventListener("pa-auth-updated", refresh);
     window.addEventListener("pa-db-hydrated", refresh);
     return () => {
       window.removeEventListener("storage", refresh);
       window.removeEventListener(MASTER_KPI_UPDATED_EVENT, refresh);
+      window.removeEventListener(MASTER_COMPANY_UPDATED_EVENT, refresh);
+      window.removeEventListener("pa-auth-updated", refresh);
       window.removeEventListener("pa-db-hydrated", refresh);
     };
   }, []);
@@ -6155,20 +6167,47 @@ function ScopeCheckboxField({ options, value, onChange, hideLabel }: {
   hideLabel?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const ref = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+        setSearch("");
+      }
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, [open]);
 
+  const mergedSortedOptions = React.useMemo(() => {
+    const byLower = new Map<string, string>();
+    for (const opt of options) {
+      const clean = String(opt ?? "").trim();
+      if (clean && !byLower.has(clean.toLowerCase())) {
+        byLower.set(clean.toLowerCase(), clean);
+      }
+    }
+    for (const sel of value) {
+      const clean = String(sel ?? "").trim();
+      if (clean && !byLower.has(clean.toLowerCase())) {
+        byLower.set(clean.toLowerCase(), clean);
+      }
+    }
+    return Array.from(byLower.values()).sort(sortAlphaId);
+  }, [options, value]);
+
+  const filteredOptions = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return mergedSortedOptions;
+    return mergedSortedOptions.filter((opt) => opt.toLowerCase().includes(q));
+  }, [mergedSortedOptions, search]);
+
   const toggle = (opt: string) => {
     const next = value.includes(opt) ? value.filter(v => v !== opt) : [...value, opt];
-    onChange(next);
+    onChange([...next].sort(sortAlphaId));
   };
 
   const displayLabel = value.length === 0
@@ -6189,18 +6228,37 @@ function ScopeCheckboxField({ options, value, onChange, hideLabel }: {
         <svg className={`w-3.5 h-3.5 shrink-0 text-gray-400 transition-transform ${open ? "rotate-180" : ""}`} viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 10.94l3.71-3.71a.75.75 0 111.06 1.06l-4.24 4.24a.75.75 0 01-1.06 0L5.21 8.27a.75.75 0 01.02-1.06z" clipRule="evenodd"/></svg>
       </button>
       {open && (
-        <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-white border border-gray-200 rounded-xl shadow-lg max-h-52 overflow-y-auto">
-          {options.map(opt => (
-            <label key={opt} className="flex items-center gap-2.5 px-3 py-2 hover:bg-blue-50 cursor-pointer text-sm text-gray-700 select-none">
+        <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-white border border-gray-200 rounded-xl shadow-lg overflow-hidden min-w-[200px]">
+          <div className="px-2.5 py-2 border-b border-gray-100 bg-slate-50/50">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="checkbox"
-                checked={value.includes(opt)}
-                onChange={() => toggle(opt)}
-                className="w-3.5 h-3.5 rounded accent-[#1A284F] cursor-pointer"
+                autoFocus
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari scope..."
+                className="w-full text-xs pl-7 pr-2.5 py-1.5 border border-gray-200 rounded-lg bg-white outline-none focus:border-blue-400"
               />
-              <span className="leading-tight">{opt}</span>
-            </label>
-          ))}
+            </div>
+          </div>
+          <div className="max-h-48 overflow-y-auto py-1">
+            {filteredOptions.length === 0 ? (
+              <p className="text-xs text-gray-400 text-center py-3">Scope tidak ditemukan</p>
+            ) : (
+              filteredOptions.map((opt) => (
+                <label key={opt} className="flex items-center gap-2.5 px-3 py-2 hover:bg-blue-50 cursor-pointer text-sm text-gray-700 select-none">
+                  <input
+                    type="checkbox"
+                    checked={value.includes(opt)}
+                    onChange={() => toggle(opt)}
+                    className="w-3.5 h-3.5 rounded accent-[#1A284F] cursor-pointer shrink-0"
+                  />
+                  <span className="leading-tight">{opt}</span>
+                </label>
+              ))
+            )}
+          </div>
         </div>
       )}
       {value.length > 0 && (
@@ -6248,7 +6306,7 @@ function CascadingDropdownRow({
 
   const filtered = allRoles.filter(r =>
     r.label.toLowerCase().includes(search.toLowerCase())
-  );
+  ).sort((a, b) => sortAlphaId(a.label, b.label));
 
   return (
     <div className="flex items-start gap-2" ref={ref}>
@@ -6356,6 +6414,7 @@ export function AddCorporateKPIModal({
   onClose,
   existingItems = [],
   sectionLabel = "Business",
+  companyGroup,
   hideScope = false,
   hideCascading = false,
   editingItem,
@@ -6366,6 +6425,7 @@ export function AddCorporateKPIModal({
   onClose: () => void;
   existingItems?: KPISetting[];
   sectionLabel?: string;
+  companyGroup?: string;
   hideScope?: boolean;
   hideCascading?: boolean;
   editingItem?: KPISetting | null;
@@ -6377,6 +6437,21 @@ export function AddCorporateKPIModal({
   const corpPeriodeTrackingRef = useRef<HTMLDivElement | null>(null);
   const master = useMasterKpi();
   const activeActor = getActiveUser();
+  const effectiveCompanyGroup = React.useMemo(
+    () =>
+      companyGroup
+        ? resolveMasterGroupNameForUnit(companyGroup)
+        : resolveMasterGroupNameForUnit(activeActor.company),
+    [companyGroup, activeActor.company],
+  );
+  const groupScopeOptions = React.useMemo(
+    () => getFilteredMasterScopesForGroup(effectiveCompanyGroup, master),
+    [effectiveCompanyGroup, master],
+  );
+  const groupCascadingRoles = React.useMemo(
+    () => getFilteredMasterCascadingForGroup(effectiveCompanyGroup, master),
+    [effectiveCompanyGroup, master],
+  );
   const corpFormulaOpts = master.formula?.length ? master.formula : FORMULA_OPTIONS;
   const corpPolaritasOpts = master.polaritas?.length
     ? master.polaritas.map((v) => ({ value: v as Polaritas, label: v }))
@@ -7149,7 +7224,7 @@ export function AddCorporateKPIModal({
                 </Field>
                 {!hideScope && (
                   <ScopeCheckboxField
-                    options={master.scope}
+                    options={groupScopeOptions}
                     value={form.scope ? form.scope.split(", ").filter(Boolean) : []}
                     onChange={(vals) => set("scope", vals.join(", "))}
                   />
@@ -7373,13 +7448,27 @@ export function AddCorporateKPIModal({
                   CC: { bg: "#ccfbf1", border: "#5eead4", color: "#134e4a", pill: "#99f6e4", pillText: "#134e4a" },
                 };
                 const DESC: Record<string, string> = { FC: "Full Cascading", PC: "Partial Cascading", CC: "Contributing Cascading" };
-                const cascRoles = master.cascading.map(c => ({ key: c.value, label: c.description || c.value }));
                 const cmap = form.cascadingMap ?? {};
+                const cascRoleMap = new Map<string, { key: string; label: string }>();
+                for (const c of groupCascadingRoles) {
+                  cascRoleMap.set(c.value, { key: c.value, label: c.description || c.value });
+                }
+                for (const [k, v] of Object.entries(cmap)) {
+                  if (v && !cascRoleMap.has(k)) {
+                    cascRoleMap.set(k, { key: k, label: k });
+                  }
+                }
+                const cascRoles = Array.from(cascRoleMap.values()).sort((a, b) => sortAlphaId(a.label, b.label));
 
                 return (
                   <div className="flex flex-col gap-2 pt-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-wide text-gray-500">CASCADING</span>
+                      {effectiveCompanyGroup && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-[10px] font-semibold text-indigo-700">
+                          {effectiveCompanyGroup}
+                        </span>
+                      )}
                       <div className="flex-1 h-px bg-gray-200" />
                     </div>
                     <p className="text-[11px] text-gray-400 -mt-0.5">Pilih Cascading type untuk setiap role. Satu role hanya bisa memiliki satu type.</p>
@@ -7983,7 +8072,9 @@ export function KPISettingTable({
   onRenameSection,
   onUpdateSectionMeta,
   displayControls,
+  toolbarExtra,
   toolbarRightExtra,
+  isPreviewMode = false,
   lockSectionADefault = false,
   directorSectionATargetOnly = false,
   maskConfidentialNetProfit = false,
@@ -7997,7 +8088,9 @@ export function KPISettingTable({
   onBatchUpdateItems?: (nextItems: KPISetting[]) => void;
   hideCascading?: boolean;
   displayControls?: React.ReactNode;
+  toolbarExtra?: React.ReactNode;
   toolbarRightExtra?: React.ReactNode;
+  isPreviewMode?: boolean;
   lockSectionADefault?: boolean;
   directorSectionATargetOnly?: boolean;
   maskConfidentialNetProfit?: boolean;
@@ -8606,7 +8699,7 @@ export function KPISettingTable({
   return (
     <>
     <div ref={tableWrapRef} className="flex flex-col rounded-xl border border-gray-200 shadow-sm overflow-hidden bg-white">
-      {displayControls && (
+      {(displayControls || toolbarExtra || toolbarRightExtra || (editable && onUpdateItem)) && (
         <div className="flex items-center justify-between gap-3 px-4 py-2 bg-gray-50 border-b border-gray-200 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             {editable && onUpdateItem ? (
@@ -8649,12 +8742,17 @@ export function KPISettingTable({
                   </div>
                 )}
               </>
+            ) : isPreviewMode ? (
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
+                <Eye className="w-3.5 h-3.5" /> Preview Mode
+              </span>
             ) : (
               <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 bg-gray-100 border border-gray-200 px-2.5 py-1 rounded-full">
                 <Eye className="w-3.5 h-3.5" /> View Mode
               </span>
             )}
             {displayControls}
+            {toolbarExtra}
           </div>
           {toolbarRightExtra && (
             <div className="flex items-center gap-2 flex-wrap ml-auto">
@@ -8962,7 +9060,9 @@ function CascadingTypePanel({
   onToggle: (key: string, checked: boolean) => void;
 }) {
   const [search, setSearch] = React.useState("");
-  const filtered = roles.filter((r) => r.label.toLowerCase().includes(search.toLowerCase()));
+  const filtered = roles
+    .filter((r) => r.label.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => sortAlphaId(a.label, b.label));
   return (
     <div className="flex flex-col gap-1 min-w-0">
       <input
@@ -9000,8 +9100,9 @@ function CascadingTypePanel({
   );
 }
 
-export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onDeleteItem, onAddClick, onSubmit, onExport, onImport, submitted = false, hideCascading = false, hideScope = false, kpiApproved = false, targetEditApproved = false, onEditTargetRequest, sectionCascadeMap, onSectionCascadeChange, parentSectionCascadeMap, editedSectionBobots, onSectionBobotChange, toolbarExtra, toolbarRightExtra, onRenameSection, onUpdateSectionMeta, canSubmitKpi, submitBlockReasons, displayControls, onOpenSubSectionModal }: {
+export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onDeleteItem, onAddClick, onSubmit, onExport, onDownloadTemplate, onImport, submitted = false, hideCascading = false, hideScope = false, companyGroup, kpiApproved = false, targetEditApproved = false, onEditTargetRequest, sectionCascadeMap, onSectionCascadeChange, parentSectionCascadeMap, editedSectionBobots, onSectionBobotChange, toolbarExtra, toolbarRightExtra, onRenameSection, onUpdateSectionMeta, canSubmitKpi, submitBlockReasons, displayControls, onOpenSubSectionModal }: {
   hideScope?: boolean;
+  companyGroup?: string;
   toolbarExtra?: React.ReactNode;
   toolbarRightExtra?: React.ReactNode;
   onRenameSection?: (oldSec: string, newSec: string) => void;
@@ -9016,6 +9117,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
   onAddClick?: () => void;
   onSubmit?: () => void;
   onExport?: () => void;
+  onDownloadTemplate?: () => void;
   onImport?: (file: File) => void;
   submitted?: boolean;
   hideCascading?: boolean;
@@ -9260,7 +9362,25 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
     { key: "gmGhs",           label: "GM GHS"        },
   ];
   // Dynamic roles from master KPI cascading (for KPIs added via modal)
-  const masterCascRoles = master.cascading.map(c => ({ key: c.value, label: c.description || c.value }));
+  const filteredScopesForTable = React.useMemo(
+    () => getFilteredMasterScopesForGroup(companyGroup, master),
+    [companyGroup, master],
+  );
+  const masterCascRoles = React.useMemo(
+    () =>
+      getFilteredMasterCascadingForGroup(companyGroup, master).map((c) => ({
+        key: c.value,
+        label: c.description || c.value,
+      })),
+    [companyGroup, master],
+  );
+  const allMasterCascRoleLabelMap = React.useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of master.cascading) {
+      m.set(c.value, c.description || c.value);
+    }
+    return m;
+  }, [master.cascading]);
   const hasCascadedRows = items.some(i => !!i._cascadeType);
   const cascadingWidth = COLS.slice(15).reduce((s, c) => s + c.w, 0) + 80;
   const showAksi = !previewMode && !kpiApproved && !submitted && Boolean(onUpdateItem || onDeleteItem);
@@ -9291,9 +9411,9 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
       {/* ── Toolbar ── */}
       <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-gray-50 border-b border-gray-200 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
-          {!hideCascading && previewMode
+          {previewMode
             ? <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
-                <Eye className="w-3.5 h-3.5" /> Preview Mode — CASCADING columns hidden
+                <Eye className="w-3.5 h-3.5" /> {hideCascading ? "Preview Mode" : "Preview Mode — CASCADING columns hidden"}
               </span>
             : (!kpiApproved && !submitted) && (
               onUpdateItem ? (
@@ -9362,18 +9482,17 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
             </button>
           )}
           {toolbarRightExtra}
-          {!hideCascading && (
-            <button
-              onClick={() => { setPreviewMode((p) => !p); if (!previewMode) { setEditingRowId(null); setDraft(null); } }}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                previewMode
-                  ? "bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs"
-                  : "bg-amber-50 border border-amber-300 text-amber-700 hover:bg-amber-100"
-              }`}>
-              <Eye className="w-3.5 h-3.5" />
-              {previewMode ? (submitted || kpiApproved ? "Back" : "Back to Edit") : "Preview"}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => { setPreviewMode((p) => !p); if (!previewMode) { setEditingRowId(null); setDraft(null); } }}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              previewMode
+                ? "bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs"
+                : "bg-amber-50 border border-amber-300 text-amber-700 hover:bg-amber-100"
+            }`}>
+            <Eye className="w-3.5 h-3.5" />
+            {previewMode ? (submitted || kpiApproved ? "Back" : "Back to Edit") : "Preview"}
+          </button>
           {!submitted && onSubmit && (
             <SubmitKpiGateButton
               canSubmit={effectiveCanSubmit}
@@ -9382,7 +9501,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
               size="sm"
             />
           )}
-          {onExport && <ExportImportButton onExport={onExport} onImport={onImport} size="sm" />}
+          {onExport && <ExportImportButton onExport={onExport} onDownloadTemplate={onDownloadTemplate} onImport={onImport} size="sm" />}
         </div>
       </div>
     <DualScrollTableContainer className="border-0 rounded-none shadow-none bg-white">
@@ -9816,7 +9935,7 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                         {isEditing && isFieldEditable("scope")
                           ? <ScopeCheckboxField
                               hideLabel
-                              options={master.scope.length ? master.scope : []}
+                              options={filteredScopesForTable}
                               value={row.scope ? row.scope.split(", ").filter(Boolean) : []}
                               onChange={(vals) => setDraftField({ scope: vals.join(", ") })}
                             />
@@ -9990,14 +10109,19 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                       </td>
                       {/* Cascading columns — inverted: sub-columns = type (FC/PC/CC), cells = role names */}
                       {!previewMode && !hideCascading && (() => {
-                        const hasCascMap = row.cascadingMap && Object.keys(row.cascadingMap).length > 0;
-                        const activeRoleFields = hasCascMap
-                          ? masterCascRoles
-                          : LEGACY_CASC_ROLE_FIELDS;
-                        const getRoleValue = (key: string) =>
-                          hasCascMap
-                            ? (row.cascadingMap?.[key] ?? "")
-                            : ((row as unknown as Record<string, unknown>)[key] as string) ?? "";
+                        const rawCmap = row.cascadingMap ?? {};
+                        const hasCascMapEntries = Object.values(rawCmap).some((v) => Boolean(v));
+                        const editRoleMap = new Map<string, { key: string; label: string }>();
+                        for (const r of masterCascRoles) {
+                          editRoleMap.set(r.key, r);
+                        }
+                        for (const [k, v] of Object.entries(rawCmap)) {
+                          if (v && !editRoleMap.has(k)) {
+                            editRoleMap.set(k, { key: k, label: allMasterCascRoleLabelMap.get(k) || k });
+                          }
+                        }
+                        const editableRoles = Array.from(editRoleMap.values()).sort((a, b) => sortAlphaId(a.label, b.label));
+                        const getRoleValue = (key: string) => rawCmap[key] ?? "";
                         return isEditing ? (
                           // Edit mode: one cell per type (FC/PC/CC) with search + checkbox list
                           <>
@@ -10005,15 +10129,11 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                               <td key={type} className="border border-gray-200 py-2 px-1.5 align-top bg-blue-50/20" style={{ minWidth: 130 }}>
                                 <CascadingTypePanel
                                   type={type}
-                                  roles={activeRoleFields}
+                                  roles={editableRoles}
                                   getValue={getRoleValue}
                                   onToggle={(key, checked) => {
                                     const newVal = checked ? type : "";
-                                    if (hasCascMap) {
-                                      setDraftField({ cascadingMap: { ...(row.cascadingMap ?? {}), [key]: newVal } });
-                                    } else {
-                                      setDraftField({ [key]: newVal } as Partial<KPISetting>);
-                                    }
+                                    setDraftField({ cascadingMap: { ...rawCmap, [key]: newVal } });
                                   }}
                                 />
                               </td>
@@ -10023,7 +10143,14 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                           // Read mode: one cell per cascading type, roles as comma-separated text
                           <>
                             {(["FC", "PC", "CC"] as const).map((type) => {
-                              const roles = activeRoleFields.filter(rf => getRoleValue(rf.key) === type);
+                              const roleLabels = hasCascMapEntries
+                                ? Object.entries(rawCmap)
+                                    .filter(([, v]) => v === type)
+                                    .map(([k]) => allMasterCascRoleLabelMap.get(k) || k)
+                                    .sort(sortAlphaId)
+                                : LEGACY_CASC_ROLE_FIELDS
+                                    .filter((rf) => (((row as unknown as Record<string, unknown>)[rf.key] as string) ?? "") === type)
+                                    .map((rf) => rf.label);
                               const typeCls = type === "FC"
                                 ? "text-[#1A284F]"
                                 : type === "PC"
@@ -10031,9 +10158,9 @@ export function CorporateKPITable({ items, onUpdateItem, onBatchUpdateItems, onD
                                 : "text-teal-800";
                               return (
                                 <td key={type} className="border border-gray-200 py-2 px-2">
-                                  {roles.length > 0 ? (
+                                  {roleLabels.length > 0 ? (
                                     <span className={`text-[10px] font-medium leading-snug ${typeCls}`}>
-                                      {roles.map(rf => rf.label).join(", ")}
+                                      {roleLabels.join(", ")}
                                     </span>
                                   ) : (
                                     <span className="text-gray-300 text-[10px]">—</span>
@@ -10364,6 +10491,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
   workspaceLabel?: string;
 }) {
   const effectiveOwner = ownerUser ?? getActiveUser();
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
   const actorUser = getActiveUser();
   const isDelegated = normalizeEmployeeId(effectiveOwner.employeeId) !== normalizeEmployeeId(actorUser.employeeId);
   const actorLabel = isDelegated ? `${actorName || actorUser.name} | atas nama ${effectiveOwner.name}` : (actorName || actorUser.name);
@@ -10374,6 +10502,13 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
   const canSubmit = canCreate || canEdit;
   const isViewOnly = Boolean(delegationAccess && !canCreate && !canEdit && !canDelete);
   const effectiveScopeKey = businessScopeKey || (isCorporate ? `corporate-${getGroupNameForUnit(effectiveOwner.company)}` : "");
+  const resolvedKpiCompanyGroup = React.useMemo(() => {
+    if (isCorporate && effectiveScopeKey) {
+      const parsed = parseKpiBusinessSettingScopeKey(effectiveScopeKey);
+      return resolveMasterGroupNameForUnit(parsed.scopeName || effectiveOwner.company);
+    }
+    return resolveMasterGroupNameForUnit(effectiveOwner.company);
+  }, [isCorporate, effectiveScopeKey, effectiveOwner.company]);
   const masterForSection = useMasterKpi();
   // Pin owner & scope key pada saat mount agar perpindahan akun login tidak pernah menyimpan draft user lama ke user baru
   const pinnedOwnerRef = useRef<ManagedUser>(effectiveOwner);
@@ -11799,7 +11934,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       )}
 
       {/* Up-to-date Approval Status Bar (Submitted -> HR Unit Check -> Approver 1 -> Approver 2 -> HR ICF Validate) */}
-      {!isCorporate && (
+      {!isHeaderCollapsed && !isCorporate && (
         <ModuleApprovalStatusBar
           module="KPI"
           phase="setting"
@@ -11807,7 +11942,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           employeeId={effectiveOwner.employeeId}
         />
       )}
-      {isCorporate && (submitted || kpiApproved) && (() => {
+      {!isHeaderCollapsed && isCorporate && (() => {
         const corpSt = readStoredBusinessKpiStatus(effectiveScopeKey);
         const parsedScope = parseKpiBusinessSettingScopeKey(effectiveScopeKey);
         const effStage = resolveEffectiveKpiBusinessStage(
@@ -11819,6 +11954,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           parsedScope.scopeType === "unit"
             ? resolveKpiUnitApproverChain(parsedScope.scopeName, corpSt)
             : undefined;
+        const isSubDone = Boolean(submitted || kpiApproved || corpSt.submitted);
         const isValDone = effStage === "validated";
         const isCheckedDone =
           parsedScope.scopeType === "unit" &&
@@ -11848,60 +11984,60 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         const steps =
           parsedScope.scopeType === "group"
             ? [
-                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                { label: "Submitted", done: isSubDone, active: false, sub: corpSt.submittedBy },
                 {
                   label: "HR ICF (Validate)",
                   done: isValDone,
-                  active: effStage === "pending_validator",
+                  active: isSubDone && effStage === "pending_validator",
                   sub: corpSt.validatedBy,
                 },
               ]
             : unitChain?.sameAp1Ap2 || (unitChain && (!unitChain.hasAp1 || !unitChain.hasAp2))
             ? [
-                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                { label: "Submitted", done: isSubDone, active: false, sub: corpSt.submittedBy },
                 {
                   label: "Approval Check KPI Business",
-                  done: isCheckedDone,
-                  active: effStage === "pending_checker",
+                  done: isSubDone && isCheckedDone,
+                  active: isSubDone && effStage === "pending_checker",
                   sub: corpSt.checkedBy,
                 },
                 {
                   label: "HR ICF (Validate)",
-                  done: isHrValStepDone,
-                  active: effStage === "pending_validator",
+                  done: isSubDone && isHrValStepDone,
+                  active: isSubDone && effStage === "pending_validator",
                   sub: corpSt.validatedBy,
                 },
                 {
                   label: "Approver (AP1/AP2)",
-                  done: isAp2Done || isAp1Done,
-                  active: effStage === "pending_ap1" || effStage === "pending_ap2",
+                  done: isSubDone && (isAp2Done || isAp1Done),
+                  active: isSubDone && (effStage === "pending_ap1" || effStage === "pending_ap2"),
                   sub: corpSt.ap1ApprovedBy || corpSt.ap2ApprovedBy || unitChain?.ap1User?.name || unitChain?.ap2User?.name,
                 },
               ]
             : [
-                { label: "Submitted", done: true, active: false, sub: corpSt.submittedBy },
+                { label: "Submitted", done: isSubDone, active: false, sub: corpSt.submittedBy },
                 {
                   label: "Approval Check KPI Business",
-                  done: isCheckedDone,
-                  active: effStage === "pending_checker",
+                  done: isSubDone && isCheckedDone,
+                  active: isSubDone && effStage === "pending_checker",
                   sub: corpSt.checkedBy,
                 },
                 {
                   label: "HR ICF (Validate)",
-                  done: isHrValStepDone,
-                  active: effStage === "pending_validator",
+                  done: isSubDone && isHrValStepDone,
+                  active: isSubDone && effStage === "pending_validator",
                   sub: corpSt.validatedBy,
                 },
                 {
                   label: "Approver 1 (AP1)",
-                  done: isAp1Done,
-                  active: effStage === "pending_ap1",
+                  done: isSubDone && isAp1Done,
+                  active: isSubDone && effStage === "pending_ap1",
                   sub: corpSt.ap1ApprovedBy || unitChain?.ap1User?.name,
                 },
                 {
                   label: "Approver 2 (AP2)",
-                  done: isAp2Done,
-                  active: effStage === "pending_ap2",
+                  done: isSubDone && isAp2Done,
+                  active: isSubDone && effStage === "pending_ap2",
                   sub: corpSt.ap2ApprovedBy || unitChain?.ap2User?.name,
                 },
               ];
@@ -11927,6 +12063,11 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                 </span>
               </React.Fragment>
             ))}
+            {!isSubDone && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 ml-1">
+                Belum Submit
+              </span>
+            )}
             </div>
             {canCancelBizSubmit && (
               <button
@@ -12054,76 +12195,18 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                   Draft Tersimpan
                 </span>
               )}
-              {copySource && (
-                <button
-                  type="button"
-                  onClick={() => { setCopySourceItems(copySource.load()); setShowCopyModal(true); }}
-                  title={`Lihat tabel ${copySource.label} & copy baris KPI ke tabel ini`}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 transition-colors"
-                >
-                  <Layers className="w-3.5 h-3.5" /> {copySource.label}
-                </button>
-              )}
             </>
           )}
         </div>
 
-        {/* Action buttons */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Non-corporate pre-submit flow */}
-          {!isCorporate && view === "input" && !submitted && !isViewOnly && (
-            <>
-              {canCreate && (
-                <button onClick={() => !isPersonal || divisionApproved ? setShowAddModal(true) : undefined}
-                  disabled={isPersonal && !divisionApproved}
-                  title={isPersonal && !divisionApproved ? "KPI Division harus disetujui terlebih dahulu" : ""}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white border border-blue-600 hover:bg-blue-700 shadow-2xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
-                  <Plus className="w-4 h-4" /> Add KPI
-                </button>
-              )}
-              <button onClick={() => setView("preview")}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs transition-colors">
-                <Eye className="w-4 h-4" /> Preview
-              </button>
-              {canSubmit && (
-                <SubmitKpiGateButton
-                  canSubmit={submitStatus.canSubmit}
-                  reasons={submitStatus.reasons}
-                  onConfirmSubmit={() => setShowConfirm(true)}
-                />
-              )}
-            </>
-          )}
-          {!isCorporate && view === "preview" && !submitted && !isViewOnly && (
-            <>
-              <button onClick={() => setView("input")}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs transition-colors">
-                <Edit3 className="w-4 h-4" /> Back
-              </button>
-              {canSubmit && (
-                <SubmitKpiGateButton
-                  canSubmit={submitStatus.canSubmit}
-                  reasons={submitStatus.reasons}
-                  onConfirmSubmit={() => setShowConfirm(true)}
-                />
-              )}
-            </>
-          )}
-          {/* Approved / Validated state — all tabs */}
-          {isCorporate && kpiApproved && !pendingTargetEditRequest && !monthlyTargetPending && (
+        {/* Status badge ringkas saat Validated */}
+        {isCorporate && kpiApproved && !pendingTargetEditRequest && !monthlyTargetPending && (
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-green-50 border border-green-300 text-green-700">
               <CheckCircle2 className="w-3.5 h-3.5" /> {useValidateTerms ? "Validated" : "Approved"}
             </span>
-          )}
-
-          {!isCorporate && (
-            <ExportImportButton
-              onExport={handleExport}
-              onDownloadTemplate={handleDownloadPersonalTemplate}
-              onImport={canCreate || canEdit ? handleImport : undefined}
-            />
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Division prerequisite info banner */}
@@ -12170,6 +12253,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       {isCorporate ? (
         <CorporateKPITable
           items={items}
+          companyGroup={resolvedKpiCompanyGroup}
           hideScope={isCorporate && (workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit"))}
           onUpdateItem={canEdit ? (id, updates) => setItems((prev) => prev.map((i) => i.id === id ? { ...i, ...updates } : i)) : undefined}
           onBatchUpdateItems={canEdit ? (next) => setItems(next) : undefined}
@@ -12258,6 +12342,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
         <KPISettingTable
           items={items}
           editable={view === "input" && !submitted && !isViewOnly && (canEdit || canDelete)}
+          isPreviewMode={view === "preview" && !submitted}
           onOpenSubSectionModal={
             canEdit && !submitted && !kpiApproved && !isViewOnly
               ? (item, focusTarget = false) => setEditingSubSectionModal({ item, focusTargetAdjustment: focusTarget })
@@ -12287,54 +12372,123 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
               onCycleScale={cycleTableScale}
             />
           }
+          toolbarExtra={
+            copySource ? (
+              <button
+                type="button"
+                onClick={() => { setCopySourceItems(copySource.load()); setShowCopyModal(true); }}
+                title={`Lihat tabel ${copySource.label} & copy baris KPI ke tabel ini`}
+                className="flex items-center gap-1.5 text-xs font-semibold text-violet-700 bg-violet-50 border border-violet-200 px-2.5 py-1 rounded-full hover:bg-violet-100 transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5" /> {copySource.label}
+              </button>
+            ) : undefined
+          }
           toolbarRightExtra={
-            kpiApproved && !isViewOnly && canEdit ? (
-              <>
-                {!pendingTargetEditRequest && !targetEditApproved && !monthlyTargetPending && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTargetEditRequest(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 transition-colors"
-                    title="Ajukan Edit [Target] Request"
-                  >
-                    <FileEdit className="w-3.5 h-3.5" />
-                    <span>Edit [Target] Request</span>
-                  </button>
-                )}
-                {pendingTargetEditRequest && (
-                  <>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-700">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                      <span>Pending Edit Approval</span>
-                    </span>
+            <>
+              {view === "input" && !submitted && !isViewOnly && (
+                <>
+                  {canCreate && (
                     <button
                       type="button"
-                      onClick={() => { cancelTargetEditPhase1(effectiveOwner.employeeId); setPendingTargetEditRequest(false); }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 transition-colors"
+                      onClick={() => (!isPersonal || divisionApproved ? setShowAddModal(true) : undefined)}
+                      disabled={isPersonal && !divisionApproved}
+                      title={isPersonal && !divisionApproved ? "KPI Division harus disetujui terlebih dahulu" : ""}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white border border-blue-600 hover:bg-blue-700 shadow-2xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      <X className="w-3.5 h-3.5" />
-                      <span>Cancel Request</span>
+                      <Plus className="w-3.5 h-3.5" /> Add KPI
                     </button>
-                  </>
-                )}
-                {targetEditApproved && (
+                  )}
                   <button
                     type="button"
-                    onClick={() => setShowMonthlyTargetEdit(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border bg-blue-50 text-blue-700 border-blue-300 hover:bg-blue-100 transition-colors"
+                    onClick={() => setView("preview")}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs transition-colors"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit Monthly Target</span>
+                    <Eye className="w-3.5 h-3.5" /> Preview
                   </button>
-                )}
-                {monthlyTargetPending && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-700">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                    <span>Pending Target Approval</span>
-                  </span>
-                )}
-              </>
-            ) : undefined
+                  {canSubmit && (
+                    <SubmitKpiGateButton
+                      canSubmit={submitStatus.canSubmit}
+                      reasons={submitStatus.reasons}
+                      onConfirmSubmit={() => setShowConfirm(true)}
+                      size="sm"
+                    />
+                  )}
+                </>
+              )}
+              {view === "preview" && !submitted && !isViewOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setView("input")}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs transition-colors"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Back to Edit
+                  </button>
+                  {canSubmit && (
+                    <SubmitKpiGateButton
+                      canSubmit={submitStatus.canSubmit}
+                      reasons={submitStatus.reasons}
+                      onConfirmSubmit={() => setShowConfirm(true)}
+                      size="sm"
+                    />
+                  )}
+                </>
+              )}
+              {kpiApproved && !isViewOnly && canEdit && (
+                <>
+                  {!pendingTargetEditRequest && !targetEditApproved && !monthlyTargetPending && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTargetEditRequest(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 transition-colors"
+                      title="Ajukan Edit [Target] Request"
+                    >
+                      <FileEdit className="w-3.5 h-3.5" />
+                      <span>Edit [Target] Request</span>
+                    </button>
+                  )}
+                  {pendingTargetEditRequest && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-700">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span>Pending Edit Approval</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => { cancelTargetEditPhase1(effectiveOwner.employeeId); setPendingTargetEditRequest(false); }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Cancel Request</span>
+                      </button>
+                    </>
+                  )}
+                  {targetEditApproved && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMonthlyTargetEdit(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border bg-blue-50 text-blue-700 border-blue-300 hover:bg-blue-100 transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit Monthly Target</span>
+                    </button>
+                  )}
+                  {monthlyTargetPending && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-700">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                      <span>Pending Target Approval</span>
+                    </span>
+                  )}
+                </>
+              )}
+              <ExportImportButton
+                onExport={handleExport}
+                onDownloadTemplate={handleDownloadPersonalTemplate}
+                onImport={canCreate || canEdit ? handleImport : undefined}
+                size="sm"
+              />
+            </>
           }
         />
       )}
@@ -12521,6 +12675,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
       {showAddModal && isCorporate && (
         <AddCorporateKPIModal
           existingItems={items}
+          companyGroup={resolvedKpiCompanyGroup}
           sectionLabel={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit") ? "KPI (Unit)" : "Business"}
           hideScope={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
           hideCascading={Boolean(hideCascading) || workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
@@ -12548,6 +12703,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
           existingItems={items}
           editingItem={editingSubSectionModal.item}
           focusTargetAdjustment={editingSubSectionModal.focusTargetAdjustment}
+          companyGroup={resolvedKpiCompanyGroup}
           sectionLabel={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit") ? "KPI (Unit)" : "Business"}
           hideScope={workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
           hideCascading={Boolean(hideCascading) || workspaceLabel?.includes("Unit") || effectiveScopeKey.startsWith("unit") || effectiveScopeKey.startsWith("corporate-unit")}
@@ -12910,15 +13066,18 @@ function StandardKPISettingContent({ personalOnly: personalOnlyProp = false }: {
         { id: "personal", label: "KPI (Personal)" },
       ]
     : TAB_DEFS;
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="w-full flex flex-col gap-6">
-      <div>
-        <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Setting</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-gray-500 text-sm">2026 Performance Appraisal — KPI Configuration</p>
+      {!isHeaderCollapsed && (
+        <div>
+          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Setting</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-gray-500 text-sm">2026 Performance Appraisal — KPI Configuration</p>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Tab bar */}
       {!personalOnly && <div className="flex gap-1 border-b border-gray-200 flex-wrap">
@@ -13131,17 +13290,20 @@ function DelegatedKPISettingTabsView({
   const [statusByTab, setStatusByTab] = useState<Record<string, TabStatus>>({});
   const [sectionCascadeByTab, setSectionCascadeByTab] = useState<Record<string, Record<string, string>>>({});
   const current = tabs.find((t) => t.id === selectedId) ?? tabs[0];
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="w-full flex flex-col gap-6">
-      <div>
-        <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Setting</h1>
-        <p className="text-gray-500 text-sm">
-          {tabs.some((t) => t.access)
-            ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
-            : "2026 Performance Appraisal — KPI Configuration"}
-        </p>
-      </div>
+      {!isHeaderCollapsed && (
+        <div>
+          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Setting</h1>
+          <p className="text-gray-500 text-sm">
+            {tabs.some((t) => t.access)
+              ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
+              : "2026 Performance Appraisal — KPI Configuration"}
+          </p>
+        </div>
+      )}
 
       <div className="flex gap-1 border-b border-gray-200 flex-wrap">
         {tabs.map((tab) => {

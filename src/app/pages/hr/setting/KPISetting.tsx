@@ -106,6 +106,7 @@ interface KPISetting {
   gmAsd?: string;
   gmRstm?: string;
   gmGhs?: string;
+  cascadingMap?: Record<string, string>;
   hasKpiSub?: boolean;
   kpiSubs?: Array<{ id?: string; name?: string; targetPerMonth?: string; satuan?: string; monthlyTargets?: Record<string, string> }>;
 }
@@ -483,18 +484,24 @@ function BusinessKPITable({ items }: { items: KPISetting[] }) {
                           </div>
                         </td>
                         {CASC_TYPE_COLS.map(({ type, w, bg, border, color }) => {
-                          const rolesForType = CASC_ROLE_FIELDS.filter(r => (item[r.key] as string) === type);
+                          const hasCmap = Boolean(item.cascadingMap && Object.values(item.cascadingMap).some(Boolean));
+                          const roleLabels = hasCmap
+                            ? Object.entries(item.cascadingMap!)
+                                .filter(([, v]) => v === type)
+                                .map(([k]) => k)
+                                .sort((a, b) => a.localeCompare(b, "id", { sensitivity: "base", numeric: true }))
+                            : CASC_ROLE_FIELDS.filter(r => (item[r.key] as string) === type).map(r => r.label);
                           return (
-                            <td key={type} className="border border-gray-200 py-2 px-2 text-center align-top" style={{ minWidth: w, background: rolesForType.length ? bg : undefined }}>
-                              {rolesForType.length === 0 ? (
+                            <td key={type} className="border border-gray-200 py-2 px-2 text-center align-top" style={{ minWidth: w, background: roleLabels.length ? bg : undefined }}>
+                              {roleLabels.length === 0 ? (
                                 <span className="text-gray-300 text-[10px]">—</span>
                               ) : (
                                 <div className="flex flex-col gap-1 items-start">
-                                  {rolesForType.map(r => (
-                                    <span key={r.key} className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+                                  {roleLabels.map(lbl => (
+                                    <span key={lbl} className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
                                       style={{ background: `${bg}cc`, border: `1px solid ${border}`, color }}>
                                       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
-                                      {r.label}
+                                      {lbl}
                                     </span>
                                   ))}
                                 </div>
@@ -1165,7 +1172,7 @@ export function HRSettingKPIPage() {
         ];
         const cmap = (rawRec.cascadingMap && typeof rawRec.cascadingMap === "object" ? rawRec.cascadingMap : null) as Record<string, string> | null;
         const collectRoles = (code: "FC" | "PC" | "CC") =>
-          cmap && Object.keys(cmap).length > 0
+          cmap && Object.values(cmap).some(Boolean)
             ? Object.entries(cmap).filter(([, v]) => v === code).map(([k]) => k).join(", ")
             : roleFields.filter(([k]) => i[k] === code).map(([, lbl]) => lbl).join(", ");
         const vals = isGroupExport

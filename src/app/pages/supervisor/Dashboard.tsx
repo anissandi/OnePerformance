@@ -400,7 +400,6 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
       if (!allowedSet.has(mod)) continue;
 
       const isFourStep = mod === "KPI" || mod === "SMART Goals" || mod === "RCA";
-      const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(sub.employeeId);
       const chk = rec.decisions.checker?.status ?? "";
       const a1 = rec.decisions.approver1?.status ?? "";
       const a2 = rec.decisions.approver2?.status ?? "";
@@ -409,16 +408,20 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
       const isRev = chk === "Revision" || a1 === "Revision" || a2 === "Revision" || val === "Revision";
       if (isRev) continue;
 
-      const checkerDone = Boolean(bypassCheck || (chk && chk !== "Revision"));
-      const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-      const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-      const validatorDone = Boolean(val === "Validated" || a2 === "Validated");
+      const fourEval = isFourStep ? evaluateFourStepWorkflowState(rec, sub, allUsers) : null;
+      if (fourEval && (fourEval.activeStage === "validated" || fourEval.activeStage === "revision")) continue;
+      const checkerDone = fourEval ? fourEval.checkerDone : true;
+      const a1Done = fourEval ? fourEval.a1Done : (a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated");
+      const a2Done = fourEval ? fourEval.a2Done : (a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated");
+      const validatorDone = fourEval ? fourEval.validatorStepDone : a2Done;
 
       const stageForRec = resolveWorkflowStageForTarget(
         activeUser,
         sub.employeeId,
         mod,
         { checkerDone, a1Done, a2Done, validatorDone },
+        allUsers,
+        rec.phase,
       );
       if (!stageForRec) continue;
 
@@ -429,26 +432,26 @@ function ApprovalDashboard({ onCountChange }: { onCountChange?: (n: number) => v
       let actionType: ActionType = mod === "Appraisal Form" ? "Complete Assessment" : "Approve";
       let noteText = "";
 
-      if (isFourStep) {
-        if (validatorDone) continue;
-        if (!checkerDone) {
-          // Sebelum di-Check oleh HR Unit Usaha -> HANYA muncul di HR Unit Checker, TIDAK muncul di Approver 1!
-          if (stageForRec !== "checker") continue;
+      if (fourEval) {
+        if (stageForRec !== fourEval.activeStage) continue;
+        if (fourEval.activeStage === "checker") {
           actionType = "Approve";
           noteText = `Pengajuan ${modTitleLabel} dari ${sub.name} menunggu pemeriksaan (Check) HR Unit Anda.`;
-        } else if (!a1Done) {
-          if (stageForRec !== "approver1") continue;
+        } else if (fourEval.activeStage === "validator") {
+          actionType = "Review & Validate";
+          noteText =
+            fourEval.profile.mode === "gm_vgm_icf_first" || fourEval.profile.mode === "director_icf_only"
+              ? `Pengajuan ${modTitleLabel} dari ${sub.name} menunggu Validasi (Validate) HR ICF Anda.`
+              : `Pengajuan ${modTitleLabel} dari ${sub.name} telah disetujui Approver 2 dan menunggu Validasi (Validate) HR ICF Anda.`;
+        } else if (fourEval.activeStage === "approver1") {
           actionType = "Approve";
-          noteText = `Pengajuan ${modTitleLabel} dari ${sub.name} telah di-Check HR Unit dan menunggu Approval 1 Anda.`;
-        } else if (!a2Done) {
-          if (stageForRec !== "approver2") continue;
+          noteText =
+            fourEval.profile.mode === "gm_vgm_icf_first"
+              ? `Pengajuan ${modTitleLabel} dari ${sub.name} telah divalidasi HR ICF dan menunggu Approval 1 Anda.`
+              : `Pengajuan ${modTitleLabel} dari ${sub.name} telah di-Check HR Unit dan menunggu Approval 1 Anda.`;
+        } else {
           actionType = "Approve";
           noteText = `Pengajuan ${modTitleLabel} dari ${sub.name} telah disetujui Approver 1 dan menunggu Approval 2 Anda.`;
-        } else {
-          // a2Done && !validatorDone -> masuk ke HR ICF / Administrator untuk di-Validate!
-          if (stageForRec !== "validator") continue;
-          actionType = "Review & Validate";
-          noteText = `Pengajuan ${modTitleLabel} dari ${sub.name} telah disetujui Approver 2 dan menunggu Validasi (Validate) HR ICF Anda.`;
         }
       } else {
         if (stageForRec === "approver1" && a1Done) continue;

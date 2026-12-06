@@ -105,6 +105,7 @@ import {
 } from "../shared/appraisalWorkflowStore";
 import { getActiveAppraisalYear, loadLiveModuleActivationList } from "../hr/ModuleActivation";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import {
   cancelSubmittedKpiBusinessWorkflow,
   getBusinessKpiMonthStatuses,
@@ -5165,6 +5166,7 @@ function KPIWorkspace({
   }, [location.pathname]);
   const actorUser = getActiveUser();
   const activeUser = ownerOverride ?? actorUser;
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
   const isDelegated = normalizeEmployeeId(activeUser.employeeId) !== normalizeEmployeeId(actorUser.employeeId);
   const effectiveActorLabel = isDelegated
     ? `${actorName || actorUser.name} | atas nama ${activeUser.name}`
@@ -7032,9 +7034,9 @@ function KPIWorkspace({
           moduleLabel={workspaceLabel || "KPI Tracking"}
         />
       )}
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          {!hideHeader && (
+      {!hideHeader && !isHeaderCollapsed && (
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div>
           <div className="flex items-center gap-3 mb-1">
             <h1 className="text-[28px] font-bold text-[#1A284F]">KPI Tracking</h1>
             {!submitted && !isViewOnly && (
@@ -7044,126 +7046,17 @@ function KPIWorkspace({
               </span>
             )}
           </div>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-gray-500 text-sm">2026 Performance Appraisal</p>
-
-            {isGmMode && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Role GM ({activeUser.company}) — 2 Tab: KPI (Unit) &amp; KPI (Personal)
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-gray-500 text-sm">2026 Performance Appraisal</p>
+              {isGmMode && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Role GM ({activeUser.company}) — 2 Tab: KPI (Unit) &amp; KPI (Personal)
+                </span>
+              )}
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          {isCurrentTabValidated && !isViewOnly && (
-            <>
-              {canCreate && !kpiModuleScheduleEval.moduleInactive && !kpiModuleScheduleEval.beforeStartDate && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0} className="inline-flex">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (editRequestApproved) return;
-                          setShowAddModal(true);
-                        }}
-                        disabled={
-                          editRequestApproved ||
-                          MONTH_OPTIONS.filter((m) => !months.some((em) => em.label === m) && kpiModuleScheduleEval.allowedMonthLabels.includes(m)).length === 0
-                        }
-                        className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-blue-600 text-white border border-blue-600 hover:bg-blue-700 shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Add Month
-                      </button>
-                    </span>
-                  </TooltipTrigger>
-                  {editRequestApproved && (
-                    <TooltipContent side="bottom" className="max-w-xs bg-[#1A284F] text-white px-3 py-2 rounded-xl shadow-lg text-[11px]">
-                      Tombol Add Month dinonaktifkan sementara selama mode Edit KPI Tracking aktif. Silakan klik <strong>Re-submit</strong> setelah selesai melakukan perubahan.
-                    </TooltipContent>
-                  )}
-                </Tooltip>
-              )}
-              {!submitted && !isLockedByDeadline && (
-                view === "input" ? (
-                  <button
-                    type="button"
-                    onClick={() => setView("preview")}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs transition-colors"
-                  >
-                    <Eye className="w-4 h-4" />
-                    Preview
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setView("input")}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs transition-colors"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                    Back to Edit
-                  </button>
-                )
-              )}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span tabIndex={0} className="inline-flex">
-                    <button
-                      type="button"
-                      disabled={submitted || isLockedByDeadline}
-                      aria-disabled={submitted || isLockedByDeadline || !kpiSubmitValidation.canSubmit}
-                      onClick={() => {
-                        if (submitted || isLockedByDeadline) return;
-                        handleSubmitClick();
-                      }}
-                      className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-[#1A284F] text-white transition-colors ${
-                        !submitted && !isLockedByDeadline && kpiSubmitValidation.canSubmit
-                          ? "hover:bg-[#131d3b]"
-                          : "opacity-45 cursor-not-allowed"
-                      }`}
-                    >
-                      <Send className="w-4 h-4" />
-                      Submit KPI Tracking
-                    </button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-xs bg-[#1A284F] text-white p-3 rounded-xl shadow-lg">
-                  {submitted ? (
-                    <p className="text-[11px]">
-                      KPI Tracking sudah disubmit. Tombol Submit tidak aktif sampai Anda memicu pengisian bulan berikutnya melalui tombol <strong>+ Add Month</strong>.
-                    </p>
-                  ) : isLockedByDeadline ? (
-                    <p className="text-[11px]">
-                      Pengisian/submit KPI Tracking saat ini terkunci sesuai jadwal Aktivasi Modul (/modules).
-                    </p>
-                  ) : kpiSubmitValidation.canSubmit ? (
-                    <p className="text-[11px]">Semua tag RCA bulan {submitMonthLabels.join(", ")} sudah kuning & Evidence Documents sudah diupload. Klik untuk submit KPI Tracking & RCA ke approver.</p>
-                  ) : (
-                    <>
-                      <p className="font-bold text-xs mb-1">Belum dapat Submit KPI Tracking:</p>
-                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-white/90">
-                        {kpiSubmitValidation.reasons.map((r, i) => (
-                          <li key={i}>{r}</li>
-                        ))}
-                      </ul>
-                      {missingRcaTags.length > 0 && <p className="mt-1.5 text-[10px] text-red-200">Klik tombol untuk menyorot tag RCA merah.</p>}
-                    </>
-                  )}
-                </TooltipContent>
-              </Tooltip>
-            </>
-          )}
-          {isCurrentTabValidated && (
-            <ExportImportButton
-              onExport={handleExport}
-              onDownloadTemplate={handleDownloadTrackingPersonalTemplate}
-              onImport={!submitted && !isLockedByDeadline && !isViewOnly && (canCreate || canEdit) ? handleImport : undefined}
-            />
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Notifikasi Hasil Validasi Upload Template KPI Tracking */}
       {uploadValidationReport && (
@@ -7290,7 +7183,7 @@ function KPIWorkspace({
                 ];
           return (
             <div className="space-y-2">
-              {(rec.submitted || isValDone) && (
+              {!isHeaderCollapsed && (
                 <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 flex-wrap shadow-2xs">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">
@@ -7320,16 +7213,12 @@ function KPIWorkspace({
                         </span>
                       </React.Fragment>
                     ))}
+                    {!rec.submitted && !isValDone && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 ml-1">
+                        Belum Submit
+                      </span>
+                    )}
                   </div>
-                  {effectiveBizScopeType === "group" && isBusinessSettingApproved && (
-                    <button
-                      type="button"
-                      onClick={handlePullCascadingFromUnits}
-                      className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 transition-colors cursor-pointer"
-                    >
-                      Ambil Nilai Cascading dari KPI Unit ({groupUnits.length} Unit)
-                    </button>
-                  )}
                 </div>
               )}
               {rec.stage === "revision" && (
@@ -7357,15 +7246,17 @@ function KPIWorkspace({
           );
         })()
       ) : (
-        <ModuleApprovalStatusBar
-          module="KPI"
-          phase="measurement"
-          submittedOverride={submitted}
-          submittedDateOverride={submittedDate}
-          employeeId={activeUser.employeeId}
-        />
+        !isHeaderCollapsed && (
+          <ModuleApprovalStatusBar
+            module="KPI"
+            phase="measurement"
+            submittedOverride={submitted}
+            submittedDateOverride={submittedDate}
+            employeeId={activeUser.employeeId}
+          />
+        )
       )}
-      <KpiMonthStatusStrip statuses={kpiMonthStatuses} />
+      {!isHeaderCollapsed && <KpiMonthStatusStrip statuses={kpiMonthStatuses} />}
 
       {/* Gate Banner: KPI Setting belum Validated */}
       {!isCurrentTabValidated && (
@@ -7680,13 +7571,6 @@ function KPIWorkspace({
                 <span className="text-xs text-gray-500">
                   Cakupan Konsolidasi: <strong>{groupName}</strong> ({groupUnits.length} Unit Usaha)
                 </span>
-                <button
-                  type="button"
-                  onClick={handlePullCascadingFromUnits}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
-                >
-                  Ambil Nilai Cascading dari KPI Unit
-                </button>
               </div>
             )}
           </div>
@@ -7715,9 +7599,24 @@ function KPIWorkspace({
           >
             <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1A284F] bg-[#1A284F]/5 border border-[#1A284F]/15 px-2.5 py-1 rounded-full">
-                  <Edit3 className="w-3.5 h-3.5" />
-                  {view === "input" && !submitted && !isLockedByDeadline && !isViewOnly ? "Edit Mode" : "View Mode"}
+                <span
+                  className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                    view === "preview" && !submitted
+                      ? "text-amber-700 bg-amber-50 border-amber-200"
+                      : "text-[#1A284F] bg-[#1A284F]/5 border-[#1A284F]/15"
+                  }`}
+                >
+                  {view === "preview" && !submitted ? (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview Mode
+                    </>
+                  ) : (
+                    <>
+                      <Edit3 className="w-3.5 h-3.5" />
+                      {view === "input" && !submitted && !isLockedByDeadline && !isViewOnly ? "Edit Mode" : "View Mode"}
+                    </>
+                  )}
                 </span>
                 <KpiTableDisplayControls
                   isFullscreen={isTableFullscreen}
@@ -7733,8 +7632,116 @@ function KPIWorkspace({
                   <span className={`text-xs font-bold ${Math.round(totalTrackingBobot * 100) === 10000 ? "text-green-700" : "text-orange-700"}`}>Total Bobot:</span>
                   <span className={`text-xs font-bold ${Math.round(totalTrackingBobot * 100) === 10000 ? "text-green-700" : "text-orange-700"}`}>{formattedTrackingBobot}%</span>
                 </div>
+                {isBusinessWorkspace && effectiveBizScopeType === "group" && isBusinessSettingApproved && !isViewOnly && (
+                  <button
+                    type="button"
+                    onClick={handlePullCascadingFromUnits}
+                    className="px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 transition-colors cursor-pointer"
+                  >
+                    Ambil Nilai Cascading dari KPI Unit ({groupUnits.length} Unit)
+                  </button>
+                )}
               </div>
               <div className="flex items-center gap-2 flex-wrap ml-auto">
+                {isCurrentTabValidated && !isViewOnly && (
+                  <>
+                    {canCreate && !kpiModuleScheduleEval.moduleInactive && !kpiModuleScheduleEval.beforeStartDate && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0} className="inline-flex">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editRequestApproved) return;
+                                setShowAddModal(true);
+                              }}
+                              disabled={
+                                editRequestApproved ||
+                                MONTH_OPTIONS.filter((m) => !months.some((em) => em.label === m) && kpiModuleScheduleEval.allowedMonthLabels.includes(m)).length === 0
+                              }
+                              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white border border-blue-600 hover:bg-blue-700 shadow-2xs disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Add Month
+                            </button>
+                          </span>
+                        </TooltipTrigger>
+                        {editRequestApproved && (
+                          <TooltipContent side="bottom" className="max-w-xs bg-[#1A284F] text-white px-3 py-2 rounded-xl shadow-lg text-[11px]">
+                            Tombol Add Month dinonaktifkan sementara selama mode Edit KPI Tracking aktif. Silakan klik <strong>Re-submit</strong> setelah selesai melakukan perubahan.
+                          </TooltipContent>
+                        )}
+                      </Tooltip>
+                    )}
+                    {!submitted && !isLockedByDeadline && (
+                      view === "input" ? (
+                        <button
+                          type="button"
+                          onClick={() => setView("preview")}
+                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 shadow-2xs transition-colors"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Preview
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setView("input")}
+                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-white border border-slate-700 hover:bg-slate-800 shadow-2xs transition-colors"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Back to Edit
+                        </button>
+                      )
+                    )}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span tabIndex={0} className="inline-flex">
+                          <button
+                            type="button"
+                            disabled={submitted || isLockedByDeadline}
+                            aria-disabled={submitted || isLockedByDeadline || !kpiSubmitValidation.canSubmit}
+                            onClick={() => {
+                              if (submitted || isLockedByDeadline) return;
+                              handleSubmitClick();
+                            }}
+                            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1A284F] text-white transition-colors ${
+                              !submitted && !isLockedByDeadline && kpiSubmitValidation.canSubmit
+                                ? "hover:bg-[#131d3b]"
+                                : "opacity-45 cursor-not-allowed"
+                            }`}
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Submit KPI Tracking
+                          </button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom" className="max-w-xs bg-[#1A284F] text-white p-3 rounded-xl shadow-lg">
+                        {submitted ? (
+                          <p className="text-[11px]">
+                            KPI Tracking sudah disubmit. Tombol Submit tidak aktif sampai Anda memicu pengisian bulan berikutnya melalui tombol <strong>+ Add Month</strong>.
+                          </p>
+                        ) : isLockedByDeadline ? (
+                          <p className="text-[11px]">
+                            Pengisian/submit KPI Tracking saat ini terkunci sesuai jadwal Aktivasi Modul (/modules).
+                          </p>
+                        ) : kpiSubmitValidation.canSubmit ? (
+                          <p className="text-[11px]">Semua tag RCA bulan {submitMonthLabels.join(", ")} sudah kuning &amp; Evidence Documents sudah diupload. Klik untuk submit KPI Tracking &amp; RCA ke approver.</p>
+                        ) : (
+                          <>
+                            <p className="font-bold text-xs mb-1">Belum dapat Submit KPI Tracking:</p>
+                            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-white/90">
+                              {kpiSubmitValidation.reasons.map((r, i) => (
+                                <li key={i}>{r}</li>
+                              ))}
+                            </ul>
+                            {missingRcaTags.length > 0 && <p className="mt-1.5 text-[10px] text-red-200">Klik tombol untuk menyorot tag RCA merah.</p>}
+                          </>
+                        )}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
                 {/* Poin 1 & 2: Cancel Submit (jika belum ada approver yang memproses) vs Edit Request (jika minimal 1 approver sudah approve/check), 1 baris paling kanan dengan ukuran seperti Full Screen */}
                 {!isViewOnly && canEdit && submitted && !hasAtLeastOneRealApprover && (
                   <button
@@ -7778,7 +7785,7 @@ function KPIWorkspace({
                     </button>
                   </>
                 )}
-                {isTableFullscreen && isCurrentTabValidated && (
+                {isCurrentTabValidated && (
                   <ExportImportButton
                     onExport={handleExport}
                     onDownloadTemplate={handleDownloadTrackingPersonalTemplate}
@@ -8268,17 +8275,20 @@ function DelegatedKPITrackingTabsView({
 }) {
   const [selectedId, setSelectedId] = useState<string>(() => tabs[0]?.id ?? "");
   const current = tabs.find((t) => t.id === selectedId) ?? tabs[0];
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="w-full flex flex-col gap-6">
-      <div>
-        <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Tracking</h1>
-        <p className="text-gray-500 text-sm">
-          {tabs.some((t) => t.access)
-            ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
-            : "2026 Performance Appraisal — Monthly KPI Realization & Tracking"}
-        </p>
-      </div>
+      {!isHeaderCollapsed && (
+        <div>
+          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">KPI Tracking</h1>
+          <p className="text-gray-500 text-sm">
+            {tabs.some((t) => t.access)
+              ? `2026 Performance Appraisal — Menampilkan ${tabs.length} KPI (${tabs.filter((t) => t.access).length} Delegasi & ${tabs.filter((t) => !t.access).length} Milik Sendiri)`
+              : "2026 Performance Appraisal — Monthly KPI Realization & Tracking"}
+          </p>
+        </div>
+      )}
 
       <div className="flex gap-1 border-b border-gray-200 flex-wrap">
         {tabs.map((tab) => {

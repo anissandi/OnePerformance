@@ -5,7 +5,7 @@ import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/A
 import { TablePaginationBar } from "../../../components/TablePaginationBar";
 import { EMPLOYEES, filterMonitoringByModuleAccess } from "./monitoringData";
 import { loadSubmittedGoals, loadCheckInEntries } from "../../shared/smartGoalsStore";
-import { loadWorkflowRecordsByEmployeeMap, normalizeEmployeeId } from "../../shared/appraisalWorkflowStore";
+import { deriveFourStepDisplayStatus, loadWorkflowRecordsByEmployeeMap, normalizeEmployeeId } from "../../shared/appraisalWorkflowStore";
 import { dateToSortableKey, normalizeDateDDMMYYYY } from "../../../utils/dateFormat";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -367,37 +367,19 @@ export function HRMonitoringSmartGoals({ lockedUnits }: { lockedUnits?: string[]
         if (ci?.actionPlanStatuses?.[ap.id] === "Selesai") completedAPs++;
       }
     }
-    const setVal = wfSet?.decisions.validator?.status ?? "";
-    const setA2 = wfSet?.decisions.approver2?.status ?? "";
-    const setA1 = wfSet?.decisions.approver1?.status ?? "";
-    const setChk = wfSet?.decisions.checker?.status ?? "";
+    const setDisp = wfSet ? deriveFourStepDisplayStatus(wfSet) : "Unsubmitted";
     const settingStatus: SGRecord["settingStatus"] =
-      setVal === "Validated" || setA2 === "Validated"
+      setDisp === "Validated"
         ? "Validated"
-        : setVal === "Revision" || setA2 === "Revision" || setA1 === "Revision" || setChk === "Revision"
+        : setDisp === "Revision"
         ? "Revision"
         : wfSet
         ? "Pending-Approver"
         : "Draft";
 
-    const measVal = wfMeas?.decisions.validator?.status ?? "";
-    const measA2 = wfMeas?.decisions.approver2?.status ?? "";
-    const measA1 = wfMeas?.decisions.approver1?.status ?? "";
-    const measChk = wfMeas?.decisions.checker?.status ?? "";
-    const measurementStatus: SGRecord["measurementStatus"] =
-      !wfMeas
-        ? "Unsubmitted"
-        : measVal === "Revision" || measA2 === "Revision" || measA1 === "Revision" || measChk === "Revision"
-        ? "Revision"
-        : measVal === "Validated" || measA2 === "Validated"
-        ? "Validated"
-        : measA2 === "Approved" || measA2.startsWith("Assessed")
-        ? "Pending-Validate"
-        : measA1 === "Approved" || measA1.startsWith("Assessed")
-        ? "Pending-Approver 2"
-        : measChk && measChk !== "Revision"
-        ? "Pending-Approver 1"
-        : "Pending-Check";
+    const measurementStatus: SGRecord["measurementStatus"] = wfMeas
+      ? deriveFourStepDisplayStatus(wfMeas)
+      : "Unsubmitted";
 
     const measRatings = Object.values(
       wfMeas?.assessments.approver2?.ratings ?? wfMeas?.assessments.approver1?.ratings ?? {},

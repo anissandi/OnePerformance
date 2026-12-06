@@ -3173,8 +3173,8 @@ export function UserManagementPage() {
                   </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-1.5">
-                      <button onClick={() => setViewUser(user)} className="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="View"><Eye size={14} /></button>
-                      <button onClick={() => setEditUser(user)} className="p-1.5 rounded-lg text-gray-400 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="Edit"><Edit2 size={14} /></button>
+                      <button onClick={() => setViewUser(user)} className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 hover:text-blue-700 transition-colors" title="View" aria-label="View"><Eye size={14} /></button>
+                      <button onClick={() => setEditUser(user)} className="p-1.5 rounded-lg bg-amber-50 text-amber-600 hover:bg-amber-100 hover:text-amber-700 transition-colors" title="Edit" aria-label="Edit"><Edit2 size={14} /></button>
                       <button
                         type="button"
                         disabled={!isUserUnitPwdMode || !canResetUserPassword}
@@ -3183,8 +3183,8 @@ export function UserManagementPage() {
                         }}
                         className={`p-1.5 rounded-lg transition-colors ${
                           isUserUnitPwdMode && canResetUserPassword
-                            ? "text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50"
-                            : "text-gray-300 opacity-40 cursor-not-allowed"
+                            ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800"
+                            : "bg-slate-100 text-slate-400 opacity-60 cursor-not-allowed"
                         }`}
                         title={
                           !canResetUserPassword
@@ -3193,10 +3193,11 @@ export function UserManagementPage() {
                             ? "Reset Password menjadi Password Default"
                             : `Non-aktif: Unit ${user.company} tidak menggunakan metode login Password`
                         }
+                        aria-label="Reset Password"
                       >
-                        <RotateCcw size={14} />
+                        <KeyRound size={14} />
                       </button>
-                      <button onClick={() => setDeleteUser(user)} className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors" title="Delete"><Trash2 size={14} /></button>
+                      <button onClick={() => setDeleteUser(user)} className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 hover:text-rose-700 transition-colors" title="Delete" aria-label="Delete"><Trash2 size={14} /></button>
                     </div>
                   </td>
                   {/* Reg No */}

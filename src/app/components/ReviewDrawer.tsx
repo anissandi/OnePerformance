@@ -1485,6 +1485,8 @@ function SmartGoalsApproverReview({
       ? Object.fromEntries(goals.map((g) => [g.id, assessorRatings[`sg-${g.id}`] ?? a2RatingsStored[g.id] ?? 0]))
       : a2RatingsStored;
   const hasA2Data = Object.keys(a2RatingsMap).length > 0 && goals.some((g) => (a2RatingsMap[g.id] ?? 0) > 0);
+  const hasA1Data = Object.keys(a1Ratings).length > 0 || Boolean(a1GlobalComment.trim());
+  const hasAnyApproverAssessment = hasA1Data || hasA2Data || Boolean(a2GlobalComment.trim());
   const bobot = (() => {
     const allUsers = loadManagedUsers();
     const owner = allUsers.find((u) => normalizeEmployeeId(u.employeeId) === normEmpId);
@@ -1502,7 +1504,10 @@ function SmartGoalsApproverReview({
   });
   const overallAvg = hasA2Data ? Math.round(perGoalAvgRatings.reduce((s, r) => s + r.avg, 0) / perGoalAvgRatings.length) : null;
   const finalScore = overallAvg != null ? Math.round(overallAvg * bobot / 100 * 10) / 10 : null; // percentage points weighted by bobot
-  const showFinalScore = isValidatorStage || hasA2Data || (workflowStage === "approver2" && filledScores.length > 0);
+  const showFinalScore =
+    (isValidatorStage && hasAnyApproverAssessment) ||
+    hasA2Data ||
+    (workflowStage === "approver2" && filledScores.length > 0);
 
   return (
     <div className="flex flex-col gap-5">
@@ -1571,7 +1576,7 @@ function SmartGoalsApproverReview({
       />
 
       {/* Section Penilaian Approver DISEMBUNYIKAN pada level Checker (HR Unit) */}
-      {!isCheckerStage && (
+      {!isCheckerStage && (!isValidatorStage || hasAnyApproverAssessment) && (
         <>
           {/* Divider */}
           <div className="flex items-center gap-3">

@@ -1,6 +1,10 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router";
-import { Archive, Calendar, CheckCircle2, Clock, History, RotateCcw } from "lucide-react";
+import { Archive, Calendar, CheckCircle2, ChevronDown, ChevronUp, Clock, History, RotateCcw } from "lucide-react";
+import {
+  AppraisalYearContext,
+  type AppraisalYearContextValue,
+} from "./appraisalYearContext";
 import {
   CYCLE_UPDATED_EVENT,
   getAvailableAppraisalYears,
@@ -17,28 +21,6 @@ import {
 } from "../store/authStore";
 import { KPITableView } from "./KPITableView";
 import { mapStoredSettingRowsToTrackingItems } from "../pages/employee/KPIPage";
-
-interface AppraisalYearContextValue {
-  selectedYear: string;
-  setSelectedYear: (yr: string) => void;
-  activeYear: string;
-  availableYears: string[];
-  isHistoricalYear: boolean;
-  isActiveCycleClosed: boolean;
-}
-
-const AppraisalYearContext = createContext<AppraisalYearContextValue>({
-  selectedYear: "2026",
-  setSelectedYear: () => {},
-  activeYear: "2026",
-  availableYears: ["2026"],
-  isHistoricalYear: false,
-  isActiveCycleClosed: false,
-});
-
-export function useSelectedAppraisalYear() {
-  return useContext(AppraisalYearContext);
-}
 
 /**
  * Menentukan apakah path saat ini merupakan halaman/submenu modul penilaian tahunan
@@ -115,6 +97,9 @@ function classifyAnnualRoute(pathname: string): {
   }
   if (sub.startsWith("/measurement/kpi")) {
     return { isAnnualModule: true, hasBuiltInYearPicker: false, moduleKind: "kpi-tracking", title: "KPI Tracking" };
+  }
+  if (sub.startsWith("/measurement/smart-goals-review")) {
+    return { isAnnualModule: true, hasBuiltInYearPicker: false, moduleKind: "other", title: "SMART Goals — Review" };
   }
   if (sub.startsWith("/measurement/smart-goals")) {
     return { isAnnualModule: true, hasBuiltInYearPicker: false, moduleKind: "smart-goals-tracking", title: "SMART Goals — Measurement" };
@@ -406,6 +391,7 @@ export function AppraisalCycleYearShell({ children }: { children: React.ReactNod
   const activeYear = cycleState.activeCycleYear;
   const availableYears = getAvailableAppraisalYears();
   const [selectedYear, setSelectedYear] = useState<string>(activeYear);
+  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(false);
 
   useEffect(() => {
     void refreshCycleArchivesFromBackend();
@@ -429,6 +415,15 @@ export function AppraisalCycleYearShell({ children }: { children: React.ReactNod
 
   const routeMeta = useMemo(() => classifyAnnualRoute(location.pathname), [location.pathname]);
   const isHistoricalYear = selectedYear !== activeYear;
+  const supportsHeaderCollapse =
+    routeMeta.moduleKind === "kpi-setting" ||
+    routeMeta.moduleKind === "kpi-tracking" ||
+    routeMeta.moduleKind === "smart-goals-setting" ||
+    routeMeta.moduleKind === "smart-goals-tracking";
+
+  useEffect(() => {
+    setIsHeaderCollapsed(false);
+  }, [location.pathname]);
 
   const ctxValue = useMemo<AppraisalYearContextValue>(
     () => ({
@@ -438,58 +433,88 @@ export function AppraisalCycleYearShell({ children }: { children: React.ReactNod
       availableYears,
       isHistoricalYear,
       isActiveCycleClosed: cycleState.isCycleClosed,
+      isHeaderCollapsed: supportsHeaderCollapse ? isHeaderCollapsed : false,
+      setIsHeaderCollapsed,
+      toggleHeaderCollapsed: () => setIsHeaderCollapsed((prev) => !prev),
     }),
-    [selectedYear, activeYear, availableYears, isHistoricalYear, cycleState.isCycleClosed],
+    [selectedYear, activeYear, availableYears, isHistoricalYear, cycleState.isCycleClosed, supportsHeaderCollapse, isHeaderCollapsed],
   );
 
   return (
     <AppraisalYearContext.Provider value={ctxValue}>
       {routeMeta.isAnnualModule && !routeMeta.hasBuiltInYearPicker && (
-        <div className="mb-4 flex items-center justify-between gap-3 flex-wrap rounded-xl border border-slate-200/90 bg-white px-4 py-2.5 shadow-2xs">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A284F]">
-              <Calendar className="w-3.5 h-3.5 text-[#1A284F]" />
-              Tahun Penilaian:
-            </span>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="rounded-lg border border-gray-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#1A284F] outline-none focus:border-[#1A284F] cursor-pointer"
-            >
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr} {yr === activeYear ? "(Current Cycle)" : "(History / Completed)"}
-                </option>
-              ))}
-            </select>
-            {isHistoricalYear ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                <History className="w-3 h-3 text-amber-600" />
-                Mode Histori ({selectedYear}) — Read Only
-              </span>
-            ) : cycleState.isCycleClosed ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                Siklus {activeYear} Ditutup &amp; Diarsipkan
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
-                <Clock className="w-3 h-3 text-sky-600" />
-                Siklus Aktif {activeYear}
-              </span>
-            )}
-          </div>
-          {isHistoricalYear && (
+        supportsHeaderCollapse && isHeaderCollapsed ? (
+          <div className="mb-2 flex items-center justify-end">
             <button
               type="button"
-              onClick={() => setSelectedYear(activeYear)}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#1A284F] text-white text-xs font-semibold hover:bg-[#243869] transition-colors cursor-pointer"
+              onClick={() => setIsHeaderCollapsed(false)}
+              title="Tampilkan Tahun Penilaian, Judul Halaman, dan Status Approval"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-semibold text-[#1A284F] shadow-2xs hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
-              Kembali ke Siklus Aktif ({activeYear})
+              <ChevronDown className="w-3.5 h-3.5 text-[#1A284F]" />
+              <span>Show Header</span>
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="mb-4 flex items-center justify-between gap-3 flex-wrap rounded-xl border border-slate-200/90 bg-white px-4 py-2.5 shadow-2xs">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A284F]">
+                <Calendar className="w-3.5 h-3.5 text-[#1A284F]" />
+                Tahun Penilaian:
+              </span>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="rounded-lg border border-gray-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#1A284F] outline-none focus:border-[#1A284F] cursor-pointer"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr} {yr === activeYear ? "(Current Cycle)" : "(History / Completed)"}
+                  </option>
+                ))}
+              </select>
+              {isHistoricalYear ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                  <History className="w-3 h-3 text-amber-600" />
+                  Mode Histori ({selectedYear}) — Read Only
+                </span>
+              ) : cycleState.isCycleClosed ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                  Siklus {activeYear} Ditutup &amp; Diarsipkan
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-200">
+                  <Clock className="w-3 h-3 text-sky-600" />
+                  Siklus Aktif {activeYear}
+                </span>
+              )}
+            </div>
+            <div className="ml-auto flex items-center gap-2 flex-wrap">
+              {isHistoricalYear && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedYear(activeYear)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#1A284F] text-white text-xs font-semibold hover:bg-[#243869] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Kembali ke Siklus Aktif ({activeYear})
+                </button>
+              )}
+              {supportsHeaderCollapse && (
+                <button
+                  type="button"
+                  onClick={() => setIsHeaderCollapsed(true)}
+                  title="Sembunyikan Tahun Penilaian, Judul Halaman, dan Status Approval"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-[#1A284F] hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <ChevronUp className="w-3.5 h-3.5 text-[#1A284F]" />
+                  <span>Collapse</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )
       )}
       {routeMeta.isAnnualModule && !routeMeta.hasBuiltInYearPicker && isHistoricalYear ? (
         <HistoricalModuleArchiveView

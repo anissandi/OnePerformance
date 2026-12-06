@@ -25,12 +25,13 @@ import {
   type SmartGoalPolaritas,
   type SmartGoalTargetFormat,
 } from "../shared/smartGoalsStore";
-import { loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
+import { deriveFourStepDisplayStatus, loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
 import { loadManagedUsers, useAuthStore, type ManagedUser } from "../../store/authStore";
 import { fetchEmployeeSmartGoalsLive } from "../../services/supabaseClient";
 import { DELEGATION_EVENT, getReceivedWorkspaceDelegations, type DelegationAccess } from "../../store/delegationStore";
 import { DelegatedWorkspaceBanner } from "../../components/approval/DelegatedWorkspaceBanner";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import { ApproverNotesHistory } from "../../components/ApproverNotesHistory";
 import ExportImportButton from "../../components/ExportImportButton";
 import { EXCEL_THEME, exportStyledXLSX, parseXLSXMatrix, type StyledExcelCell, type StyledExcelMerge } from "../../utils/excelUtils";
@@ -1386,15 +1387,9 @@ function SMARTGoalsWorkspace({
         r.phase === "setting" &&
         (r.employeeId === normId || r.employeeId.toLowerCase() === ownerUser.employeeId.toLowerCase()),
     );
-    const a1 = wfRec?.decisions.approver1?.status ?? "";
-    const a2 = wfRec?.decisions.approver2?.status ?? "";
-    const chk = wfRec?.decisions.checker?.status ?? "";
-    const val = wfRec?.decisions.validator?.status ?? "";
-    const isRev = a1 === "Revision" || a2 === "Revision" || chk === "Revision" || val === "Revision";
-    const isVal = val === "Validated" || a2 === "Validated";
-    const isA2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-    const isA1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-    const isChkDone = Boolean(chk && chk !== "Revision");
+    const disp = wfRec ? deriveFourStepDisplayStatus(wfRec, ownerUser) : "Unsubmitted";
+    const isRev = disp === "Revision";
+    const isVal = disp === "Validated";
 
     let statusLabel = "Draft";
     let statusTone: "validated" | "in_progress" | "revision" | "submitted" = "submitted";
@@ -1404,16 +1399,16 @@ function SMARTGoalsWorkspace({
     } else if (isVal) {
       statusLabel = "Validated";
       statusTone = "validated";
-    } else if (isA2Done) {
+    } else if (disp === "Pending-Validate") {
       statusLabel = "Pending-Validate (HR ICF)";
       statusTone = "in_progress";
-    } else if (isA1Done) {
+    } else if (disp === "Pending-Approver 2") {
       statusLabel = "Pending-Approver 2";
       statusTone = "in_progress";
-    } else if (isChkDone) {
+    } else if (disp === "Pending-Approver 1") {
       statusLabel = "Pending-Approver 1";
       statusTone = "in_progress";
-    } else if (wfRec) {
+    } else if (disp === "Pending-Check" || wfRec) {
       statusLabel = "Submitted · Pending Check HR Unit";
       statusTone = "submitted";
     }
@@ -1949,6 +1944,7 @@ function SMARTGoalsWorkspace({
   };
 
   void ALL_TABS;
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="flex flex-col gap-6">
@@ -1961,12 +1957,14 @@ function SMARTGoalsWorkspace({
         />
       )}
 
-      <ModuleApprovalStatusBar
-        module="SMART Goals"
-        phase="setting"
-        submittedOverride={submitted}
-        employeeId={ownerUser.employeeId}
-      />
+      {!isHeaderCollapsed && (
+        <ModuleApprovalStatusBar
+          module="SMART Goals"
+          phase="setting"
+          submittedOverride={submitted}
+          employeeId={ownerUser.employeeId}
+        />
+      )}
 
       {!submitted && !isViewOnly && view === "input" && (
         <InputView
@@ -2080,15 +2078,18 @@ export function SMARTGoalsPage() {
 
   const [selectedWsId, setSelectedWsId] = useState<string>(() => workspaces[workspaces.length - 1]?.id ?? `self-${activeUser.employeeId}`);
   const activeWs = workspaces.find((w) => w.id === selectedWsId) ?? workspaces[workspaces.length - 1];
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="w-full flex flex-col gap-6">
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">SMART Goals</h1>
-          <p className="text-gray-500 text-sm">2026 Performance Appraisal</p>
+      {!isHeaderCollapsed && (
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">SMART Goals</h1>
+            <p className="text-gray-500 text-sm">2026 Performance Appraisal</p>
+          </div>
         </div>
-      </div>
+      )}
 
       {workspaces.length > 1 && (
         <div className="flex gap-1 border-b border-gray-200 flex-wrap">

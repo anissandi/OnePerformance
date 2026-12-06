@@ -1,7 +1,28 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import path from 'path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
+
+function viteHmrSafeSendPlugin(): Plugin {
+  return {
+    name: 'vite-hmr-safe-send',
+    apply: 'serve',
+    enforce: 'post',
+    transform(code, id) {
+      const cleanId = id.split('?')[0].replace(/\\/g, '/')
+      if (!cleanId.endsWith('/vite/dist/client/client.mjs')) return null
+      let patched = code.replace(
+        'throw new Error("send was called before connect");',
+        'if (data && typeof data === "object" && data.type === "custom" && data.event === "vite:invalidate" && typeof location !== "undefined") { location.reload(); } return;',
+      )
+      patched = patched.replace(
+        'ws.send(JSON.stringify(data));',
+        'if (ws && ws.readyState === ws.OPEN) { ws.send(JSON.stringify(data)); }',
+      )
+      return patched === code ? null : { code: patched, map: null }
+    },
+  }
+}
 
 export default defineConfig({
   // Baca baik VITE_* maupun NEXT_PUBLIC_* (yang ditambahkan otomatis saat klik "Connect project" pada integrasi Supabase <-> Vercel,
@@ -12,6 +33,7 @@ export default defineConfig({
     // Tailwind is not being actively used – do not remove them
     react(),
     tailwindcss(),
+    viteHmrSafeSendPlugin(),
   ],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-router'],

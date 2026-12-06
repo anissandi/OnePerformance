@@ -83,9 +83,10 @@ export function CopyKpiFromSourceModal<T extends CopyableKpiRow>({
   const th = "border border-[#1A284F]/25 px-2 py-2 text-center text-[11px] font-semibold whitespace-nowrap";
   const td = "border border-gray-200 px-2 py-1.5 align-top text-[11px] text-gray-700";
   const formatCascadingSummary = (r: T): string => {
-    if (r.cascadingMap && Object.keys(r.cascadingMap).length > 0) {
+    if (r.cascadingMap && Object.values(r.cascadingMap).some(Boolean)) {
       return Object.entries(r.cascadingMap)
         .filter(([, v]) => Boolean(v))
+        .sort(([a], [b]) => a.localeCompare(b, "id", { sensitivity: "base", numeric: true }))
         .map(([k, v]) => `${k}: ${v}`)
         .join(", ") || "—";
     }

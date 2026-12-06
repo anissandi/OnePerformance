@@ -598,8 +598,8 @@ export interface PersonalFourStepProfile {
 /**
  * Menentukan urutan tahapan wajib pada modul 4-step:
  * - KPI & RCA milik Director: Submit -> HR ICF Validate -> Done (`["validator"]`)
- * - KPI & RCA milik GM / VGM: Submit -> HR ICF Validate -> AP1 -> AP2 -> Done (`["validator", "approver1", "approver2"]`)
- * - Modul lainnya (termasuk SMART Goals) & role non-eksekutif: Submit -> HR Unit Check -> AP1 -> AP2 -> HR ICF Validate -> Done
+ * - KPI, SMART Goals (Setting & Measurement), & RCA milik GM / VGM: Submit -> HR ICF Validate -> AP1 -> AP2 -> Done (`["validator", "approver1", "approver2"]`)
+ * - Role non-eksekutif lainnya (& SMART Goals milik Director): Submit -> HR Unit Check -> AP1 -> AP2 -> HR ICF Validate -> Done
  */
 export function resolvePersonalFourStepProfile(
   ownerUser?: ManagedUser | null,
@@ -611,6 +611,7 @@ export function resolvePersonalFourStepProfile(
   const hasAp2 = Boolean(ap2Ref);
   const sameAp1Ap2 = Boolean(hasAp1 && hasAp2 && ap1Ref.toLowerCase() === ap2Ref.toLowerCase());
   const isKpiOrRca = moduleType === "KPI" || moduleType === "RCA";
+  const isFourStepModule = isKpiOrRca || moduleType === "SMART Goals";
 
   if (isKpiOrRca && ownerUser && isDirectorRoleOrGrouping(ownerUser)) {
     return {
@@ -623,7 +624,7 @@ export function resolvePersonalFourStepProfile(
     };
   }
 
-  if (isKpiOrRca && ownerUser && isGmOrVgmRole(ownerUser)) {
+  if (isFourStepModule && ownerUser && isGmOrVgmRole(ownerUser)) {
     const orderedStages: WorkflowStageRole[] = ["validator"];
     if (hasAp1) {
       orderedStages.push("approver1");

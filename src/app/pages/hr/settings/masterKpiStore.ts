@@ -7,7 +7,14 @@ import {
   savePersistedState,
   syncToSupabase,
 } from "../../../services/supabaseClient";
-import { getMasterCompanyGroups, getMasterCompanyLocations, resolveMasterCompanyUnitName } from "./masterCompanyStore";
+import {
+  getMasterCompanyGroups,
+  getMasterCompanyLocations,
+  loadMasterCompanyCatalog,
+  resolveMasterCompanyUnitName,
+  resolveMasterGroupNameForUnit,
+} from "./masterCompanyStore";
+import { isDirectorRoleOrGrouping, loadManagedUsers } from "../../../store/authStore";
 
 const KEY = "master_kpi_data";
 export const MASTER_KPI_FORMATS_KEY = "master_kpi_formats_v1";
@@ -37,6 +44,13 @@ export interface MasterKpiStore {
   bobot:           string[];
   polaritas:       string[];
   cascading:       MasterCodeDescItem[];
+  // ── Metadata pemetaan Company Group & versi katalog dinamis ──
+  scopeCatalogVersion?: number;
+  cascadingCatalogVersion?: number;
+  scopeGroupMap?: Record<string, string[]>;
+  cascadingGroupMap?: Record<string, string[]>;
+  removedDefaultScopes?: string[];
+  removedDefaultCascading?: string[];
 }
 
 export interface MasterKpiFormatItem {
@@ -107,11 +121,16 @@ export interface MasterKpiBusinessHistoryEntry {
 
 const DEFAULTS: MasterKpiStore = {
   scope: [
-    "RSUP Group", "RSUP Industry",
-    "RMD", "MPD", "WCC",
-    "PT RSUP (Industry)", "PT RSUP (Perkebunan)",
-    "PT RSTM", "PT GHS", "PT RSUP ASD",
-    "PT Pulau Sambu (Jakarta)", "PT Pulau Sambu (Guntung)", "PT Pulau Sambu (Kuala Enok)",
+    "RSUP Group",
+    "Sambu Group",
+    "PSJ",
+    "PSG",
+    "PSKE",
+    "RSUP IND",
+    "RSUP PKB",
+    "RSTM",
+    "GHS",
+    "RSUP ASD",
   ],
   section: [
     "Kinerja K3L Terintegrasi (SMK3/HSE)", "Finansial", "Produksi",
@@ -143,20 +162,366 @@ const DEFAULTS: MasterKpiStore = {
   ],
   polaritas:     ["Maximize", "Minimize", "Stabilize"],
   cascading: [
-    { value: "COO",           description: "COO"           },
-    { value: "GM Industry",   description: "GM Industry"   },
-    { value: "VGM Industry",  description: "VGM Industry"  },
-    { value: "GM Perkebunan", description: "GM Perkebunan" },
-    { value: "VGM Perkebunan",description: "VGM Perkebunan"},
-    { value: "GM ASD",        description: "GM ASD"        },
-    { value: "GM RSTM",       description: "GM RSTM"       },
-    { value: "GM GHS",        description: "GM GHS"        },
-    { value: "GM PSG",        description: "GM PSG"        },
-    { value: "GM PSKE",       description: "GM PSKE"       },
-    { value: "VGM PSG",       description: "VGM PSG"       },
-    { value: "VGM PSKE",      description: "VGM PSKE"      },
+    { value: "Director", description: "Director" },
+    { value: "PSJ",      description: "PSJ"      },
+    { value: "PSG",      description: "PSG"      },
+    { value: "PSKE",     description: "PSKE"     },
+    { value: "RSUP IND", description: "RSUP IND" },
+    { value: "RSUP PKB", description: "RSUP PKB" },
+    { value: "RSTM",     description: "RSTM"     },
+    { value: "GHS",      description: "GHS"      },
+    { value: "RSUP ASD", description: "RSUP ASD" },
   ],
+  scopeCatalogVersion: 2,
+  cascadingCatalogVersion: 2,
 };
+
+const LEGACY_V1_HARDCODED_SCOPES = new Set(
+  [
+    "rsup industry",
+    "rmd",
+    "mpd",
+    "wcc",
+    "pt rsup (industry)",
+    "pt rsup (perkebunan)",
+    "pt rstm",
+    "pt ghs",
+    "pt rsup asd",
+    "asd",
+    "pt pulau sambu (jakarta)",
+    "pt pulau sambu (guntung)",
+    "pt pulau sambu (kuala enok)",
+  ].map((s) => s.toLowerCase()),
+);
+
+const LEGACY_V1_HARDCODED_CASCADING = new Set(
+  [
+    "coo",
+    "gm industry",
+    "vgm industry",
+    "gm perkebunan",
+    "vgm perkebunan",
+    "gm asd",
+    "gm rstm",
+    "gm ghs",
+    "gm psg",
+    "gm pske",
+    "vgm psg",
+    "vgm pske",
+  ].map((s) => s.toLowerCase()),
+);
+
+function isValidOrgToken(val?: string | null): boolean {
+  const s = String(val ?? "").trim();
+  if (!s) return false;
+  const low = s.toLowerCase();
+  return low !== "-" && low !== "—" && low !== "n/a" && low !== "na" && low !== "none";
+}
+
+export function sortAlphaId(a: string, b: string): number {
+  return a.localeCompare(b, "id", { sensitivity: "base", numeric: true });
+}
+
+export interface DynamicMasterScopeCatalog {
+  items: string[];
+  groupMap: Record<string, string[]>;
+  sourceMap: Record<string, "Company Group" | "Abb.Unit" | "Divisi" | "Departement">;
+}
+
+/**
+ * Membangun daftar default `Scope` secara dinamis dari:
+ * 1. `/settings/master/company`: `Company Group` dan `Abb.Unit`
+ * 2. User Management (`loadManagedUsers()`): `Divisi` dan `Departement`
+ */
+export function buildDynamicDefaultScopeCatalog(): DynamicMasterScopeCatalog {
+  const canonicalByLower = new Map<string, string>();
+  const groupsByLower = new Map<string, Set<string>>();
+  const sourceByLower = new Map<string, "Company Group" | "Abb.Unit" | "Divisi" | "Departement">();
+
+  const register = (
+    rawLabel: string | undefined | null,
+    groupName: string | undefined | null,
+    source: "Company Group" | "Abb.Unit" | "Divisi" | "Departement",
+  ) => {
+    const label = String(rawLabel ?? "").trim();
+    if (!isValidOrgToken(label)) return;
+    const low = label.toLowerCase();
+    if (!canonicalByLower.has(low)) {
+      canonicalByLower.set(low, label);
+    }
+    if (!sourceByLower.has(low)) {
+      sourceByLower.set(low, source);
+    }
+    const grp = String(groupName ?? "").trim();
+    if (grp) {
+      let set = groupsByLower.get(low);
+      if (!set) {
+        set = new Set<string>();
+        groupsByLower.set(low, set);
+      }
+      set.add(grp);
+    }
+  };
+
+  const companyRows = loadMasterCompanyCatalog().rows;
+  for (const row of companyRows) {
+    if (row.companyGroup) {
+      register(row.companyGroup, row.companyGroup, "Company Group");
+    }
+    if (row.abbUnit) {
+      register(row.abbUnit, row.companyGroup, "Abb.Unit");
+    }
+  }
+
+  const managedUsers = loadManagedUsers();
+  for (const u of managedUsers) {
+    if (u.status === "Inactive") continue;
+    const userGroups = new Set<string>();
+    if (u.company) {
+      userGroups.add(resolveMasterGroupNameForUnit(u.company));
+    }
+    for (const mu of u.managedUnits ?? []) {
+      if (mu) userGroups.add(resolveMasterGroupNameForUnit(mu));
+    }
+    if (userGroups.size === 0) {
+      const fallbackGrp = getMasterCompanyGroups()[0]?.name;
+      if (fallbackGrp) userGroups.add(fallbackGrp);
+    }
+    for (const grp of userGroups) {
+      register(u.division, grp, "Divisi");
+      register(u.department, grp, "Departement");
+      for (const extraDiv of u.divisionRoleScopes ?? []) {
+        register(extraDiv, grp, "Divisi");
+      }
+      for (const mDiv of u.managedDivisions ?? []) {
+        register(mDiv, grp, "Divisi");
+      }
+      for (const mDept of u.managedDepartments ?? []) {
+        register(mDept, grp, "Departement");
+      }
+    }
+  }
+
+  const items = Array.from(canonicalByLower.values()).sort(sortAlphaId);
+  const groupMap: Record<string, string[]> = {};
+  const sourceMap: Record<string, "Company Group" | "Abb.Unit" | "Divisi" | "Departement"> = {};
+  for (const [low, canon] of canonicalByLower.entries()) {
+    groupMap[canon] = Array.from(groupsByLower.get(low) ?? []);
+    const src = sourceByLower.get(low);
+    if (src) sourceMap[canon] = src;
+  }
+  return { items, groupMap, sourceMap };
+}
+
+export interface DynamicMasterCascadingCatalog {
+  items: MasterCodeDescItem[];
+  groupMap: Record<string, string[]>;
+}
+
+/**
+ * Membangun daftar default `Cascading Role` secara dinamis dari:
+ * 1. `Director` dari role `Director`
+ * 2. Unit/bisnis dari `Abb.Unit` di `/settings/master/company`
+ */
+export function buildDynamicDefaultCascadingCatalog(): DynamicMasterCascadingCatalog {
+  const companyRows = loadMasterCompanyCatalog().rows;
+  const allGroups = getMasterCompanyGroups().map((g) => g.name).filter(Boolean);
+  const canonicalByLower = new Map<string, MasterCodeDescItem>();
+  const groupsByLower = new Map<string, Set<string>>();
+
+  const register = (value: string, description: string, groups: string[]) => {
+    const v = String(value ?? "").trim();
+    if (!v) return;
+    const low = v.toLowerCase();
+    if (!canonicalByLower.has(low)) {
+      canonicalByLower.set(low, { value: v, description: String(description ?? v).trim() || v });
+    }
+    let set = groupsByLower.get(low);
+    if (!set) {
+      set = new Set<string>();
+      groupsByLower.set(low, set);
+    }
+    for (const g of groups) {
+      if (g) set.add(g);
+    }
+  };
+
+  // 1. Director dari Role Director (berlaku untuk seluruh Company Group yang memiliki Director / seluruh Group di Master Company)
+  const directorUserGroups = new Set<string>(allGroups);
+  for (const u of loadManagedUsers()) {
+    if (u.status !== "Inactive" && (u.role === "Director" || isDirectorRoleOrGrouping(u)) && u.company) {
+      directorUserGroups.add(resolveMasterGroupNameForUnit(u.company));
+    }
+  }
+  register("Director", "Director", directorUserGroups.size > 0 ? Array.from(directorUserGroups) : ["*"]);
+
+  // 2. Unit/bisnis dari Abb.Unit di /settings/master/company
+  for (const row of companyRows) {
+    const abb = String(row.abbUnit ?? "").trim();
+    if (!abb) continue;
+    register(abb, abb, row.companyGroup ? [row.companyGroup] : allGroups);
+  }
+
+  const items = Array.from(canonicalByLower.values()).sort((a, b) =>
+    sortAlphaId(a.description || a.value, b.description || b.value),
+  );
+  const groupMap: Record<string, string[]> = {};
+  for (const [low, item] of canonicalByLower.entries()) {
+    groupMap[item.value] = Array.from(groupsByLower.get(low) ?? []);
+  }
+  return { items, groupMap };
+}
+
+function normalizeGroupLookupTarget(rawGroup?: string | null): string {
+  const cleaned = String(rawGroup ?? "")
+    .trim()
+    .replace(/^corporate-/i, "")
+    .replace(/^kpi\s+/i, "")
+    .trim();
+  if (!cleaned) return "";
+  return resolveMasterGroupNameForUnit(cleaned);
+}
+
+function inferHeuristicGroupsForLabel(label: string): string[] {
+  const up = label.trim().toUpperCase();
+  if (!up) return ["*"];
+  // Cek apakah persis cocok dengan salah satu unit/abbUnit/group di Master Company
+  for (const r of loadMasterCompanyCatalog().rows) {
+    if (
+      r.companyGroup.trim().toUpperCase() === up ||
+      r.abbUnit.trim().toUpperCase() === up ||
+      r.companyUnit.trim().toUpperCase() === up ||
+      (r.aliases ?? []).some((al) => al.trim().toUpperCase() === up)
+    ) {
+      return [r.companyGroup];
+    }
+  }
+  if (/\b(SAMBU|PSJ|PSG|PSKE)\b/i.test(up)) {
+    return [resolveMasterGroupNameForUnit("Sambu Group")];
+  }
+  if (/\b(RSUP|RSTM|GHS|ASD)\b/i.test(up)) {
+    return [resolveMasterGroupNameForUnit("RSUP Group")];
+  }
+  return ["*"];
+}
+
+function findCaseInsensitiveMapGroups(
+  map: Record<string, string[]> | undefined,
+  key: string,
+): string[] | undefined {
+  if (!map) return undefined;
+  if (Array.isArray(map[key]) && map[key].length > 0) return map[key];
+  const low = key.trim().toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (k.trim().toLowerCase() === low && Array.isArray(v) && v.length > 0) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+/** Mengembalikan daftar `Company Group` tempat suatu item `Scope` terdaftar (`["*"]` = semua group). */
+export function resolveScopeItemGroups(scopeValue: string, store?: MasterKpiStore): string[] {
+  const eff = store ?? loadMasterKpi();
+  const explicit = findCaseInsensitiveMapGroups(eff.scopeGroupMap, scopeValue);
+  const dyn = findCaseInsensitiveMapGroups(buildDynamicDefaultScopeCatalog().groupMap, scopeValue);
+  const merged = new Set<string>([...(explicit ?? []), ...(dyn ?? [])]);
+  if (merged.size > 0) return Array.from(merged);
+  return inferHeuristicGroupsForLabel(scopeValue);
+}
+
+/** Mengembalikan daftar `Company Group` tempat suatu `Cascading Role` terdaftar (`["*"]` = semua group). */
+export function resolveCascadingItemGroups(roleValue: string, store?: MasterKpiStore): string[] {
+  const eff = store ?? loadMasterKpi();
+  const explicit = findCaseInsensitiveMapGroups(eff.cascadingGroupMap, roleValue);
+  const dyn = findCaseInsensitiveMapGroups(buildDynamicDefaultCascadingCatalog().groupMap, roleValue);
+  const merged = new Set<string>([...(explicit ?? []), ...(dyn ?? [])]);
+  if (merged.size > 0) return Array.from(merged);
+  if (roleValue.trim().toLowerCase() === "director") return ["*"];
+  return inferHeuristicGroupsForLabel(roleValue);
+}
+
+function matchesTargetGroup(itemGroups: string[], targetGroup: string): boolean {
+  if (!targetGroup) return true;
+  const lowTarget = targetGroup.trim().toLowerCase();
+  return itemGroups.some((g) => {
+    const t = g.trim();
+    if (!t || t === "*") return true;
+    return (
+      t.toLowerCase() === lowTarget ||
+      resolveMasterGroupNameForUnit(t).trim().toLowerCase() === lowTarget
+    );
+  });
+}
+
+/**
+ * Mengambil opsi `Scope` yang difilter khusus sesuai `KPI Group` yang sedang dibuat/diedit
+ * dan diurutkan secara alfabetis (A–Z).
+ */
+export function getFilteredMasterScopesForGroup(
+  groupName?: string | null,
+  store?: MasterKpiStore,
+): string[] {
+  const eff = store ?? loadMasterKpi();
+  const target = normalizeGroupLookupTarget(groupName);
+  const dynScopeCat = buildDynamicDefaultScopeCatalog();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of eff.scope ?? []) {
+    const val = String(raw ?? "").trim();
+    if (!val) continue;
+    const low = val.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    const explicit = findCaseInsensitiveMapGroups(eff.scopeGroupMap, val);
+    const dyn = findCaseInsensitiveMapGroups(dynScopeCat.groupMap, val);
+    const groups =
+      explicit || dyn
+        ? Array.from(new Set([...(explicit ?? []), ...(dyn ?? [])]))
+        : inferHeuristicGroupsForLabel(val);
+    if (matchesTargetGroup(groups, target)) {
+      out.push(val);
+    }
+  }
+  return out.sort(sortAlphaId);
+}
+
+/**
+ * Mengambil opsi `Cascading Role` yang difilter khusus sesuai `KPI Group` yang sedang dibuat/diedit
+ * dan diurutkan secara alfabetis (A–Z).
+ */
+export function getFilteredMasterCascadingForGroup(
+  groupName?: string | null,
+  store?: MasterKpiStore,
+): MasterCodeDescItem[] {
+  const eff = store ?? loadMasterKpi();
+  const target = normalizeGroupLookupTarget(groupName);
+  const dynCascCat = buildDynamicDefaultCascadingCatalog();
+  const seen = new Set<string>();
+  const out: MasterCodeDescItem[] = [];
+  for (const item of eff.cascading ?? []) {
+    const val = String(item?.value ?? "").trim();
+    if (!val) continue;
+    const low = val.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    const explicit = findCaseInsensitiveMapGroups(eff.cascadingGroupMap, val);
+    const dyn = findCaseInsensitiveMapGroups(dynCascCat.groupMap, val);
+    const groups =
+      explicit || dyn
+        ? Array.from(new Set([...(explicit ?? []), ...(dyn ?? [])]))
+        : val.toLowerCase() === "director"
+        ? ["*"]
+        : inferHeuristicGroupsForLabel(val);
+    if (matchesTargetGroup(groups, target)) {
+      out.push({
+        value: val,
+        description: String(item.description ?? val).trim() || val,
+      });
+    }
+  }
+  return out.sort((a, b) => sortAlphaId(a.description || a.value, b.description || b.value));
+}
 
 function normalizeMasterTrackingPeriods(list?: string[]): string[] {
   const canonMap = (raw: string): string => {
@@ -181,26 +546,90 @@ function normalizeMasterTrackingPeriods(list?: string[]): string[] {
 }
 
 export function loadMasterKpi(): MasterKpiStore {
+  const dynScopeCat = buildDynamicDefaultScopeCatalog();
+  const dynCascCat = buildDynamicDefaultCascadingCatalog();
   try {
-    const dynScopes = [
-      ...getMasterCompanyGroups().map((g) => g.name),
-      ...getMasterCompanyLocations().map((l) => l.company),
-    ];
     const stored = safeGetLocalRaw(KEY);
     if (stored) {
       const parsed = JSON.parse(stored) as Partial<MasterKpiStore>;
       const mergedPerspektif = Array.isArray(parsed.perspektif) && parsed.perspektif.length > 0
         ? parsed.perspektif
         : DEFAULTS.perspektif;
+
+      // 1) Merge dynamic default Scopes + custom Admin Scopes (migrasi mulus dari v1)
+      const isScopeV2 = parsed.scopeCatalogVersion === 2;
+      const removedScopesLower = new Set(
+        (parsed.removedDefaultScopes ?? []).map((s) => String(s ?? "").trim().toLowerCase()).filter(Boolean),
+      );
+      const scopeByLower = new Map<string, string>();
+      for (const defScope of dynScopeCat.items) {
+        const low = defScope.toLowerCase();
+        if (!removedScopesLower.has(low)) {
+          scopeByLower.set(low, defScope);
+        }
+      }
+      if (Array.isArray(parsed.scope)) {
+        for (const rawS of parsed.scope) {
+          const cleanS = String(rawS ?? "").trim();
+          if (!cleanS) continue;
+          const low = cleanS.toLowerCase();
+          if (!isScopeV2 && LEGACY_V1_HARDCODED_SCOPES.has(low) && !scopeByLower.has(low)) {
+            continue;
+          }
+          if (!scopeByLower.has(low)) {
+            scopeByLower.set(low, cleanS);
+          }
+        }
+      }
+      const mergedScopes = Array.from(scopeByLower.values()).sort(sortAlphaId);
+      const mergedScopeGroupMap: Record<string, string[]> = {
+        ...dynScopeCat.groupMap,
+        ...(parsed.scopeGroupMap ?? {}),
+      };
+
+      // 2) Merge dynamic default Cascading Roles (Director + Abb.Unit) + custom Admin Cascading Roles
+      const isCascV2 = parsed.cascadingCatalogVersion === 2;
+      const removedCascLower = new Set(
+        (parsed.removedDefaultCascading ?? []).map((s) => String(s ?? "").trim().toLowerCase()).filter(Boolean),
+      );
+      const cascByLower = new Map<string, MasterCodeDescItem>();
+      for (const defCasc of dynCascCat.items) {
+        const low = defCasc.value.toLowerCase();
+        if (!removedCascLower.has(low)) {
+          cascByLower.set(low, defCasc);
+        }
+      }
+      if (Array.isArray(parsed.cascading)) {
+        for (const item of parsed.cascading) {
+          const cleanVal = String(item?.value ?? "").trim();
+          if (!cleanVal) continue;
+          const low = cleanVal.toLowerCase();
+          if (!isCascV2 && LEGACY_V1_HARDCODED_CASCADING.has(low) && !cascByLower.has(low)) {
+            continue;
+          }
+          if (!cascByLower.has(low)) {
+            cascByLower.set(low, {
+              value: cleanVal,
+              description: String(item?.description ?? cleanVal).trim() || cleanVal,
+            });
+          } else if (isCascV2 && item?.description) {
+            cascByLower.set(low, {
+              value: cleanVal,
+              description: String(item.description).trim() || cleanVal,
+            });
+          }
+        }
+      }
+      const mergedCascading = Array.from(cascByLower.values()).sort((a, b) =>
+        sortAlphaId(a.description || a.value, b.description || b.value),
+      );
+      const mergedCascadingGroupMap: Record<string, string[]> = {
+        ...dynCascCat.groupMap,
+        ...(parsed.cascadingGroupMap ?? {}),
+      };
+
       return {
-        scope: Array.isArray(parsed.scope) && parsed.scope.length > 0
-          ? Array.from(
-              new Set([
-                ...parsed.scope.map((s) => (s.trim().toUpperCase() === "ASD" ? "PT RSUP ASD" : s)),
-                ...dynScopes,
-              ]),
-            )
-          : Array.from(new Set([...DEFAULTS.scope, ...dynScopes])),
+        scope: mergedScopes,
         section: Array.isArray(parsed.section) && parsed.section.length > 0 ? parsed.section : DEFAULTS.section,
         personalSection:
           Array.isArray(parsed.personalSection) && parsed.personalSection.length > 0
@@ -224,28 +653,39 @@ export function loadMasterKpi(): MasterKpiStore {
           Array.isArray(parsed.polaritas) && parsed.polaritas.length > 0
             ? parsed.polaritas
             : DEFAULTS.polaritas,
-        cascading:
-          Array.isArray(parsed.cascading) && parsed.cascading.length > 0
-            ? parsed.cascading
-            : DEFAULTS.cascading,
+        cascading: mergedCascading,
+        scopeCatalogVersion: 2,
+        cascadingCatalogVersion: 2,
+        scopeGroupMap: mergedScopeGroupMap,
+        cascadingGroupMap: mergedCascadingGroupMap,
+        removedDefaultScopes: Array.from(removedScopesLower),
+        removedDefaultCascading: Array.from(removedCascLower),
       };
     }
   } catch { /* ignore */ }
-  const dynScopes = [
-    ...getMasterCompanyGroups().map((g) => g.name),
-    ...getMasterCompanyLocations().map((l) => l.company),
-  ];
   return {
     ...DEFAULTS,
-    scope: Array.from(new Set([...DEFAULTS.scope, ...dynScopes])),
+    scope: dynScopeCat.items,
+    cascading: dynCascCat.items,
+    scopeCatalogVersion: 2,
+    cascadingCatalogVersion: 2,
+    scopeGroupMap: dynScopeCat.groupMap,
+    cascadingGroupMap: dynCascCat.groupMap,
+    removedDefaultScopes: [],
+    removedDefaultCascading: [],
   };
 }
 
 export function saveMasterKpi(data: MasterKpiStore): void {
-  savePersistedState(KEY, data, {
+  const normalized: MasterKpiStore = {
+    ...data,
+    scopeCatalogVersion: 2,
+    cascadingCatalogVersion: 2,
+  };
+  savePersistedState(KEY, normalized, {
     kind: "master-catalog",
     catalogKey: KEY,
-    data,
+    data: normalized,
     audit: {
       action: "Update",
       module: "HR Settings",

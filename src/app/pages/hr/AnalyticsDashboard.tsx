@@ -72,7 +72,7 @@ import {
   getActiveUser as getActiveUserForScope,
   resolveUserAllowedModules as resolveAllowedModulesForScope,
 } from "../../store/authStore";
-import { loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
+import { evaluateFourStepWorkflowState, loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
 import { buildLiveTimelineRowsFromActivation } from "./ModuleActivation";
 import { SCORE_WEIGHT_EVENT } from "../shared/scoringWeightStore";
 import { ACCESS_UPDATED_EVENT, hasRolePermission } from "./settings/AccessManagement";
@@ -199,15 +199,14 @@ function describeModuleApprovalStage(
   const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
 
   if (isFive) {
-    const bypassCheck = shouldBypassCheckerForSubmission(owner.employeeId);
-    const valDone = val === "Validated" || a2 === "Validated";
-    const chkDone = Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"));
-    if (val === "Revision" || a2 === "Revision" || a1 === "Revision" || chk === "Revision") {
+    const fourEval = evaluateFourStepWorkflowState(rec, owner);
+    if (fourEval.activeStage === "revision") {
       return "Revision";
     }
-    if (valDone) return "Validated";
-    if (a2Done || a1Done) return "Approved";
-    if (chkDone && !bypassCheck) return "Checked";
+    if (fourEval.activeStage === "validated") return "Validated";
+    if (fourEval.a2Done || fourEval.a1Done) return "Approved";
+    if (fourEval.profile.mode === "gm_vgm_icf_first" && fourEval.validatorStepDone) return "Checked";
+    if (fourEval.checkerDone && !fourEval.profile.bypassChecker) return "Checked";
     return "Pending";
   }
 
@@ -1638,18 +1637,17 @@ function ApprovalTrackingBottleneckSection({
         const modDisplay = formatWorkflowModuleName(rec);
 
         const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
-        const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(rec.employeeId);
+        const fourEval = isFourStep ? evaluateFourStepWorkflowState(rec, owner, allManaged) : null;
+        const bypassCheck = fourEval ? fourEval.profile.bypassChecker : false;
         const chk = rec.decisions.checker?.status ?? "";
         const a1 = rec.decisions.approver1?.status ?? "";
         const a2 = rec.decisions.approver2?.status ?? "";
         const val = rec.decisions.validator?.status ?? "";
 
-        const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-        const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-        const valDone = isFourStep ? val === "Validated" || a2 === "Validated" : a2Done;
-        const chkDone = isFourStep
-          ? Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"))
-          : true;
+        const a1Done = fourEval ? fourEval.a1Done : (a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated");
+        const a2Done = fourEval ? fourEval.a2Done : (a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated");
+        const valDone = fourEval ? fourEval.validatorStepDone : a2Done;
+        const chkDone = fourEval ? fourEval.checkerDone : true;
 
         // Checking stage
         if (idxCheck >= 0 && isFourStep) {
@@ -1709,13 +1707,15 @@ function ApprovalTrackingBottleneckSection({
             status: "revision",
             revisionNote: rec.decisions.approver1?.note,
           });
-        } else if (a1Done) {
+        } else if (a1Done || fourEval?.profile.mode === "director_icf_only") {
           stages[idxAp1].completed += 1;
-        } else if (chkDone && chk !== "Revision") {
+        } else if (fourEval ? fourEval.activeStage === "approver1" : (chkDone && chk !== "Revision")) {
           stages[idxAp1].waiting += 1;
           const ap = resolveApproverPerson(owner, "Approval 1");
           const enteredA1Date =
-            isFourStep && !bypassCheck && rec.decisions.checker?.date
+            fourEval?.profile.mode === "gm_vgm_icf_first"
+              ? rec.decisions.validator?.date || rec.submittedDate
+              : isFourStep && !bypassCheck && rec.decisions.checker?.date
               ? rec.decisions.checker.date
               : rec.submittedDate;
           stages[idxAp1].waitingItems.push({
@@ -1751,9 +1751,9 @@ function ApprovalTrackingBottleneckSection({
             status: "revision",
             revisionNote: rec.decisions.approver2?.note,
           });
-        } else if (a2Done || (!owner?.regNoAp2 && !isFourStep && a1Done)) {
+        } else if (a2Done || fourEval?.profile.mode === "director_icf_only" || (!owner?.regNoAp2 && !isFourStep && a1Done)) {
           stages[idxAp2].completed += 1;
-        } else if (a1Done && a1 !== "Revision") {
+        } else if (fourEval ? fourEval.activeStage === "approver2" : (a1Done && a1 !== "Revision")) {
           stages[idxAp2].waiting += 1;
           const ap = resolveApproverPerson(owner, "Approval 2");
           const enteredA2Date = rec.decisions.approver1?.date || rec.submittedDate;
@@ -1793,10 +1793,13 @@ function ApprovalTrackingBottleneckSection({
             });
           } else if (valDone) {
             stages[idxVal].completed += 1;
-          } else if (a2Done && a2 !== "Revision") {
+          } else if (fourEval?.activeStage === "validator") {
             stages[idxVal].waiting += 1;
             const ap = resolveApproverPerson(owner, "Validate");
-            const enteredValDate = rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate;
+            const enteredValDate =
+              fourEval.profile.mode === "gm_vgm_icf_first" || fourEval.profile.mode === "director_icf_only"
+                ? rec.submittedDate
+                : rec.decisions.approver2?.date || rec.decisions.approver1?.date || rec.submittedDate;
             stages[idxVal].waitingItems.push({
               id: `${rec.employeeId}-${rec.module}-${rec.phase}-val-wait`,
               employeeId: owner?.employeeId || rec.employeeId,

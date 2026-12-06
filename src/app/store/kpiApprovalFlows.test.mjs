@@ -348,9 +348,10 @@ const makeRow = (owner, type, phase, stage, roleForRow) => ({
   assert.equal(rcaProf.mode, "gm_vgm_icf_first");
   assert.deepEqual(rcaProf.orderedStages, ["validator", "approver1", "approver2"]);
 
-  // SMART Goals stays standard!
+  // SMART Goals (Setting & Measurement) for GM & VGM also follows gm_vgm_icf_first!
   const sgProf = mod.resolvePersonalFourStepProfile(gm, "SMART Goals");
-  assert.equal(sgProf.mode, "standard");
+  assert.equal(sgProf.mode, "gm_vgm_icf_first");
+  assert.deepEqual(sgProf.orderedStages, ["validator", "approver1", "approver2"]);
 
   // Simulate an IN-FLIGHT legacy KPI Setting record where AP1 had already approved before HR ICF Validate
   setActive(gm.employeeId);
@@ -439,6 +440,116 @@ const makeRow = (owner, type, phase, stage, roleForRow) => ({
   const empProf = mod.resolvePersonalFourStepProfile(emp, "KPI");
   assert.equal(empProf.mode, "standard");
   assert.deepEqual(empProf.orderedStages, ["checker", "approver1", "approver2", "validator"]);
+
+  const empSgProf = mod.resolvePersonalFourStepProfile(emp, "SMART Goals");
+  assert.equal(empSgProf.mode, "standard");
+  assert.deepEqual(empSgProf.orderedStages, ["checker", "approver1", "approver2", "validator"]);
+
+  const dir = byId["EMP-900"];
+  const dirSgProf = mod.resolvePersonalFourStepProfile(dir, "SMART Goals");
+  assert.equal(dirSgProf.mode, "standard");
+}
+
+// ─── 4B. SMART Goals Setting & Measurement: VGM / vGM & GM (Submit -> HR ICF Validate -> AP1 -> AP2 -> Validated) ───
+{
+  const vgm = byId["EMP-810"];
+  const vgmLowerVariant = { ...vgm, role: "vGM" };
+  const gm = byId["EMP-800"];
+  const dir = byId["EMP-900"];
+  const bod = byId["EMP-999"];
+  const hrUnit = byId["EMP-600"];
+  const hrIcf = byId["EMP-700"];
+
+  // Both VGM and vGM resolve to gm_vgm_icf_first for SMART Goals
+  assert.equal(mod.resolvePersonalFourStepProfile(vgm, "SMART Goals").mode, "gm_vgm_icf_first");
+  assert.equal(mod.resolvePersonalFourStepProfile(vgmLowerVariant, "SMART Goals").mode, "gm_vgm_icf_first");
+  // HR Unit Checker must NOT be in VGM/GM SMART Goals chain
+  assert.equal(mod.resolveWorkflowStageForTarget(hrUnit, vgm.employeeId, "SMART Goals", {}, testUsers, "setting"), null);
+  assert.equal(mod.resolveWorkflowStageForTarget(hrUnit, gm.employeeId, "SMART Goals", {}, testUsers, "measurement"), null);
+
+  // 4B-1. VGM SMART Goals Setting: Submit -> HR ICF Validate -> AP1 (GM) -> AP2 (Director) -> Validated
+  setActive(vgm.employeeId);
+  mod.submitWorkflowModule("SMART Goals", "setting", "12/04/2026", vgm.employeeId);
+  let sgSetRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), vgm.employeeId, "SMART Goals", "setting");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgSetRec, vgm, testUsers), "Pending-Validate");
+  assert.equal(mod.evaluateFourStepWorkflowState(sgSetRec, vgm, testUsers).isFinalValidated, false);
+
+  // Step 1: HR ICF Validate -> Validated-ICF (Setting NOT yet final Validated!)
+  setActive(hrIcf.employeeId);
+  const vgmSetValRow = makeRow(vgm, "SMART Goals", "setting", "validator", "approver2");
+  mod.registerWorkflowRows([vgmSetValRow], "approver2");
+  assert.equal(mod.workflowRowStatus(vgmSetValRow, "approver2")?.status, "Pending");
+  mod.saveWorkflowDecision(vgmSetValRow.no, "Validated", "13/04/2026", "ICF Validated VGM SMART Goals Setting");
+
+  sgSetRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), vgm.employeeId, "SMART Goals", "setting");
+  assert.equal(sgSetRec.decisions.validator?.status, "Validated-ICF");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgSetRec, vgm, testUsers), "Pending-Approver 1");
+  assert.equal(mod.evaluateFourStepWorkflowState(sgSetRec, vgm, testUsers).isFinalValidated, false);
+
+  // Step 2: AP1 (GM, regNoAp1 of VGM)
+  setActive(gm.employeeId);
+  const vgmSetAp1Row = makeRow(vgm, "SMART Goals", "setting", "approver1", "approver1");
+  mod.registerWorkflowRows([vgmSetAp1Row], "approver1");
+  assert.equal(mod.workflowRowStatus(vgmSetAp1Row, "approver1")?.status, "Pending");
+  mod.saveWorkflowDecision(vgmSetAp1Row.no, "Assessed-Approver 1", "14/04/2026", "Target SMART VGM disetujui AP1");
+
+  sgSetRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), vgm.employeeId, "SMART Goals", "setting");
+  assert.equal(sgSetRec.decisions.validator?.status, "Validated-ICF");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgSetRec, vgm, testUsers), "Pending-Approver 2");
+
+  // Step 3: AP2 (Director, regNoAp2 of VGM) -> Finalizes to Validated!
+  setActive(dir.employeeId);
+  const vgmSetAp2Row = makeRow(vgm, "SMART Goals", "setting", "approver2", "approver2");
+  mod.registerWorkflowRows([vgmSetAp2Row], "approver2");
+  assert.equal(mod.workflowRowStatus(vgmSetAp2Row, "approver2")?.status, "Pending");
+  mod.saveWorkflowDecision(vgmSetAp2Row.no, "Assessed-Approver 2", "15/04/2026", "Target SMART VGM disetujui AP2");
+
+  sgSetRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), vgm.employeeId, "SMART Goals", "setting");
+  assert.equal(sgSetRec.decisions.validator?.status, "Validated");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgSetRec, vgm, testUsers), "Validated");
+  assert.equal(mod.evaluateFourStepWorkflowState(sgSetRec, vgm, testUsers).isFinalValidated, true);
+
+  // 4B-2. GM SMART Goals Measurement: Submit -> HR ICF Validate -> AP1 (Director) -> AP2 (BOD) -> Validated (preserving scores!)
+  setActive(gm.employeeId);
+  mod.submitWorkflowModule("SMART Goals", "measurement", "20/11/2026", gm.employeeId);
+  let sgMeasRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), gm.employeeId, "SMART Goals", "measurement");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgMeasRec, gm, testUsers), "Pending-Validate");
+
+  // Step 1: HR ICF Validate
+  setActive(hrIcf.employeeId);
+  const gmMeasValRow = makeRow(gm, "SMART Goals", "measurement", "validator", "approver2");
+  mod.registerWorkflowRows([gmMeasValRow], "approver2");
+  assert.equal(mod.workflowRowStatus(gmMeasValRow, "approver2")?.status, "Pending");
+  mod.saveWorkflowDecision(gmMeasValRow.no, "Validated", "21/11/2026", "Evidence GM SMART Goals valid");
+
+  sgMeasRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), gm.employeeId, "SMART Goals", "measurement");
+  assert.equal(sgMeasRec.decisions.validator?.status, "Validated-ICF");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgMeasRec, gm, testUsers), "Pending-Approver 1");
+
+  // Step 2: AP1 (Director, regNoAp1 of GM) assesses scores + approves
+  setActive(dir.employeeId);
+  const gmMeasAp1Row = makeRow(gm, "SMART Goals", "measurement", "approver1", "approver1");
+  mod.registerWorkflowRows([gmMeasAp1Row], "approver1");
+  mod.saveWorkflowAssessment(gmMeasAp1Row.no, "approver1", { "sg-1": 88, "sg-2": 92, "sg-3": 90 }, { "0": "Nilai AP1 GM sangat baik" }, "22/11/2026");
+  mod.saveWorkflowDecision(gmMeasAp1Row.no, "Assessed-Approver 1", "22/11/2026", "Nilai AP1 GM sangat baik");
+
+  sgMeasRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), gm.employeeId, "SMART Goals", "measurement");
+  assert.equal(sgMeasRec.decisions.validator?.status, "Validated-ICF");
+  assert.equal(mod.deriveFourStepDisplayStatus(sgMeasRec, gm, testUsers), "Pending-Approver 2");
+
+  // Step 3: AP2 (BOD, regNoAp2 of GM) assesses scores + approves -> Finalizes to Validated with scores intact!
+  setActive(bod.employeeId);
+  const gmMeasAp2Row = makeRow(gm, "SMART Goals", "measurement", "approver2", "approver2");
+  mod.registerWorkflowRows([gmMeasAp2Row], "approver2");
+  mod.saveWorkflowAssessment(gmMeasAp2Row.no, "approver2", { "sg-1": 90, "sg-2": 94, "sg-3": 92 }, { "0": "Nilai AP2 BOD final" }, "23/11/2026");
+  mod.saveWorkflowDecision(gmMeasAp2Row.no, "Assessed-Approver 2", "23/11/2026", "Nilai AP2 BOD final");
+
+  sgMeasRec = mod.findBestWorkflowRecordForEmployee(mod.loadWorkflowRecords(), gm.employeeId, "SMART Goals", "measurement");
+  assert.equal(sgMeasRec.decisions.validator?.status, "Validated");
+  assert.equal(sgMeasRec.decisions.validator?.approverName, hrIcf.name);
+  assert.equal(mod.deriveFourStepDisplayStatus(sgMeasRec, gm, testUsers), "Validated");
+  assert.deepEqual(sgMeasRec.assessments.approver1?.ratings, { "sg-1": 88, "sg-2": 92, "sg-3": 90 });
+  assert.deepEqual(sgMeasRec.assessments.approver2?.ratings, { "sg-1": 90, "sg-2": 94, "sg-3": 92 });
 }
 
 // ─── 5. KPI Business: Group (Director Submit -> Validate -> Done) & Unit (GM Submit -> Check -> HR ICF Validate -> AP1 -> AP2 -> Done) ───

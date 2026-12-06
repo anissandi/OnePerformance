@@ -56,7 +56,7 @@ export function translateSidebarLabel(label: string, language: "EN" | "ID", toPa
   if (language !== "ID") return label;
   const cleanPath = String(toPath ?? "").trim();
   if (cleanPath && /\/setting\/kpi(?:$|\/|\?)/i.test(cleanPath) && label === "KPI") {
-    return "Pengaturan KPI";
+    return "KPI";
   }
   if (cleanPath && /\/(?:measurement|monitoring)\/managerial-skill(?:$|\/|\?)/i.test(cleanPath) && label === "Managerial Skill") {
     return "Asesmen Kompetensi Manajerial";

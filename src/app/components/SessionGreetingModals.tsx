@@ -176,7 +176,7 @@ export function SessionGreetingModals() {
 
   return (
     <>
-      {/* Popup Welcome Saat Berhasil Login (Auto-Close 10 Detik, Lebar +30%, Biru Dongker Gradasi) */}
+      {/* Popup welcome saat berhasil login */}
       <AnimatePresence>
         {welcome && (
           <motion.div
@@ -185,22 +185,24 @@ export function SessionGreetingModals() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="fixed inset-0 z-[130] flex items-center justify-center bg-[#060E1F]/55 backdrop-blur-xs p-4"
+            className="fixed inset-0 z-[130] flex items-center justify-center bg-[#081427]/45 backdrop-blur-sm p-4"
             role="dialog"
             aria-modal="true"
+            aria-labelledby="welcome-greeting-title"
           >
             <motion.div
               initial={{ opacity: 0, y: 20, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.97 }}
               transition={{ type: "spring", stiffness: 290, damping: 25 }}
-              className="relative w-full max-w-[666px] overflow-hidden rounded-3xl border border-sky-400/30 bg-gradient-to-br from-[#0B1630] via-[#15254D] to-[#213B73] text-white shadow-2xl shadow-[#081024]/60"
+              className="relative w-full max-w-[666px] overflow-hidden rounded-[28px] border border-white/35 bg-[#13294c]/80 text-white shadow-[0_30px_90px_-20px_rgba(4,15,35,0.65),inset_0_1px_0_rgba(255,255,255,0.4)] backdrop-blur-2xl"
             >
-              {/* Corporate navy ambient glow (tanpa ungu / pink) */}
-              <div className="pointer-events-none absolute -top-24 -right-16 h-56 w-56 rounded-full bg-gradient-to-br from-sky-400/30 via-teal-400/20 to-transparent blur-3xl" />
-              <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-gradient-to-tr from-amber-400/25 via-emerald-400/15 to-transparent blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/20 via-sky-300/5 to-teal-300/15" />
+              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-sky-300/25 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-teal-300/20 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent" />
 
-              <div className="relative px-8 pt-7 pb-6 flex flex-col gap-4">
+              <div className="relative px-6 sm:px-8 pt-7 pb-6 flex flex-col gap-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex items-center gap-4">
                     {welcomePhotoUrl ? (
@@ -219,11 +221,11 @@ export function SessionGreetingModals() {
                       </div>
                     )}
                     <div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/15 border border-sky-300/35 px-3 py-0.5 text-[11px] font-bold text-sky-200">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/25 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-sky-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]">
                         <Sparkles className="h-3.5 w-3.5 text-amber-300" />
                         One Performance System
                       </span>
-                      <h3 className="mt-1.5 text-lg sm:text-xl font-bold text-white leading-snug">
+                      <h3 id="welcome-greeting-title" className="mt-2 text-lg sm:text-xl font-bold text-white leading-snug">
                         Selamat {tod.period} {welcome.name}, Selamat Datang di One Performance!
                       </h3>
                     </div>
@@ -234,14 +236,14 @@ export function SessionGreetingModals() {
                       clearWelcomeGreeting();
                       setWelcome(null);
                     }}
-                    className="rounded-full p-1.5 text-sky-200/75 hover:bg-white/15 hover:text-white transition-colors cursor-pointer shrink-0"
+                    className="rounded-full border border-white/20 bg-white/10 p-1.5 text-white/80 hover:bg-white/20 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white transition-colors cursor-pointer shrink-0"
                     aria-label="Tutup"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
-                <div className="rounded-2xl border border-white/15 bg-white/10 backdrop-blur-xs px-5 py-4 shadow-inner">
+                <div className="rounded-2xl border border-white/20 bg-white/10 px-5 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-md">
                   <p className="text-sm text-sky-50/95 leading-relaxed">
                     Setiap peran punya arti, setiap kontribusi saling melengkapi. Mari mulai dengan semangat, karena keberhasilan kita adalah hasil kerja bersama.
                   </p>
@@ -267,7 +269,7 @@ export function SessionGreetingModals() {
         )}
       </AnimatePresence>
 
-      {/* Popup Terima Kasih Saat Logout (Auto-Close 5 Detik, Lebar +30%, Biru Dongker Gradasi) */}
+      {/* Popup terima kasih saat logout */}
       <AnimatePresence>
         {logoutToast && !welcome && (
           <motion.div
@@ -276,22 +278,24 @@ export function SessionGreetingModals() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="fixed inset-0 z-[130] flex items-center justify-center bg-[#060E1F]/55 backdrop-blur-xs p-4"
+            className="fixed inset-0 z-[130] flex items-center justify-center bg-[#081427]/45 backdrop-blur-sm p-4"
             role="dialog"
             aria-modal="true"
+            aria-labelledby="logout-greeting-title"
           >
             <motion.div
               initial={{ opacity: 0, y: 20, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.97 }}
               transition={{ type: "spring", stiffness: 290, damping: 25 }}
-              className="relative w-full max-w-[666px] overflow-hidden rounded-3xl border border-teal-400/30 bg-gradient-to-br from-[#0B1630] via-[#15254D] to-[#1E3B68] text-white shadow-2xl shadow-[#081024]/60"
+              className="relative w-full max-w-[666px] overflow-hidden rounded-[28px] border border-white/35 bg-[#132f47]/80 text-white shadow-[0_30px_90px_-20px_rgba(4,15,35,0.65),inset_0_1px_0_rgba(255,255,255,0.4)] backdrop-blur-2xl"
             >
-              {/* Corporate navy ambient glow (tanpa ungu / pink) */}
-              <div className="pointer-events-none absolute -top-24 -right-16 h-56 w-56 rounded-full bg-gradient-to-br from-teal-400/30 via-sky-400/20 to-transparent blur-3xl" />
-              <div className="pointer-events-none absolute -bottom-24 -left-16 h-56 w-56 rounded-full bg-gradient-to-tr from-amber-400/25 via-emerald-400/15 to-transparent blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/20 via-teal-300/5 to-sky-300/15" />
+              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-teal-300/25 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-sky-300/20 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent" />
 
-              <div className="relative px-8 pt-7 pb-6 flex flex-col gap-4">
+              <div className="relative px-6 sm:px-8 pt-7 pb-6 flex flex-col gap-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex items-center gap-4">
                     {logoutPhotoUrl ? (
@@ -308,11 +312,11 @@ export function SessionGreetingModals() {
                       </div>
                     )}
                     <div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400/15 border border-emerald-300/35 px-3 py-0.5 text-[11px] font-bold text-emerald-200">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/25 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]">
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
                         Sesi Selesai
                       </span>
-                      <h3 className="mt-1.5 text-lg sm:text-xl font-bold text-white leading-snug">
+                      <h3 id="logout-greeting-title" className="mt-2 text-lg sm:text-xl font-bold text-white leading-snug">
                         Terima Kasih{logoutToast.name ? ` ${logoutToast.name},` : ""} Telah Menggunakan One Performance!
                       </h3>
                     </div>
@@ -323,14 +327,14 @@ export function SessionGreetingModals() {
                       clearLogoutGreeting();
                       setLogoutToast(null);
                     }}
-                    className="rounded-full p-1.5 text-sky-200/75 hover:bg-white/15 hover:text-white transition-colors cursor-pointer shrink-0"
+                    className="rounded-full border border-white/20 bg-white/10 p-1.5 text-white/80 hover:bg-white/20 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white transition-colors cursor-pointer shrink-0"
                     aria-label="Tutup"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
-                <div className="rounded-2xl border border-white/15 bg-white/10 backdrop-blur-xs px-5 py-4 shadow-inner">
+                <div className="rounded-2xl border border-white/20 bg-white/10 px-5 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] backdrop-blur-md">
                   <p className="text-sm text-sky-50/95 leading-relaxed">
                     Satu langkah telah kita selesaikan, satu proses telah kita lalui. Semoga apa yang kita kerjakan hari ini membawa kebaikan bagi kita semua. Selamat melanjutkan aktivitas!
                   </p>

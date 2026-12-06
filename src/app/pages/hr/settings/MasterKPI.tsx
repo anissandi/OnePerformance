@@ -20,6 +20,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  buildDynamicDefaultCascadingCatalog,
+  buildDynamicDefaultScopeCatalog,
   loadMasterKpi,
   loadMasterKpiBusinessHistory,
   loadMasterKpiFormats,
@@ -28,6 +30,8 @@ import {
   MASTER_KPI_FORMATS_KEY,
   MASTER_KPI_FORMATS_UPDATED_EVENT,
   MASTER_KPI_UPDATED_EVENT,
+  resolveCascadingItemGroups,
+  resolveScopeItemGroups,
   resolveSyncedBusinessKpiItems,
   saveMasterKpi,
   saveMasterKpiFormats,
@@ -64,6 +68,7 @@ import {
   getMasterCompanyGroups,
   getMasterCompanyLocations,
   MASTER_COMPANY_UPDATED_EVENT,
+  resolveMasterGroupNameForUnit,
 } from "./masterCompanyStore";
 import {
   fetchAllBusinessKpiLive,
@@ -82,6 +87,8 @@ interface SectionConfig {
   label: string;
   color: string;           // tailwind bg for header dot
   hasDescription: boolean; // whether items have a description field
+  descriptionOptional?: boolean;
+  supportsCompanyGroupTag?: boolean;
   codeLabel?: string;
   descLabel?: string;
   modalGroup: "section" | "subsection";
@@ -174,8 +181,9 @@ const SECTIONS: SectionConfig[] = [
     label: "Scope",
     color: "bg-blue-500",
     hasDescription: false,
+    supportsCompanyGroupTag: true,
     modalGroup: "subsection",
-    fieldHint: "Tab Sub Section → Field Scope",
+    fieldHint: "Default dari Company Group, Abb.Unit (/settings/master/company), Divisi & Departement (User Management)",
   },
   {
     key: "bobot",
@@ -198,10 +206,12 @@ const SECTIONS: SectionConfig[] = [
     label: "Cascading Role",
     color: "bg-emerald-500",
     hasDescription: true,
+    descriptionOptional: true,
+    supportsCompanyGroupTag: true,
     codeLabel: "Role Key",
-    descLabel: "Role Name",
+    descLabel: "Role Name (Opsional)",
     modalGroup: "subsection",
-    fieldHint: "Tab Sub Section → Field Cascading (Daftar Role)",
+    fieldHint: "Default dari Role Director & Abb.Unit (/settings/master/company); difilter per KPI Group",
   },
 ];
 
@@ -331,6 +341,10 @@ function ItemModal({
   title,
   item,
   hasDescription,
+  descriptionOptional,
+  supportsCompanyGroupTag,
+  companyGroups = [],
+  initialGroupTag = "*",
   codeLabel,
   descLabel,
   onSave,
@@ -339,18 +353,27 @@ function ItemModal({
   title: string;
   item?: MasterItem;
   hasDescription: boolean;
+  descriptionOptional?: boolean;
+  supportsCompanyGroupTag?: boolean;
+  companyGroups?: string[];
+  initialGroupTag?: string;
   codeLabel?: string;
   descLabel?: string;
-  onSave: (value: string, description?: string) => void;
+  onSave: (value: string, description?: string, groupTag?: string) => void;
   onClose: () => void;
 }) {
   const [value, setValue] = useState(item?.value ?? "");
   const [desc, setDesc]   = useState(item?.description ?? "");
+  const [groupTag, setGroupTag] = useState<string>(initialGroupTag || "*");
   const isEdit = !!item;
 
   function handleSave() {
-    if (!value.trim()) return;
-    onSave(value.trim(), hasDescription ? desc.trim() : undefined);
+    const cleanVal = value.trim();
+    if (!cleanVal) return;
+    const cleanDesc = hasDescription
+      ? (desc.trim() || (descriptionOptional ? cleanVal : ""))
+      : undefined;
+    onSave(cleanVal, cleanDesc, supportsCompanyGroupTag ? groupTag : undefined);
   }
 
   return (
@@ -361,6 +384,25 @@ function ItemModal({
           <button onClick={onClose} className="p-1 hover:bg-gray-100 rounded-lg"><X className="w-4 h-4 text-gray-400" /></button>
         </div>
         <div className="px-5 py-4 flex flex-col gap-3">
+          {supportsCompanyGroupTag && (
+            <div>
+              <label className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mb-1 block">
+                Company Group (Filter Add/Edit KPI Modal)
+              </label>
+              <select
+                value={groupTag}
+                onChange={(e) => setGroupTag(e.target.value)}
+                className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+              >
+                <option value="*">Semua Group (All KPI Groups)</option>
+                {companyGroups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mb-1 block">
               {hasDescription ? (codeLabel ?? "Code / Abbreviation") : "Value"}
@@ -371,7 +413,7 @@ function ItemModal({
               onChange={e => setValue(e.target.value)}
               onKeyDown={e => { if (e.key === "Enter") handleSave(); }}
               className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-              placeholder={hasDescription ? "e.g. FC" : `Enter ${title} value`}
+              placeholder={hasDescription ? (descriptionOptional ? "e.g. Director / RSUP IND" : "e.g. FC") : `Enter ${title} value`}
             />
           </div>
           {hasDescription && (
@@ -384,7 +426,7 @@ function ItemModal({
                 onChange={e => setDesc(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter") handleSave(); }}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                placeholder="e.g. Full Cascading"
+                placeholder={descriptionOptional ? "Kosongkan bila sama dengan Role Key" : "e.g. Full Cascading"}
               />
             </div>
           )}
@@ -406,10 +448,28 @@ function ItemModal({
 
 // ─── Single Section Card ──────────────────────────────────────────────────────
 
-function SectionCard({ cfg, items, onChange }: {
+function SectionCard({
+  cfg,
+  items,
+  companyGroups = [],
+  resolveGroupTags,
+  resolveSourceTag,
+  onChange,
+}: {
   cfg: SectionConfig;
   items: MasterItem[];
-  onChange: (items: MasterItem[]) => void;
+  companyGroups?: string[];
+  resolveGroupTags?: (val: string) => string[];
+  resolveSourceTag?: (val: string) => string | undefined;
+  onChange: (
+    items: MasterItem[],
+    meta?: {
+      savedValue?: string;
+      previousValue?: string;
+      groupTag?: string;
+      deletedValue?: string;
+    },
+  ) => void;
 }) {
   const [modal, setModal] = useState<{ open: boolean; item?: MasterItem }>({ open: false });
   const [deleteId, setDeleteId] = useState<number | null>(null);
@@ -417,23 +477,28 @@ function SectionCard({ cfg, items, onChange }: {
 
   function nextId() { return (items.length ? Math.max(...items.map(i => i.id)) : 0) + 1; }
 
-  function handleSave(value: string, description?: string) {
+  function handleSave(value: string, description?: string, groupTag?: string) {
     if (modal.item) {
       // update
+      const prevVal = modal.item.value;
       const updated = items.map(i => i.id === modal.item!.id ? { ...i, value, description } : i);
-      onChange(updated);
+      onChange(updated, { savedValue: value, previousValue: prevVal, groupTag });
       setSavedId(modal.item.id);
       setTimeout(() => setSavedId(null), 1500);
     } else {
       // add
       const newItem = { id: nextId(), value, description };
-      onChange([...items, newItem]);
+      onChange([...items, newItem], { savedValue: value, groupTag });
     }
     setModal({ open: false });
   }
 
   function handleDelete(id: number) {
-    onChange(items.filter(i => i.id !== id));
+    const deletedItem = items.find((i) => i.id === id);
+    onChange(
+      items.filter(i => i.id !== id),
+      deletedItem ? { deletedValue: deletedItem.value } : undefined,
+    );
     setDeleteId(null);
   }
 
@@ -461,12 +526,33 @@ function SectionCard({ cfg, items, onChange }: {
       <div className="divide-y divide-gray-50 max-h-64 overflow-y-auto">
         {items.length === 0 ? (
           <p className="text-center text-xs text-gray-400 py-6">No items yet. Click Add to create one.</p>
-        ) : items.map(item => (
+        ) : items.map(item => {
+          const gTags = cfg.supportsCompanyGroupTag && resolveGroupTags ? resolveGroupTags(item.value) : [];
+          const srcTag = cfg.supportsCompanyGroupTag && resolveSourceTag ? resolveSourceTag(item.value) : undefined;
+          const gLabel =
+            gTags.length === 0 || gTags.includes("*")
+              ? "Semua Group"
+              : gTags.join(", ");
+          return (
           <div key={item.id} className={`flex items-center gap-3 px-4 py-2.5 group hover:bg-gray-50/60 transition-colors ${savedId === item.id ? "bg-emerald-50/60" : ""}`}>
             <div className="flex-1 min-w-0">
-              <span className="text-sm font-medium text-gray-800">{item.value}</span>
-              {item.description && (
-                <span className="ml-2 text-xs text-gray-400">— {item.description}</span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-sm font-medium text-gray-800">{item.value}</span>
+                {item.description && item.description !== item.value && (
+                  <span className="text-xs text-gray-400">— {item.description}</span>
+                )}
+              </div>
+              {cfg.supportsCompanyGroupTag && (
+                <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold">
+                    {gLabel}
+                  </span>
+                  {srcTag && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-medium">
+                      {srcTag}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
             {savedId === item.id && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
@@ -487,7 +573,8 @@ function SectionCard({ cfg, items, onChange }: {
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Add/Edit modal */}
@@ -496,6 +583,18 @@ function SectionCard({ cfg, items, onChange }: {
           title={cfg.label}
           item={modal.item}
           hasDescription={cfg.hasDescription}
+          descriptionOptional={cfg.descriptionOptional}
+          supportsCompanyGroupTag={cfg.supportsCompanyGroupTag}
+          companyGroups={companyGroups}
+          initialGroupTag={
+            modal.item && cfg.supportsCompanyGroupTag && resolveGroupTags
+              ? (() => {
+                  const tags = resolveGroupTags(modal.item.value);
+                  if (tags.includes("*") || tags.length !== 1) return "*";
+                  return tags[0] || "*";
+                })()
+              : (companyGroups[0] ?? "*")
+          }
           codeLabel={cfg.codeLabel}
           descLabel={cfg.descLabel}
           onSave={handleSave}
@@ -605,26 +704,96 @@ export function MasterKPIPage() {
   };
 
   // ── State KPI Variable (tersinkron penuh ke database Supabase) ──
+  const [masterStoreSnap, setMasterStoreSnap] = useState<MasterKpiStore>(() => loadMasterKpi());
   const [data, setData] = useState<Record<string, MasterItem[]>>(() =>
     storeToCardItems(loadMasterKpi()),
   );
+  const dynScopeSourceMap = useMemo(() => buildDynamicDefaultScopeCatalog().sourceMap, [masterStoreSnap]);
 
   useEffect(() => {
-    const syncVars = () => setData(storeToCardItems(loadMasterKpi()));
+    const syncVars = () => {
+      const latest = loadMasterKpi();
+      setMasterStoreSnap(latest);
+      setData(storeToCardItems(latest));
+    };
     window.addEventListener("pa-db-hydrated", syncVars);
     window.addEventListener(MASTER_KPI_UPDATED_EVENT, syncVars);
+    window.addEventListener(MASTER_COMPANY_UPDATED_EVENT, syncVars);
+    window.addEventListener("pa-auth-updated", syncVars);
     window.addEventListener("storage", syncVars);
     return () => {
       window.removeEventListener("pa-db-hydrated", syncVars);
       window.removeEventListener(MASTER_KPI_UPDATED_EVENT, syncVars);
+      window.removeEventListener(MASTER_COMPANY_UPDATED_EVENT, syncVars);
+      window.removeEventListener("pa-auth-updated", syncVars);
       window.removeEventListener("storage", syncVars);
     };
   }, []);
 
-  function updateSection(key: keyof MasterKpiStore, items: MasterItem[]) {
+  function updateSection(
+    key: keyof MasterKpiStore,
+    items: MasterItem[],
+    meta?: {
+      savedValue?: string;
+      previousValue?: string;
+      groupTag?: string;
+      deletedValue?: string;
+    },
+  ) {
     setData((prev) => {
       const next = { ...prev, [key]: items };
-      saveMasterKpi(cardItemsToStore(next));
+      const currentFull = loadMasterKpi();
+      const baseNextStore: MasterKpiStore = {
+        ...currentFull,
+        ...cardItemsToStore(next),
+        scopeGroupMap: { ...(currentFull.scopeGroupMap ?? {}) },
+        cascadingGroupMap: { ...(currentFull.cascadingGroupMap ?? {}) },
+        removedDefaultScopes: [...(currentFull.removedDefaultScopes ?? [])],
+        removedDefaultCascading: [...(currentFull.removedDefaultCascading ?? [])],
+      };
+      if (key === "scope" && meta) {
+        if (meta.previousValue && meta.previousValue !== meta.savedValue) {
+          delete baseNextStore.scopeGroupMap![meta.previousValue];
+        }
+        if (meta.savedValue && meta.groupTag) {
+          baseNextStore.scopeGroupMap![meta.savedValue] = [meta.groupTag];
+          baseNextStore.removedDefaultScopes = (baseNextStore.removedDefaultScopes ?? []).filter(
+            (s) => s.toLowerCase() !== meta.savedValue!.toLowerCase(),
+          );
+        }
+        if (meta.deletedValue) {
+          const lowDel = meta.deletedValue.toLowerCase();
+          delete baseNextStore.scopeGroupMap![meta.deletedValue];
+          const dynDefaults = buildDynamicDefaultScopeCatalog().items;
+          if (dynDefaults.some((d) => d.toLowerCase() === lowDel)) {
+            baseNextStore.removedDefaultScopes = Array.from(
+              new Set([...(baseNextStore.removedDefaultScopes ?? []), lowDel]),
+            );
+          }
+        }
+      } else if (key === "cascading" && meta) {
+        if (meta.previousValue && meta.previousValue !== meta.savedValue) {
+          delete baseNextStore.cascadingGroupMap![meta.previousValue];
+        }
+        if (meta.savedValue && meta.groupTag) {
+          baseNextStore.cascadingGroupMap![meta.savedValue] = [meta.groupTag];
+          baseNextStore.removedDefaultCascading = (baseNextStore.removedDefaultCascading ?? []).filter(
+            (s) => s.toLowerCase() !== meta.savedValue!.toLowerCase(),
+          );
+        }
+        if (meta.deletedValue) {
+          const lowDel = meta.deletedValue.toLowerCase();
+          delete baseNextStore.cascadingGroupMap![meta.deletedValue];
+          const dynDefaults = buildDynamicDefaultCascadingCatalog().items;
+          if (dynDefaults.some((d) => d.value.toLowerCase() === lowDel)) {
+            baseNextStore.removedDefaultCascading = Array.from(
+              new Set([...(baseNextStore.removedDefaultCascading ?? []), lowDel]),
+            );
+          }
+        }
+      }
+      saveMasterKpi(baseNextStore);
+      setMasterStoreSnap(loadMasterKpi());
       return next;
     });
   }
@@ -682,6 +851,11 @@ export function MasterKPIPage() {
   }, [availableUnits, selectedUnitTag]);
 
   const [showAddModalFor, setShowAddModalFor] = useState<FormatSubTab | null>(null);
+  const [editingFormatModal, setEditingFormatModal] = useState<{
+    sub: FormatSubTab;
+    item: KPISetting;
+    focusTarget?: boolean;
+  } | null>(null);
   const [personalPreviewMode, setPersonalPreviewMode] = useState(false);
   const [historySearch, setHistorySearch] = useState("");
   const [historyPage, setHistoryPage] = useState(1);
@@ -833,17 +1007,37 @@ export function MasterKPIPage() {
       return;
     }
     const list = sub === "kpi-group" ? activeGroupItems : activeUnitItems;
+    const collectRoles = (it: KPISetting, code: "FC" | "PC" | "CC"): string => {
+      if (it.cascadingMap && Object.values(it.cascadingMap).some(Boolean)) {
+        return Object.entries(it.cascadingMap)
+          .filter(([, v]) => v === code)
+          .map(([k]) => k)
+          .join(", ");
+      }
+      const legacyPairs: Array<[keyof KPISetting, string]> = [
+        ["coo", "COO"],
+        ["gmVgmIndustry", "GM Industry"],
+        ["gmVgmPerkebunan", "GM Perkebunan"],
+        ["gmAsd", "GM ASD"],
+        ["gmRstm", "GM RSTM"],
+        ["gmGhs", "GM GHS"],
+      ];
+      return legacyPairs
+        .filter(([k]) => it[k] === code)
+        .map(([, lbl]) => lbl)
+        .join(", ");
+    };
     const headers = [
       "No", "Section", "Perspektif", "KPI", "Satuan", "Formula Setahun", "Scope",
       "Bobot", "Definisi", "Source", "Baseline 2025", "Target 2026", "Polaritas",
       "Detail Formula", "Keterangan", "Tracking Period",
-      "COO", "GM Industry", "GM Perkebunan", "GM ASD", "GM RSTM", "GM GHS",
+      ...(sub === "kpi-group" ? ["FC", "PC", "CC"] : []),
     ];
     const rows = list.map((i) => [
       i.no, `${i.section}. ${i.sectionLabel ?? i.section}`, i.perspektif, i.kpi, i.satuan,
       i.formula, i.scope ?? "", i.bobot, i.definisi, i.source, i.baseline2025, i.target2026,
       i.polaritas, i.detailFormula, i.keterangan ?? "", i.trackingPeriod ?? "",
-      i.coo ?? "", i.gmVgmIndustry ?? "", i.gmVgmPerkebunan ?? "", i.gmAsd ?? "", i.gmRstm ?? "", i.gmGhs ?? "",
+      ...(sub === "kpi-group" ? [collectRoles(i, "FC"), collectRoles(i, "PC"), collectRoles(i, "CC")] : []),
     ]);
     const slug = (sub === "kpi-group" ? selectedGroupTag : selectedUnitTag).replace(/[^a-zA-Z0-9]+/g, "_");
     exportXLSX(
@@ -874,11 +1068,30 @@ export function MasterKPIPage() {
         polarI = col(/polaritas/i),
         detailI = col(/detail/i),
         ketI = col(/keterangan/i),
-        trackI = col(/tracking/i);
+        trackI = col(/tracking/i),
+        fcI = col(/^fc$/i),
+        pcI = col(/^pc$/i),
+        ccI = col(/^cc$/i);
       const g = (r: string[], i: number) => (i >= 0 ? r[i] ?? "" : "");
       const imported: KPISetting[] = rows
         .filter((r) => r.some((c) => c.trim()))
-        .map((r, idx) => ({
+        .map((r, idx) => {
+          const cmap: Record<string, string> = {};
+          if (sub === "kpi-group") {
+            (["FC", "PC", "CC"] as const).forEach((code) => {
+              const colIdx = code === "FC" ? fcI : code === "PC" ? pcI : ccI;
+              if (colIdx >= 0) {
+                g(r, colIdx)
+                  .split(/[,;]/)
+                  .map((x) => x.trim())
+                  .filter(Boolean)
+                  .forEach((roleName) => {
+                    cmap[roleName] = code;
+                  });
+              }
+            });
+          }
+          return {
           id: `master-imp-${sub}-${Date.now()}-${idx}`,
           no: g(r, noI) || String(idx + 1),
           section: g(r, sectionI).toUpperCase().match(/[A-Z]/)?.[0] ?? "A",
@@ -899,7 +1112,9 @@ export function MasterKPIPage() {
           monthlyTargets: {},
           colorIndicator: false,
           indicatorMode: "numeric",
-        }));
+          ...(Object.keys(cmap).length > 0 ? { cascadingMap: cmap } : {}),
+        };
+        });
       if (imported.length === 0) {
         toast.error("Tidak ada baris KPI valid pada file Excel.");
         return;
@@ -1093,6 +1308,7 @@ export function MasterKPIPage() {
             <CorporateKPITable
               key={activeGroupScopeKey}
               items={activeGroupItems}
+              companyGroup={selectedGroupTag}
               onUpdateItem={(id, updates) =>
                 applyBidirectionalBizItems(
                   activeGroupScopeKey,
@@ -1105,6 +1321,9 @@ export function MasterKPIPage() {
                   activeGroupScopeKey,
                   activeGroupItems.filter((i) => i.id !== id),
                 )
+              }
+              onOpenSubSectionModal={(item, focusTarget = false) =>
+                setEditingFormatModal({ sub: "kpi-group", item, focusTarget })
               }
               onRenameSection={(oldSec, newSec) =>
                 applyBidirectionalBizItems(
@@ -1209,8 +1428,12 @@ export function MasterKPIPage() {
             <CorporateKPITable
               key={activeUnitScopeKey}
               items={activeUnitItems}
+              companyGroup={resolveMasterGroupNameForUnit(selectedUnitTag)}
               hideScope={true}
               hideCascading={true}
+              onOpenSubSectionModal={(item, focusTarget = false) =>
+                setEditingFormatModal({ sub: "kpi-unit", item, focusTarget })
+              }
               onUpdateItem={(id, updates) =>
                 applyBidirectionalBizItems(
                   activeUnitScopeKey,
@@ -1443,20 +1666,63 @@ export function MasterKPIPage() {
 
           {/* Sub-tab 3: KPI (Personal) — disalin dari /kpi/personal */}
           {activeSubTab === "kpi-personal" && (
-            <div className="flex flex-col rounded-xl border border-gray-200 shadow-sm overflow-hidden bg-white">
-              <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-gray-50 border-b border-gray-200 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  {personalPreviewMode ? (
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
-                      <Eye className="w-3.5 h-3.5" /> Preview Mode
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1A284F] bg-[#1A284F]/5 border border-[#1A284F]/15 px-2.5 py-1 rounded-full">
-                      <Edit3 className="w-3.5 h-3.5" /> Edit Mode
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
+            <KPISettingTable
+              items={formats.personal}
+              editable={!personalPreviewMode}
+              isPreviewMode={personalPreviewMode}
+              hideCascading={true}
+              onOpenSubSectionModal={
+                !personalPreviewMode
+                  ? (item, focusTarget = false) =>
+                      setEditingFormatModal({ sub: "kpi-personal", item, focusTarget })
+                  : undefined
+              }
+              onUpdateItem={(id, updates) =>
+                persistFormats(
+                  (prev) => ({
+                    ...prev,
+                    personal: prev.personal.map((i) => (i.id === id ? { ...i, ...updates } : i)),
+                  }),
+                  "KPI (Personal)",
+                )
+              }
+              onBatchUpdateItems={(next) =>
+                persistFormats((prev) => ({ ...prev, personal: next }), "KPI (Personal) — Global Edit")
+              }
+              onDelete={(id) =>
+                persistFormats(
+                  (prev) => ({
+                    ...prev,
+                    personal: prev.personal.filter((i) => i.id !== id),
+                  }),
+                  "KPI (Personal)",
+                )
+              }
+              onRenameSection={(oldSec, newSec) =>
+                persistFormats(
+                  (prev) => ({ ...prev, personal: renameKpiSection(prev.personal, oldSec, newSec, true) }),
+                  "KPI (Personal) — Urutan Section",
+                )
+              }
+              onUpdateSectionMeta={(sec, patch) =>
+                persistFormats(
+                  (prev) => ({
+                    ...prev,
+                    personal: prev.personal.map((i) =>
+                      i.section !== sec
+                        ? i
+                        : {
+                            ...i,
+                            sectionLabel: patch.sectionLabel !== undefined ? patch.sectionLabel : (i.sectionLabel || resolvePersonalSectionLabel(i)),
+                            sectionBobot: patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
+                          },
+                    ),
+                  }),
+                  "KPI (Personal) — Section Meta",
+                )
+              }
+              toolbarRightExtra={
+                <>
                   {!personalPreviewMode && (
                     <button
                       type="button"
@@ -1483,63 +1749,16 @@ export function MasterKPIPage() {
                     onImport={(file) => handleImportFormat("kpi-personal", file)}
                     size="sm"
                   />
-                </div>
-              </div>
-              <div className="p-0">
-                <KPISettingTable
-                  items={formats.personal}
-                  editable={!personalPreviewMode}
-                  hideCascading={true}
-                  onUpdateItem={(id, updates) =>
-                    persistFormats(
-                      (prev) => ({
-                        ...prev,
-                        personal: prev.personal.map((i) => (i.id === id ? { ...i, ...updates } : i)),
-                      }),
-                      "KPI (Personal)",
-                    )
-                  }
-                  onDelete={(id) =>
-                    persistFormats(
-                      (prev) => ({
-                        ...prev,
-                        personal: prev.personal.filter((i) => i.id !== id),
-                      }),
-                      "KPI (Personal)",
-                    )
-                  }
-                  onRenameSection={(oldSec, newSec) =>
-                    persistFormats(
-                      (prev) => ({ ...prev, personal: renameKpiSection(prev.personal, oldSec, newSec, true) }),
-                      "KPI (Personal) — Urutan Section",
-                    )
-                  }
-                  onUpdateSectionMeta={(sec, patch) =>
-                    persistFormats(
-                      (prev) => ({
-                        ...prev,
-                        personal: prev.personal.map((i) =>
-                          i.section !== sec
-                            ? i
-                            : {
-                                ...i,
-                                sectionLabel: patch.sectionLabel !== undefined ? patch.sectionLabel : (i.sectionLabel || resolvePersonalSectionLabel(i)),
-                                sectionBobot: patch.sectionBobot !== undefined ? patch.sectionBobot : i.sectionBobot,
-                              },
-                        ),
-                      }),
-                      "KPI (Personal) — Section Meta",
-                    )
-                  }
-                />
-              </div>
-            </div>
+                </>
+              }
+            />
           )}
 
           {/* Add New KPI Modals untuk ketiga format (otomatis insert Keterangan ke kolom Keterangan setelah Detail Formula) */}
           {showAddModalFor === "kpi-group" && (
             <AddCorporateKPIModal
               sectionLabel="KPI (Group)"
+              companyGroup={selectedGroupTag}
               existingItems={activeGroupItems}
               onAdd={(newItem) => {
                 applyBidirectionalBizItems(activeGroupScopeKey, [...activeGroupItems, newItem]);
@@ -1551,6 +1770,7 @@ export function MasterKPIPage() {
           {showAddModalFor === "kpi-unit" && (
             <AddCorporateKPIModal
               sectionLabel="KPI (Unit)"
+              companyGroup={resolveMasterGroupNameForUnit(selectedUnitTag)}
               existingItems={activeUnitItems}
               hideScope={true}
               hideCascading={true}
@@ -1573,6 +1793,64 @@ export function MasterKPIPage() {
                 toast.success(`KPI No. ${newItem.no} berhasil ditambahkan ke Master KPI (Personal).`);
               }}
               onClose={() => setShowAddModalFor(null)}
+            />
+          )}
+          {editingFormatModal?.sub === "kpi-group" && (
+            <AddCorporateKPIModal
+              sectionLabel="KPI (Group)"
+              companyGroup={selectedGroupTag}
+              existingItems={activeGroupItems}
+              editingItem={editingFormatModal.item}
+              focusTargetAdjustment={editingFormatModal.focusTarget}
+              onAdd={() => {}}
+              onSaveEdit={(updated) => {
+                applyBidirectionalBizItems(
+                  activeGroupScopeKey,
+                  activeGroupItems.map((i) => (i.id === updated.id ? updated : i)),
+                );
+                toast.success(`KPI No. ${updated.no} berhasil diperbarui di KPI ${selectedGroupTag.toUpperCase()}.`);
+              }}
+              onClose={() => setEditingFormatModal(null)}
+            />
+          )}
+          {editingFormatModal?.sub === "kpi-unit" && (
+            <AddCorporateKPIModal
+              sectionLabel="KPI (Unit)"
+              companyGroup={resolveMasterGroupNameForUnit(selectedUnitTag)}
+              existingItems={activeUnitItems}
+              editingItem={editingFormatModal.item}
+              focusTargetAdjustment={editingFormatModal.focusTarget}
+              hideScope={true}
+              hideCascading={true}
+              onAdd={() => {}}
+              onSaveEdit={(updated) => {
+                applyBidirectionalBizItems(
+                  activeUnitScopeKey,
+                  activeUnitItems.map((i) => (i.id === updated.id ? updated : i)),
+                );
+                toast.success(`KPI No. ${updated.no} berhasil diperbarui di KPI ${selectedUnitTag}.`);
+              }}
+              onClose={() => setEditingFormatModal(null)}
+            />
+          )}
+          {editingFormatModal?.sub === "kpi-personal" && (
+            <AddKPIModal
+              existingItems={formats.personal}
+              editingItem={editingFormatModal.item}
+              focusTargetAdjustment={editingFormatModal.focusTarget}
+              hideCascading={true}
+              onAdd={() => {}}
+              onSaveEdit={(updated) => {
+                persistFormats(
+                  (prev) => ({
+                    ...prev,
+                    personal: prev.personal.map((i) => (i.id === updated.id ? updated : i)),
+                  }),
+                  "KPI (Personal) — Edit KPI",
+                );
+                toast.success(`KPI No. ${updated.no} berhasil diperbarui di Master KPI (Personal).`);
+              }}
+              onClose={() => setEditingFormatModal(null)}
             />
           )}
         </div>
@@ -1607,7 +1885,8 @@ export function MasterKPIPage() {
                   key={cfg.key}
                   cfg={cfg}
                   items={data[cfg.key] ?? []}
-                  onChange={(items) => updateSection(cfg.key, items)}
+                  companyGroups={availableGroups}
+                  onChange={(items, meta) => updateSection(cfg.key, items, meta)}
                 />
               ))}
             </div>
@@ -1634,7 +1913,36 @@ export function MasterKPIPage() {
                   key={cfg.key}
                   cfg={cfg}
                   items={data[cfg.key] ?? []}
-                  onChange={(items) => updateSection(cfg.key, items)}
+                  companyGroups={availableGroups}
+                  resolveGroupTags={
+                    cfg.key === "scope"
+                      ? (val) => resolveScopeItemGroups(val, masterStoreSnap)
+                      : cfg.key === "cascading"
+                      ? (val) => resolveCascadingItemGroups(val, masterStoreSnap)
+                      : undefined
+                  }
+                  resolveSourceTag={
+                    cfg.key === "scope"
+                      ? (val) => {
+                          const low = val.trim().toLowerCase();
+                          for (const [k, src] of Object.entries(dynScopeSourceMap)) {
+                            if (k.trim().toLowerCase() === low) return src;
+                          }
+                          return "Custom Admin";
+                        }
+                      : cfg.key === "cascading"
+                      ? (val) => {
+                          const low = val.trim().toLowerCase();
+                          if (low === "director") return "Role Director";
+                          const dynCasc = buildDynamicDefaultCascadingCatalog().items;
+                          if (dynCasc.some((c) => c.value.trim().toLowerCase() === low)) {
+                            return "Abb.Unit";
+                          }
+                          return "Custom Admin";
+                        }
+                      : undefined
+                  }
+                  onChange={(items, meta) => updateSection(cfg.key, items, meta)}
                 />
               ))}
             </div>

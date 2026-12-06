@@ -26,7 +26,7 @@ import {
 import { FORMS } from "../pages/employee/AppraisalForm";
 import { MS_ITEMS } from "../pages/supervisor/ManagerialSkillCheckIn";
 import { KPI_ITEMS as FULL_KPI_ITEMS, TRACKING_SUB_KPI_TAG_CLASSES } from "../pages/employee/KPIPage";
-import { getActiveUser, loadManagedUsers, resolveEffectiveUserGrouping, type ManagedUser } from "../store/authStore";
+import { getActiveUser, loadManagedUsers, resolveEffectiveUserGrouping, resolvePersonalFourStepProfile, type ManagedUser } from "../store/authStore";
 import { normalizeDateDDMMYYYY } from "../utils/dateFormat";
 import { formatSubKpiNumberedTag, type SubKpiTagLike } from "../utils/kpiSubFormat";
 import {
@@ -185,12 +185,17 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
   const prevA2Note = wfRec?.decisions.approver2?.note ?? "";
   const prevA2Date = wfRec?.decisions.approver2?.date ?? "—";
   const isFourStepType = row.type === "KPI" || row.type === "SMART Goals";
+  const fourStepProfile = isFourStepType ? resolvePersonalFourStepProfile(ownerUser, row.type) : null;
   const isCheckerStage =
     isFourStepType &&
+    fourStepProfile?.mode === "standard" &&
     (row.workflowStageForRow === "checker" ||
-      (!row.workflowStageForRow && !wfRec?.decisions.checker));
+      (!row.workflowStageForRow && !fourStepProfile.bypassChecker && !wfRec?.decisions.checker));
   const isValidatorStage =
-    isFourStepType && row.workflowStageForRow === "validator";
+    isFourStepType &&
+    (row.workflowStageForRow === "validator" ||
+      (!row.workflowStageForRow && fourStepProfile?.mode !== "standard" && !wfRec?.decisions.validator));
+  const hasAnyApproverDecisionInSetting = Boolean(wfRec?.decisions.approver1 || wfRec?.decisions.approver2);
   const workflowStage = isCheckerStage
     ? "checker"
     : isValidatorStage
@@ -316,7 +321,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
           {row.type === "Management Interview" && <InterviewContent />}
 
           {/* History & Input Catatan Approver (Checker TIDAK memiliki catatan; Validator HANYA melihat history A1 & A2) */}
-          {!isCheckerStage && (
+          {!isCheckerStage && (!isValidatorStage || hasAnyApproverDecisionInSetting) && (
             <div className="space-y-3 pt-2">
               {(workflowStage === "approver2" || isValidatorStage) && (
                 <div className="border border-blue-200 rounded-2xl overflow-hidden bg-blue-50/40">

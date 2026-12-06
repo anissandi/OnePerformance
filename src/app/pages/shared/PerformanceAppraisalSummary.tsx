@@ -51,6 +51,7 @@ import {
   type ManagedUser,
 } from "../../store/authStore";
 import {
+  deriveFourStepDisplayStatus,
   findBestWorkflowRecordForEmployee,
   isEmployeeKpiSettingMarkedValidatedInTable,
   loadWorkflowRecords,
@@ -202,20 +203,16 @@ function formatSettingWorkflowStageLabel(
   const a1 = rec.decisions.approver1?.status ?? "";
   const a2 = rec.decisions.approver2?.status ?? "";
   const val = rec.decisions.validator?.status ?? "";
-  const bypassCheck = shouldBypassCheckerForSubmission(empId);
-  const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-  const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-  const valDone = val === "Validated" || a2 === "Validated";
-  const chkDone = Boolean(bypassCheck || a1Done || a2Done || valDone || (chk && chk !== "Revision"));
+  const disp = deriveFourStepDisplayStatus(rec);
 
   if (val === "Revision") return { label: "Perlu Revisi — Validator HR ICF", cls: "bg-rose-50 text-rose-700 border-rose-200" };
   if (a2 === "Revision") return { label: "Perlu Revisi — Approver 2", cls: "bg-rose-50 text-rose-700 border-rose-200" };
   if (a1 === "Revision") return { label: "Perlu Revisi — Approver 1", cls: "bg-rose-50 text-rose-700 border-rose-200" };
   if (chk === "Revision") return { label: "Perlu Revisi — Checker HR Unit", cls: "bg-rose-50 text-rose-700 border-rose-200" };
-  if (valDone) return { label: "Validated (Full Approved)", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" };
-  if (!chkDone) return { label: "Waiting Checking (HR Unit)", cls: "bg-amber-50 text-amber-800 border-amber-200" };
-  if (!a1Done) return { label: "Waiting Approval 1", cls: "bg-amber-50 text-amber-800 border-amber-200" };
-  if (!a2Done) return { label: "Waiting Approval 2", cls: "bg-amber-50 text-amber-800 border-amber-200" };
+  if (disp === "Validated") return { label: "Validated (Full Approved)", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+  if (disp === "Pending-Check") return { label: "Waiting Checking (HR Unit)", cls: "bg-amber-50 text-amber-800 border-amber-200" };
+  if (disp === "Pending-Approver 1") return { label: "Waiting Approval 1", cls: "bg-amber-50 text-amber-800 border-amber-200" };
+  if (disp === "Pending-Approver 2") return { label: "Waiting Approval 2", cls: "bg-amber-50 text-amber-800 border-amber-200" };
   return { label: "Waiting Validate (HR ICF)", cls: "bg-amber-50 text-amber-800 border-amber-200" };
 }
 

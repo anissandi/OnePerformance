@@ -23,11 +23,12 @@ import {
   saveCheckInEntries,
 } from "../shared/smartGoalsStore";
 import type { StoredCheckInEntry } from "../shared/smartGoalsStore";
-import { loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
+import { deriveFourStepDisplayStatus, loadWorkflowRecords, normalizeEmployeeId, type WorkflowRecord } from "../shared/appraisalWorkflowStore";
 import { getActiveUser, loadManagedUsers, useAuthStore, usesDemoSampleData, type ManagedUser } from "../../store/authStore";
 import { DELEGATION_EVENT, getReceivedWorkspaceDelegations, type DelegationAccess } from "../../store/delegationStore";
 import { DelegatedWorkspaceBanner } from "../../components/approval/DelegatedWorkspaceBanner";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import ExportImportButton from "../../components/ExportImportButton";
 import { exportXLSX } from "../../utils/excelUtils";
 import { fetchEmployeeSmartGoalsLive, uploadEvidenceFileToSupabase } from "../../services/supabaseClient";
@@ -1626,23 +1627,20 @@ function SmartGoalsCheckInWorkspace({
         r.phase === "setting" &&
         (r.employeeId === normId || r.employeeId.toLowerCase() === user.employeeId.toLowerCase()),
     );
-    const stVal = wfSetting?.decisions.validator?.status ?? "";
-    const stA2 = wfSetting?.decisions.approver2?.status ?? "";
-    const stA1 = wfSetting?.decisions.approver1?.status ?? "";
-    const stChk = wfSetting?.decisions.checker?.status ?? "";
-    const settingValidated = Boolean(stVal === "Validated" || stA2 === "Validated");
+    const settingDisp = wfSetting ? deriveFourStepDisplayStatus(wfSetting, user) : "Unsubmitted";
+    const settingValidated = settingDisp === "Validated";
     let curSettingLabel = "Belum Disubmit";
     if (settingValidated) {
       curSettingLabel = "Validated";
-    } else if (stVal === "Revision" || stA2 === "Revision" || stA1 === "Revision" || stChk === "Revision") {
+    } else if (settingDisp === "Revision") {
       curSettingLabel = "Revision";
-    } else if (stA2 === "Approved" || stA2.startsWith("Assessed")) {
+    } else if (settingDisp === "Pending-Validate") {
       curSettingLabel = "Pending-Validate (HR ICF)";
-    } else if (stA1 === "Approved" || stA1.startsWith("Assessed")) {
+    } else if (settingDisp === "Pending-Approver 2") {
       curSettingLabel = "Pending-Approver 2";
-    } else if (stChk && stChk !== "Revision") {
+    } else if (settingDisp === "Pending-Approver 1") {
       curSettingLabel = "Pending-Approver 1";
-    } else if (wfSetting) {
+    } else if (settingDisp === "Pending-Check" || wfSetting) {
       curSettingLabel = "Submitted · Pending Check HR Unit";
     }
     setIsSettingValidated(settingValidated);
@@ -1655,15 +1653,9 @@ function SmartGoalsCheckInWorkspace({
         r.phase === "measurement" &&
         (r.employeeId === normId || r.employeeId.toLowerCase() === user.employeeId.toLowerCase()),
     );
-    const a1 = wfRec?.decisions.approver1?.status ?? "";
-    const a2 = wfRec?.decisions.approver2?.status ?? "";
-    const chk = wfRec?.decisions.checker?.status ?? "";
-    const val = wfRec?.decisions.validator?.status ?? "";
-    const isRev = a1 === "Revision" || a2 === "Revision" || chk === "Revision" || val === "Revision";
-    const isVal = val === "Validated" || a2 === "Validated";
-    const isA2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-    const isA1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-    const isChkDone = Boolean(chk && chk !== "Revision");
+    const measDisp = wfRec ? deriveFourStepDisplayStatus(wfRec, user) : "Unsubmitted";
+    const isRev = measDisp === "Revision";
+    const isVal = measDisp === "Validated";
 
     let nextLabel = settingValidated ? "Draft (Belum Disubmit)" : `Menunggu Setting Validated (${curSettingLabel})`;
     let nextTone: "validated" | "in_progress" | "revision" | "submitted" = "submitted";
@@ -1674,16 +1666,16 @@ function SmartGoalsCheckInWorkspace({
       } else if (isVal) {
         nextLabel = "Validated";
         nextTone = "validated";
-      } else if (isA2Done) {
+      } else if (measDisp === "Pending-Validate") {
         nextLabel = "Pending-Validate (HR ICF)";
         nextTone = "in_progress";
-      } else if (isA1Done) {
+      } else if (measDisp === "Pending-Approver 2") {
         nextLabel = "Pending-Approver 2";
         nextTone = "in_progress";
-      } else if (isChkDone) {
+      } else if (measDisp === "Pending-Approver 1") {
         nextLabel = "Pending-Approver 1";
         nextTone = "in_progress";
-      } else if (wfRec) {
+      } else if (measDisp === "Pending-Check" || wfRec) {
         nextLabel = "Submitted · Pending Check HR Unit";
         nextTone = "submitted";
       }
@@ -2031,19 +2023,26 @@ function SmartGoalsCheckInWorkspace({
     wfA2Vals.length > 0 && wfA1Vals.length > 0
       ? `${Math.round(((wfA1Vals.reduce((s, n) => s + n, 0) / wfA1Vals.length) + (wfA2Vals.reduce((s, n) => s + n, 0) / wfA2Vals.length)) / 2)}% (Rata-rata A1 & A2)`
       : a2AvgStr || a1AvgStr || null;
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
 
   return (
     <div className="w-full flex flex-col gap-6">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">SMART Goals Measurement</h1>
-          <p className="text-gray-500 text-sm">2026 Performance Appraisal — {goals.length} goal{goals.length !== 1 ? "s" : ""}</p>
+      {!isHeaderCollapsed ? (
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <h1 className="text-[28px] font-bold text-[#1A284F] mb-1">SMART Goals Measurement</h1>
+            <p className="text-gray-500 text-sm">2026 Performance Appraisal — {goals.length} goal{goals.length !== 1 ? "s" : ""}</p>
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+            <ExportImportButton onExport={handleExport} onImport={canModify ? handleImport : undefined} size="sm" />
+          </div>
         </div>
-        <div className="flex items-center gap-3 flex-wrap">
+      ) : (
+        <div className="flex items-center justify-end gap-3 flex-wrap">
           <ExportImportButton onExport={handleExport} onImport={canModify ? handleImport : undefined} size="sm" />
         </div>
-      </div>
+      )}
 
       {tabsSlot}
 
@@ -2056,12 +2055,14 @@ function SmartGoalsCheckInWorkspace({
         />
       )}
 
-      <ModuleApprovalStatusBar
-        module="SMART Goals"
-        phase="measurement"
-        submittedOverride={submitted}
-        employeeId={ownerUser.employeeId}
-      />
+      {!isHeaderCollapsed && (
+        <ModuleApprovalStatusBar
+          module="SMART Goals"
+          phase="measurement"
+          submittedOverride={submitted}
+          employeeId={ownerUser.employeeId}
+        />
+      )}
 
       {/* Gate Banner: SMART Goals Setting belum Validated */}
       {!isSettingValidated && (

@@ -8,10 +8,9 @@ import {
   resolveReviewerRoleForTarget,
   resolveUniqueUserByApproverRef,
   resolveWorkflowStageForTarget,
-  shouldBypassCheckerForSubmission,
   type ManagedUser,
 } from "./authStore";
-import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
+import { evaluateFourStepWorkflowState, loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
 import { projectApprovalRows } from "./projectStore";
 import { feedbackApprovalRows } from "../pages/shared/interDepartmentFeedbackStore";
 import { getPendingTargetEditRequestsForViewer } from "./kpiTargetEditStore";
@@ -101,7 +100,6 @@ export function getApproverOutstandingTeamTasks(
     if (allowedTypes.size > 0 && !allowedTypes.has(rec.module)) continue;
 
     const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
-    const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(sub.employeeId);
     const chk = rec.decisions.checker?.status ?? "";
     const a1 = rec.decisions.approver1?.status ?? "";
     const a2 = rec.decisions.approver2?.status ?? "";
@@ -109,11 +107,12 @@ export function getApproverOutstandingTeamTasks(
 
     if (chk === "Revision" || a1 === "Revision" || a2 === "Revision" || val === "Revision") continue;
 
-    const checkerDone = Boolean(bypassCheck || (chk && chk !== "Revision"));
-    const a1Done = a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated";
-    const a2Done = a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated";
-    const validatorDone = Boolean(val === "Validated" || a2 === "Validated");
-    if (validatorDone) continue;
+    const fourEval = isFourStep ? evaluateFourStepWorkflowState(rec, sub, allUsers) : null;
+    if (fourEval && (fourEval.activeStage === "validated" || fourEval.activeStage === "revision")) continue;
+    const checkerDone = fourEval ? fourEval.checkerDone : true;
+    const a1Done = fourEval ? fourEval.a1Done : (a1 === "Approved" || a1.startsWith("Assessed") || a1 === "Validated");
+    const a2Done = fourEval ? fourEval.a2Done : (a2 === "Approved" || a2.startsWith("Assessed") || a2 === "Validated");
+    const validatorDone = fourEval ? fourEval.validatorStepDone : a2Done;
 
     const stageForRec = resolveWorkflowStageForTarget(
       viewer,
@@ -126,10 +125,8 @@ export function getApproverOutstandingTeamTasks(
     // Hanya untuk Approver (approver1 / approver2), BUKAN checker & validator!
     if (stageForRec !== "approver1" && stageForRec !== "approver2") continue;
 
-    if (isFourStep) {
-      if (!checkerDone) continue;
-      if (stageForRec === "approver1" && a1Done) continue;
-      if (stageForRec === "approver2" && (!a1Done || a2Done)) continue;
+    if (fourEval) {
+      if (stageForRec !== fourEval.activeStage) continue;
     } else {
       if (stageForRec === "approver1" && a1Done) continue;
       if (stageForRec === "approver2" && (!a1Done || a2Done)) continue;
@@ -138,6 +135,8 @@ export function getApproverOutstandingTeamTasks(
     const requestedDate =
       stageForRec === "approver2"
         ? rec.decisions.approver1?.date || rec.submittedDate
+        : fourEval?.profile.mode === "gm_vgm_icf_first"
+        ? rec.decisions.validator?.date || rec.submittedDate
         : isFourStep && rec.decisions.checker?.date && rec.decisions.checker.status !== "Bypassed"
         ? rec.decisions.checker.date
         : rec.submittedDate;
