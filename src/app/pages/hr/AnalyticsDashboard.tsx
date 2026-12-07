@@ -3945,7 +3945,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("Employee In Progress")}
+          title={t("Employees In Progress")}
           value={String(stats.inProgress)}
           subtitle="Under review / approval"
           icon={<Clock className="w-5 h-5" />}
@@ -3958,7 +3958,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("Employee Not Started")}
+          title={t("Employees Not Started")}
           value={String(stats.pending)}
           subtitle="Pending submission"
           icon={<Clock className="w-5 h-5" />}

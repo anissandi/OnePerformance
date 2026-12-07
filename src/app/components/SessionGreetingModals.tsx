@@ -197,9 +197,9 @@ export function SessionGreetingModals() {
               transition={{ type: "spring", stiffness: 290, damping: 25 }}
               className="relative w-full max-w-[666px] overflow-hidden rounded-[28px] border border-white/80 bg-[#fffdf5]/85 text-[#1A284F] shadow-[0_30px_90px_-20px_rgba(4,15,35,0.35),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-2xl"
             >
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/20 via-sky-300/5 to-teal-300/15" />
-              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-sky-300/25 blur-3xl" />
-              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-teal-300/20 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/80 via-[#fffdf5]/50 to-[#f7f1df]/60" />
+              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-white/50 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-[#f5ead1]/40 blur-3xl" />
               <div aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent" />
 
               <div className="relative px-6 sm:px-8 pt-7 pb-6 flex flex-col gap-5">
@@ -290,9 +290,9 @@ export function SessionGreetingModals() {
               transition={{ type: "spring", stiffness: 290, damping: 25 }}
               className="relative w-full max-w-[666px] overflow-hidden rounded-[28px] border border-white/80 bg-[#fffdf5]/85 text-[#1A284F] shadow-[0_30px_90px_-20px_rgba(4,15,35,0.35),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-2xl"
             >
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/20 via-teal-300/5 to-sky-300/15" />
-              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-teal-300/25 blur-3xl" />
-              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-sky-300/20 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/80 via-[#fffdf5]/50 to-[#f7f1df]/60" />
+              <div aria-hidden="true" className="pointer-events-none absolute -top-24 -right-10 h-60 w-60 rounded-full bg-white/50 blur-3xl" />
+              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-10 h-60 w-60 rounded-full bg-[#f5ead1]/40 blur-3xl" />
               <div aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent" />
 
               <div className="relative px-6 sm:px-8 pt-7 pb-6 flex flex-col gap-5">
