@@ -3932,7 +3932,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("Completed Appraisals")}
+          title={t("Completed Employee Appraisals")}
           value={String(stats.completed)}
           subtitle="Verified & finalized"
           icon={<CheckCircle className="w-5 h-5" />}
@@ -3945,7 +3945,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("In Progress")}
+          title={t("Employee In Progress")}
           value={String(stats.inProgress)}
           subtitle="Under review / approval"
           icon={<Clock className="w-5 h-5" />}
@@ -3958,7 +3958,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("Not Started")}
+          title={t("Employee Not Started")}
           value={String(stats.pending)}
           subtitle="Pending submission"
           icon={<Clock className="w-5 h-5" />}
@@ -3971,7 +3971,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
           }}
         />
         <StatCard
-          title={t("Completion Rate")}
+          title={t("Employee Completion Rate")}
           value={`${stats.rate}%`}
           subtitle={`${stats.completed} of ${stats.total} completed`}
           icon={<TrendingUp className="w-5 h-5" />}
