@@ -3149,8 +3149,10 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
   const isModuleScopedRole = scopeUser.role === "Supervisor";
   const globalLockedUnits = isGlobalViewer ? (lockedUnits ?? authLockedUnits) : undefined;
 
+  const allManagedUsers = useMemo(() => loadManagedUsers(), [tick]);
+
   const allManagedActiveUsers = useMemo(() => {
-    const rawUsers = loadManagedUsers();
+    const rawUsers = allManagedUsers;
     const all = rawUsers.filter((u) => u.status === "Active" && !isExcludedFromAppraisalCalibration(u));
     if (isGlobalViewer) {
       return globalLockedUnits ? all.filter((u) => globalLockedUnits.includes(u.company)) : all;
@@ -3196,7 +3198,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
     scopeUser.id,
     scopeUser.employeeId,
     scopeUser.role,
-    tick,
+    allManagedUsers,
   ]);
 
   const moduleOptions = useMemo(() => {
@@ -3672,7 +3674,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       );
       const wfSgMeas = userRecs.find((r) => r.module === "SMART Goals" && r.phase === "measurement");
       const sgDone = Boolean(
-        wfSgMeas && evaluateFourStepWorkflowState(wfSgMeas, u, allManaged).isFinalValidated,
+        wfSgMeas && evaluateFourStepWorkflowState(wfSgMeas, u, allManagedUsers).isFinalValidated,
       );
 
       const allRequiredDone =
@@ -3732,7 +3734,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       rate: total > 0 ? ((completed / total) * 100).toFixed(1) : "0.0",
       rows,
     };
-  }, [selectedModules, scopedUsers, workflows, primaryYear, selectedYears]);
+  }, [selectedModules, scopedUsers, workflows, primaryYear, selectedYears, allManagedUsers]);
 
   const hasActiveFilters =
     selectedUnits.length > 0 ||

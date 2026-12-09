@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import type { ProjectExcelRow } from "../utils/projectExcelUtils";
-import { normalizeEmployeeId, submitWorkflowModule, workflowRowStatus, registerWorkflowRows } from "../pages/shared/appraisalWorkflowStore";
+import { loadWorkflowRecords, normalizeEmployeeId, submitWorkflowModule, workflowRowStatus, registerWorkflowRows } from "../pages/shared/appraisalWorkflowStore";
 import type { ApprovalRow, ReviewerRole } from "../components/ReviewDrawer";
 import type { ParsedExternalProjectRow } from "../utils/projectExcelUtils";
 import { getActiveUser, loadManagedUsers } from "./authStore";
@@ -233,12 +233,9 @@ export function importExternalProjectRows(
 
 export function projectApprovalRows(role: ReviewerRole): ApprovalRow[] {
   const byEmp = loadAllIcfProjectsByEmployee();
-  const entries = Object.entries(byEmp);
-  if (entries.length === 0) return [];
-
   const managedUsers = loadManagedUsers();
   const baseRows: ApprovalRow[] = [];
-  entries.forEach(([normId, state]) => {
+  Object.entries(byEmp).forEach(([normId, state]) => {
     if (!state.submitted) return;
     const managedUser = managedUsers.find(
       (u) =>
@@ -264,6 +261,39 @@ export function projectApprovalRows(role: ReviewerRole): ApprovalRow[] {
     });
   });
 
+  const existingEmployeeIds = new Set(
+    baseRows.map((row) => normalizeEmployeeId(row.employeeId).toLowerCase()),
+  );
+  for (const record of loadWorkflowRecords()) {
+    if (record.module !== "Project" || record.phase !== "measurement" || record.year !== "2026") continue;
+    const normId = normalizeEmployeeId(record.employeeId);
+    if (existingEmployeeIds.has(normId.toLowerCase())) continue;
+    const managedUser = managedUsers.find(
+      (user) =>
+        normalizeEmployeeId(user.employeeId).toLowerCase() === normId.toLowerCase() ||
+        user.employeeId.trim().toLowerCase() === record.employeeId.trim().toLowerCase(),
+    );
+    if (!managedUser) continue;
+    baseRows.push({
+      no: `${role === "approver1" ? "CI" : "HCI"}-LIVE-${normId}-Project`,
+      employeeId: managedUser.employeeId,
+      name: managedUser.name,
+      position: managedUser.position,
+      department: managedUser.department,
+      division: managedUser.division,
+      bagian: managedUser.bagian || "",
+      companyUnit: managedUser.company,
+      type: "Project",
+      submittedDate: record.submittedDate || formatTodayDDMMYYYY(),
+      approvalDate: "-",
+      status: "Pending",
+      period: "Mid-Year Checkin 2026",
+      achievement: "-",
+    });
+    existingEmployeeIds.add(normId.toLowerCase());
+  }
+
+  if (baseRows.length === 0) return [];
   registerWorkflowRows(baseRows, role);
   return baseRows.map((row) => ({
     ...row,
