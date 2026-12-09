@@ -1283,7 +1283,11 @@ export function triggerApprovalTransactionNotification(params: {
       : canonicalMod.toLowerCase().includes("smart")
       ? "SMART Goals"
       : canonicalMod;
-    const targetProfile = resolvePersonalFourStepProfile(targetUser, modKeyForProfile);
+    const targetProfile = resolvePersonalFourStepProfile(
+      targetUser,
+      modKeyForProfile,
+      isSettingPhase ? "setting" : "measurement",
+    );
 
     const findApproverUser = (refValue?: string): ManagedUser | undefined => {
       const strictResolved = resolveUniqueUserByApproverRef(allUsers, refValue, true);
@@ -1384,7 +1388,7 @@ export function triggerApprovalTransactionNotification(params: {
         return;
       }
       const isSelfChecker = Boolean(targetUser.role === "HR Unit" || targetUser.isHrUnitChecker);
-      if (isFourStepMod && !isSelfChecker) {
+      if (isFourStepMod && !isSelfChecker && targetProfile.mode !== "direct_ap_only") {
         // Untuk KPI & SMART Goals: saat baru Submit, masuk ke HR Unit Checker terlebih dahulu
         const checkers = findUnitCheckerUsers(targetUser.company);
         if (checkers.length > 0) {

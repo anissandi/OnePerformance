@@ -1664,10 +1664,10 @@ function SmartGoalsCheckInWorkspace({
         nextLabel = "Revision";
         nextTone = "revision";
       } else if (isVal) {
-        nextLabel = "Validated";
+        nextLabel = "Approved";
         nextTone = "validated";
       } else if (measDisp === "Pending-Validate") {
-        nextLabel = "Pending-Validate (HR ICF)";
+        nextLabel = "Approved";
         nextTone = "in_progress";
       } else if (measDisp === "Pending-Approver 2") {
         nextLabel = "Pending-Approver 2";
@@ -1676,7 +1676,7 @@ function SmartGoalsCheckInWorkspace({
         nextLabel = "Pending-Approver 1";
         nextTone = "in_progress";
       } else if (measDisp === "Pending-Check" || wfRec) {
-        nextLabel = "Submitted · Pending Check HR Unit";
+        nextLabel = "Pending-Approver 1";
         nextTone = "submitted";
       }
     } else {

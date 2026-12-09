@@ -310,7 +310,7 @@ export function resolveViewerInterviewerTurn(
   let waitingForText: string | null = null;
   if (!canAssessNow && !isFullyAssessed && nextRequiredOrder !== null && matchedOrders.some((o) => o > nextRequiredOrder!)) {
     const prevName = entry.interviewers?.[nextRequiredOrder - 1] ?? `Interviewer ${nextRequiredOrder}`;
-    waitingForText = `${prevName} (A${nextRequiredOrder})`;
+    waitingForText = prevName;
   }
 
   return {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useRouteTab } from "../../../utils/useRouteTab";
-import { CheckCircle2, X, RotateCcw, Download, FileSearch, Copy, UserCheck, ShieldCheck, Layers, Paperclip, Eye } from "lucide-react";
+import { CheckCircle2, X, RotateCcw, Download, FileSearch, Copy, UserCheck, ShieldCheck, Layers, Paperclip, Eye, SlidersHorizontal, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { EXCEL_THEME, exportStyledXLSX, inferSystemCellStyle, type StyledExcelCell, type StyledExcelMerge } from "../../../utils/excelUtils";
 import {
@@ -108,7 +108,7 @@ interface KPISetting {
   gmGhs?: string;
   cascadingMap?: Record<string, string>;
   hasKpiSub?: boolean;
-  kpiSubs?: Array<{ id?: string; name?: string; targetPerMonth?: string; satuan?: string; monthlyTargets?: Record<string, string> }>;
+  kpiSubs?: Array<{ id?: string; name?: string; targetPerMonth?: string; satuan?: string; polaritas?: "Maximize" | "Minimize"; monthlyTargets?: Record<string, string> }>;
 }
 
 
@@ -691,27 +691,47 @@ export function HRSettingKPIPage() {
       : "setting";
   });
   const [masterTick, setMasterTick] = useState(0);
+  const [showYearFilter, setShowYearFilter] = useState(false);
   const isDirector = isDirectorRoleOrGrouping(activeUser);
   const isValidator = canUserValidateHrIcf(activeUser);
+  const isGlobalBizViewer = isAdminOrHrIcfRole(activeUser.role) || isValidator;
   const isKpiBizChecker = canUserAccessKpiBusinessChecker(activeUser);
-  const isPureChecker = isKpiBizChecker && !isDirector && !isValidator;
-  const canCheckerSeeGroupTab = !isPureChecker || canKpiBusinessCheckerHandleScope(activeUser, "group");
-  const canCheckerSeeUnitTab = !isPureChecker || COMPANY_UNITS_BIZ.some((u) => canKpiBusinessCheckerHandleScope(activeUser, "unit", u));
+  const isPureChecker = isKpiBizChecker && !isDirector && !isGlobalBizViewer;
+  const canCheckerSeeGroupTab = isGlobalBizViewer || isDirector;
+  const canCheckerSeeUnitTab =
+    isGlobalBizViewer ||
+    isDirector ||
+    COMPANY_UNITS_BIZ.some(
+      (u) =>
+        canKpiBusinessCheckerHandleScope(activeUser, "unit", u) ||
+        canViewerCheckKpiUnit(activeUser, u, approvalPhase),
+    );
   const allowedGroups = React.useMemo<string[]>(() => {
-    if (isDirector && !isValidator && !isKpiBizChecker) {
+    if (isDirector && !isGlobalBizViewer) {
       return [getGroupNameForUnit(activeUser.company)];
     }
     const dynGroups = getMasterCompanyGroups().map((g) => g.name);
     return dynGroups.length > 0 ? dynGroups : ["RSUP Group", "Sambu Group"];
-  }, [isDirector, isValidator, isKpiBizChecker, activeUser.company, masterTick]);
+  }, [isDirector, isGlobalBizViewer, activeUser.company, masterTick]);
   const allowedUnits = React.useMemo(
     () =>
-      isDirector
+      isGlobalBizViewer
+        ? [...COMPANY_UNITS_BIZ]
+        : isDirector
         ? getGroupCompaniesForUnit(activeUser.company, activeUser.managedUnits)
         : isPureChecker
-        ? COMPANY_UNITS_BIZ.filter((u) => canKpiBusinessCheckerHandleScope(activeUser, "unit", u))
-        : [...COMPANY_UNITS_BIZ],
-    [isDirector, isPureChecker, activeUser, masterTick],
+        ? COMPANY_UNITS_BIZ.filter(
+            (u) =>
+              canKpiBusinessCheckerHandleScope(activeUser, "unit", u) ||
+              canViewerCheckKpiUnit(activeUser, u, approvalPhase),
+          )
+        : (() => {
+            const delegatedCheckerUnits = COMPANY_UNITS_BIZ.filter((u) =>
+              canViewerCheckKpiUnit(activeUser, u, approvalPhase),
+            );
+            return delegatedCheckerUnits.length > 0 ? delegatedCheckerUnits : [...COMPANY_UNITS_BIZ];
+          })(),
+    [isGlobalBizViewer, isDirector, isPureChecker, activeUser, approvalPhase, masterTick],
   );
   const [items] = useState<KPISetting[]>(CORPORATE_KPI);
   const [selectedGroup, setSelectedGroup] = useState<string>(
@@ -731,7 +751,7 @@ export function HRSettingKPIPage() {
     defaultTab,
   );
   const kpiTab: "group" | "gm" =
-    routeKpiTab === "group" && !canCheckerSeeGroupTab && canCheckerSeeUnitTab
+    !canCheckerSeeGroupTab
       ? "gm"
       : routeKpiTab === "gm" && !canCheckerSeeUnitTab && canCheckerSeeGroupTab
       ? "group"
@@ -790,6 +810,18 @@ export function HRSettingKPIPage() {
       setBizRefreshTick((t) => t + 1);
     });
   }, [activeUser.employeeId]);
+
+  useEffect(() => {
+    if (!canCheckerSeeGroupTab && routeKpiTab !== "gm") {
+      setKpiTab("gm");
+    }
+  }, [canCheckerSeeGroupTab, routeKpiTab, setKpiTab]);
+
+  useEffect(() => {
+    if (allowedUnits.length > 0 && !allowedUnits.some((u) => isSameCompanyUnit(u, companyUnit))) {
+      setCompanyUnit(allowedUnits[0]);
+    }
+  }, [allowedUnits, companyUnit]);
 
   useEffect(() => {
     if (kpiTab === "gm" && companyUnit) {
@@ -1209,7 +1241,7 @@ export function HRSettingKPIPage() {
     if (approvalStatus === "pending_checker") {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-100 text-teal-800 text-xs font-bold">
-          <ShieldCheck className="w-3.5 h-3.5" /> Pending Checker KPI Business
+          <ShieldCheck className="w-3.5 h-3.5" /> Pending Approval Check KPI Unit
         </span>
       );
     }
@@ -1237,55 +1269,76 @@ export function HRSettingKPIPage() {
         </div>
       </div>
 
-      <div className="inline-flex w-fit rounded-xl border border-slate-200 bg-slate-50 p-1">
-        {([
-          ["setting", "KPI Setting"],
-          ["measurement", "KPI Tracking"],
-        ] as const).map(([phase, label]) => (
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="inline-flex w-fit rounded-xl border border-slate-200 bg-slate-50 p-1">
+          {([
+            ["setting", "KPI Setting"],
+            ["measurement", "KPI Tracking"],
+          ] as const).map(([phase, label]) => (
+            <button
+              key={phase}
+              type="button"
+              onClick={() => {
+                setApprovalPhase(phase);
+                if (typeof window !== "undefined") {
+                  const url = new URL(window.location.href);
+                  if (phase === "measurement") url.searchParams.set("phase", "tracking");
+                  else url.searchParams.delete("phase");
+                  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+                }
+                setBizRefreshTick((tick) => tick + 1);
+              }}
+              className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
+                approvalPhase === phase
+                  ? "bg-white text-[#1A284F] shadow-sm"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Collapsible Year Filter */}
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            key={phase}
             type="button"
-            onClick={() => {
-              setApprovalPhase(phase);
-              if (typeof window !== "undefined") {
-                const url = new URL(window.location.href);
-                if (phase === "measurement") url.searchParams.set("phase", "tracking");
-                else url.searchParams.delete("phase");
-                window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-              }
-              setBizRefreshTick((tick) => tick + 1);
-            }}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
-              approvalPhase === phase
-                ? "bg-white text-[#1A284F] shadow-sm"
-                : "text-slate-500 hover:text-slate-800"
+            onClick={() => setShowYearFilter((prev) => !prev)}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              showYearFilter
+                ? "border-[#1A284F] bg-[#1A284F]/5 text-[#1A284F]"
+                : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
             }`}
           >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Filters */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-semibold text-gray-500 whitespace-nowrap">Year</label>
-          <div className="relative flex items-center">
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="text-xs border border-gray-200 rounded-lg px-3 py-2 pr-24 text-gray-700 bg-white outline-none focus:border-[#1A284F] focus:ring-1 focus:ring-[#1A284F]/20 transition-all"
-            >
-              {(yearOptions.length > 0 ? yearOptions : YEAR_OPTIONS).map((y) => (
-                <option key={y} value={y}>{y}</option>
-              ))}
-            </select>
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#1A284F]" />
+            <span>Year: <strong>{selectedYear}</strong></span>
             {selectedYear === activeCycleYearNum && (
-              <span className="absolute right-7 pointer-events-none px-1.5 py-0.5 bg-emerald-500 text-white text-[10px] font-bold rounded">
+              <span className="px-1.5 py-0.5 bg-emerald-500 text-white text-[10px] font-bold rounded">
                 Current Year
               </span>
             )}
-          </div>
+            {showYearFilter ? (
+              <ChevronUp className="w-3.5 h-3.5 text-gray-400" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+            )}
+          </button>
+          {showYearFilter && (
+            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
+              <label className="text-xs font-semibold text-gray-500 whitespace-nowrap">Pilih Tahun</label>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="text-xs border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 bg-white outline-none focus:border-[#1A284F] focus:ring-1 focus:ring-[#1A284F]/20 transition-all"
+              >
+                {(yearOptions.length > 0 ? yearOptions : YEAR_OPTIONS).map((y) => (
+                  <option key={y} value={y}>
+                    {y}{y === activeCycleYearNum ? " (Current Year)" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1307,60 +1360,6 @@ export function HRSettingKPIPage() {
           </button>
         ))}
       </div>
-
-      {/* Tahapan Alur Approval KPI Business */}
-      {hasSubmittedData && (
-        <div className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center gap-2 flex-wrap shadow-2xs">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">Alur Approval:</span>
-          {(() => {
-            const isCheckedDone = Boolean(currentScopeStatus?.checked);
-            const isAp1Done = Boolean(currentScopeStatus?.ap1Approved);
-            const isAp2Done = Boolean(currentScopeStatus?.ap2Approved);
-            const isValDone = approvalStatus === "approved";
-            const isHrValStepDone = Boolean(
-              currentScopeStatus?.hrValidated || currentScopeStatus?.validatedBy || isValDone,
-            );
-            const chain = kpiTab === "gm"
-              ? resolveKpiUnitApproverChain(companyUnit, currentScopeStatus)
-              : undefined;
-            const steps =
-              kpiTab === "group"
-                ? [
-                    { label: "Submitted", done: true, active: false, sub: currentScopeStatus?.submittedBy },
-                    { label: "HR ICF (Validate)", done: isValDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
-                  ]
-                : [
-                    { label: "Submitted", done: true, active: false, sub: currentScopeStatus?.submittedBy },
-                    { label: "Approval Check KPI Business", done: isCheckedDone, active: approvalStatus === "pending_checker", sub: currentScopeStatus?.checkedBy },
-                    { label: "HR ICF (Validate)", done: isHrValStepDone, active: approvalStatus === "pending_validator", sub: currentScopeStatus?.validatedBy },
-                    ...(chain?.hasAp1
-                      ? [{ label: chain.sameAp1Ap2 ? "AP1/AP2 (Approve)" : "AP1 (Approve)", done: isAp1Done || isValDone, active: approvalStatus === "pending_ap1", sub: currentScopeStatus?.ap1ApprovedBy }]
-                      : []),
-                    ...(chain?.hasAp2 && !chain.sameAp1Ap2
-                      ? [{ label: "AP2 (Approve)", done: isAp2Done || isValDone, active: approvalStatus === "pending_ap2", sub: currentScopeStatus?.ap2ApprovedBy }]
-                      : []),
-                  ];
-            return steps.map((st, idx) => (
-              <React.Fragment key={st.label}>
-                {idx > 0 && <span className="text-gray-300 text-xs font-bold">→</span>}
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                    st.done
-                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                      : st.active
-                      ? "bg-amber-50 text-amber-800 border-amber-300"
-                      : "bg-gray-50 text-gray-400 border-gray-200"
-                  }`}
-                >
-                  {st.done ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <span className={`w-2 h-2 rounded-full ${st.active ? "bg-amber-500 animate-pulse" : "bg-gray-300"}`} />}
-                  <span>{st.label}</span>
-                  {st.done && st.sub && <span className="text-[10px] opacity-80">({st.sub})</span>}
-                </span>
-              </React.Fragment>
-            ));
-          })()}
-        </div>
-      )}
 
       <div className="flex flex-col gap-5">
         {kpiTab === "group" && allowedGroups.length > 1 && (

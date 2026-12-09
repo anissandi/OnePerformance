@@ -2,8 +2,6 @@ import { useState, useEffect, useMemo } from "react";
 import { MessageSquare, CheckCircle2, Calendar, Users, X, Eye, Building2, ClipboardEdit, Save, AlertCircle, Info, Clock, History } from "lucide-react";
 import { AnalyticsStatCard, type AnalyticsCardTone } from "../../../components/AnalyticsStatCard";
 import {
-  formatInterviewerOrderText,
-  formatInterviewerWithOrderList,
   formatScheduleCreatedAtDisplay,
   getEntries,
   isUserAppointedOnSchedule,
@@ -42,6 +40,35 @@ import { Award, Sparkles } from "lucide-react";
 
 function isUserAppointedInterviewer(user: ManagedUser, entry: ScheduleEntry): boolean {
   return isUserAppointedOnSchedule(user, entry);
+}
+
+function resolveCleanInterviewerNames(
+  entry: Pick<ScheduleEntry, "interviewers" | "interviewerIds">,
+  allUsers: ManagedUser[] = loadManagedUsers(),
+): string[] {
+  const rawList = Array.isArray(entry.interviewers) ? entry.interviewers : [];
+  return rawList
+    .map((raw, idx) => {
+      const clean = String(raw ?? "").replace(/\s*\(A\d+\)\s*$/i, "").trim();
+      const hintId = entry.interviewerIds?.[idx];
+      if (hintId) {
+        const byId = allUsers.find(
+          (u) =>
+            u.employeeId.trim().toLowerCase() === hintId.trim().toLowerCase() ||
+            String(u.regNo ?? "").trim().toLowerCase() === hintId.trim().toLowerCase(),
+        );
+        if (byId?.name) return byId.name;
+      }
+      if (!clean) return "";
+      const byMatch = allUsers.find(
+        (u) =>
+          u.name.trim().toLowerCase() === clean.toLowerCase() ||
+          u.employeeId.trim().toLowerCase() === clean.toLowerCase() ||
+          String(u.regNo ?? "").trim().toLowerCase() === clean.toLowerCase(),
+      );
+      return byMatch?.name || clean;
+    })
+    .filter(Boolean);
 }
 
 const TEAM_UNIT = "PT. RSUP (Industri)";
@@ -341,7 +368,7 @@ function ParticipantTable({
                 Avg {avg.toFixed(2)} · {scorePercent?.toFixed(2)}%
               </span>
               <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-[#1A284F] text-white">
-                Skor Akhir (×{weightPctLabel}%): {weightedFinalScore?.toFixed(2)}
+                Skor Akhir (×{weightPctLabel}%): {weightedFinalScore?.toFixed(2)}%
               </span>
             </div>
           )}
@@ -424,7 +451,7 @@ function ParticipantTable({
                         {!allAspectsFilled && <span className="ml-1 font-normal">(parsial)</span>}
                       </span>
                       <span className="inline-block text-xs font-bold px-3.5 py-1 rounded-full bg-emerald-600 text-white">
-                        {scorePercent?.toFixed(2)}% × {weightPctLabel}% = {weightedFinalScore?.toFixed(2)}
+                        {scorePercent?.toFixed(2)}% × {weightPctLabel}% = {weightedFinalScore?.toFixed(2)}%
                       </span>
                     </div>
                   ) : (
@@ -565,12 +592,12 @@ function AssessmentModal({
       if (nextIvId) {
         pushEmployeeNotification({
           employeeIds: [nextIvId],
-          title: `Giliran Assess Management Interview (A${result.nextOrder})`,
-          summary: `Interviewer sebelumnya (A${effectiveOrder} - ${activeUser.name}) telah menyelesaikan penilaian Management Interview (${entry.companyUnit}). Silakan lanjutkan penilaian giliran A${result.nextOrder}.`,
+          title: "Giliran Assess Management Interview",
+          summary: `Interviewer sebelumnya (${activeUser.name}) telah menyelesaikan penilaian Management Interview (${entry.companyUnit}). Silakan lanjutkan penilaian Anda.`,
           category: "Approval",
           moduleName: "Management Interview",
           approvalStatus: "Pending",
-          ctaLabel: `Assess (A${result.nextOrder})`,
+          ctaLabel: "Assess",
           ctaRoute: "/approvals/management-interview",
           senderName: activeUser.name,
         });
@@ -588,6 +615,10 @@ function AssessmentModal({
   const ps = scores[activeTab];
   const filledScores = ps?.aspectScores.filter(s => s !== null) as number[] ?? [];
   const tabAllFilled = ps?.aspectScores.every(s => s !== null) ?? false;
+  const cleanInterviewerNames = resolveCleanInterviewerNames(entry);
+  const activeAssessorName = !readOnly
+    ? cleanInterviewerNames[effectiveOrder - 1] || activeUser.name
+    : cleanInterviewerNames.join(", ") || activeUser.name;
 
   return (
     <>
@@ -601,10 +632,10 @@ function AssessmentModal({
               <h3 className="font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-300" />
                 <ClipboardEdit className="w-4 h-4" />
-                Penilaian Management Interview {!readOnly ? `— Giliran A${effectiveOrder}` : ""}
+                Penilaian Management Interview
               </h3>
               <p className="text-xs text-blue-200 mt-0.5">
-                {entry.companyUnit} · {entry.scheduledDate} · {entry.scheduledTime} · Urutan: {formatInterviewerOrderText(entry.interviewers)}
+                {entry.companyUnit} · {entry.scheduledDate} · {entry.scheduledTime} · {activeAssessorName}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -630,11 +661,11 @@ function AssessmentModal({
               <p className="text-xs text-amber-800 leading-relaxed">
                 {waitingForText ? (
                   <>
-                    <strong>Menunggu Giliran Sebelumnya:</strong> Penilaian dilakukan secara berurutan (<strong>{formatInterviewerOrderText(entry.interviewers)}</strong>). Anda dapat melakukan Assess setelah <strong>{waitingForText}</strong> menyelesaikan penilaiannya.
+                    <strong>Menunggu Penilaian Sebelumnya:</strong> Penilaian dilakukan secara berurutan (<strong>{cleanInterviewerNames.join(", ") || "—"}</strong>). Anda dapat melakukan Assess setelah <strong>{waitingForText}</strong> menyelesaikan penilaiannya.
                   </>
                 ) : (
                   <>
-                    <strong>Mode Read-Only:</strong> Penilaian hanya dapat diberikan sesuai urutan <strong>Interviewer yang ditunjuk</strong> pada jadwal ini (<strong>{formatInterviewerOrderText(entry.interviewers)}</strong>).
+                    <strong>Mode Read-Only:</strong> Penilaian hanya dapat diberikan oleh <strong>Interviewer yang ditunjuk</strong> pada jadwal ini (<strong>{cleanInterviewerNames.join(", ") || "—"}</strong>).
                   </>
                 )}
               </p>
@@ -738,7 +769,7 @@ function AssessmentModal({
                         </div>
                         {aggPct !== null && aggWeighted !== null && (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1A284F] text-white text-[11px] font-bold">
-                            Rata-rata Gabungan: {aggPct.toFixed(2)}% × {wPct}% = {aggWeighted.toFixed(2)}
+                            Rata-rata Gabungan: {aggPct.toFixed(2)}% × {wPct}% = {aggWeighted.toFixed(2)}%
                           </span>
                         )}
                       </div>
@@ -751,9 +782,6 @@ function AssessmentModal({
                             <div key={sub.order} className="rounded-lg border border-sky-200/80 bg-white p-3 text-xs space-y-1.5 shadow-2xs">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-bold text-[#1A284F]">
-                                  <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] mr-1.5">
-                                    {sub.orderTag}
-                                  </span>
                                   {sub.interviewerName}
                                 </span>
                                 <span className="text-[10px] text-gray-400 tabular-nums">{sub.submittedAt}</span>
@@ -862,14 +890,15 @@ function AssessmentModal({
 function ScheduleDetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => void }) {
   const creatorName = resolveScheduleCreatorName(entry);
   const createdAtDisplay = formatScheduleCreatedAtDisplay(entry.createdAt);
+  const cleanInterviewers = resolveCleanInterviewerNames(entry);
   const rows: [string, string][] = [
     ["Company Unit",        entry.companyUnit],
     ["Interview Date",      entry.scheduledDate],
     ["Time",                entry.scheduledTime],
     ["Location / Platform", entry.location || "—"],
-    ["Interviewers",        formatInterviewerOrderText(entry.interviewers)],
-    ["Added Users",         entry.addedUsers.join(", ") || "—"],
-    ["Other Users",         entry.otherUsers.join(", ") || "—"],
+    ["Interviewers",        cleanInterviewers.join(", ") || "—"],
+    ["Participants",        entry.addedUsers.join(", ") || "—"],
+    ["Other Participants",  entry.otherUsers.join(", ") || "—"],
     ["Notification Text",   entry.textNotifikasi || "—"],
     ["Attachment Text",     entry.textLampiran || "—"],
   ];
@@ -1009,21 +1038,13 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
           {activeUser.company || TEAM_UNIT}
           {activeUser.division ? ` · ${activeUser.division}` : ""}
         </p>
-        {!hideAssess && (
-          <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-800">
-            <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-            <span>
-              Login aktif: <strong>{activeUser.name}</strong> ({activeUser.role}). Hanya pengguna yang namanya tercantum pada kolom <strong>Interviewers</strong> yang dapat mengisi penilaian (selain itu tampil sebagai <strong>Read-Only</strong>).
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Stats */}
       {(() => {
         const activeSchedules = schedEntries.filter((e) => e.status !== "Cancelled");
         const totalParticipants = activeSchedules.reduce(
-          (sum, e) => sum + (e.addedUsers?.length ?? 0) + (e.otherUsers?.length ?? 0),
+          (sum, e) => sum + (e.addedUsers?.length ?? 0),
           0,
         );
         const assessedCount = activeSchedules.filter(
@@ -1070,6 +1091,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Time</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Interviewers</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Participants</th>
+                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Other Participants</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Location</th>
                   <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Status</th>
                 </tr>
@@ -1078,7 +1100,9 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                 {schedEntries.map((entry, i) => {
                   const ss = SCHED_STATUS_STYLE[entry.status] ?? SCHED_STATUS_STYLE.Scheduled;
                   const isCancelled = entry.status === "Cancelled";
-                  const participants = [...entry.addedUsers, ...entry.otherUsers];
+                  const participants = [...(entry.addedUsers ?? [])];
+                  const otherParticipants = [...(entry.otherUsers ?? [])];
+                  const cleanInterviewers = resolveCleanInterviewerNames(entry);
                   const entrySubs = getScheduleInterviewerSubmissions(entry);
                   const turn = resolveViewerInterviewerTurn(activeUser, entry, entrySubs);
                   const entryAssessments =
@@ -1101,7 +1125,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#1A284F] text-white hover:bg-[#243660] transition-colors whitespace-nowrap"
                             >
                               <ClipboardEdit className="w-3 h-3" />
-                              {turn.totalInterviewers > 1 ? `Assess (A${turn.activeOrder})` : "Assess"}
+                              Assess
                             </button>
                           )}
                           {!hideAssess && !isCancelled && !turn.canAssessNow && isAppointedInterviewer && Boolean(turn.mySubmittedRecord) && (
@@ -1116,7 +1140,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-green-100 text-green-700 hover:bg-green-200 transition-colors whitespace-nowrap"
                             >
                               <CheckCircle2 className="w-3 h-3" />
-                              {turn.totalInterviewers > 1 ? `Assessed (${turn.mySubmittedRecord?.orderTag})` : "Assessed"}
+                              Assessed
                             </button>
                           )}
                           {!hideAssess && !isCancelled && !turn.canAssessNow && isAppointedInterviewer && !turn.mySubmittedRecord && Boolean(turn.waitingForText) && (
@@ -1133,7 +1157,7 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors whitespace-nowrap"
                             >
                               <Clock className="w-3 h-3" />
-                              Menunggu A{turn.nextRequiredOrder}
+                              Menunggu {turn.waitingForText}
                             </button>
                           )}
                           {!hideAssess && !isCancelled && !isAppointedInterviewer && (
@@ -1158,22 +1182,9 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{entry.scheduledDate}</td>
                       <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{entry.scheduledTime}</td>
                       <td className="px-4 py-3 text-gray-600">
-                        <div className="flex flex-col gap-1">
-                          <span className="text-[11px] font-semibold text-indigo-800">
-                            {formatInterviewerWithOrderList(entry.interviewers).join("; ")}
-                          </span>
-                          {!hideAssess && (
-                            <span className={`inline-flex w-fit px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                              isAppointedInterviewer
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-gray-100 text-gray-500"
-                            }`}>
-                              {isAppointedInterviewer
-                                ? `Interviewer Terpilih (${turn.matchedOrders.map((o) => `A${o}`).join(", ")})`
-                                : "Read-Only"}
-                            </span>
-                          )}
-                        </div>
+                        <span className="text-xs font-semibold text-indigo-800">
+                          {cleanInterviewers.join(", ") || "—"}
+                        </span>
                       </td>
                       <td className="px-4 py-3">
                         {participants.length === 0 ? (
@@ -1192,12 +1203,25 @@ export function SupervisorMonitoringManagementInterview({ hideAssess = false }: 
                                   <span>{p}</span>
                                   {pctVal !== null && weightedVal !== null && (
                                     <span className="px-1 py-0.2 rounded bg-emerald-600 text-white font-bold text-[9px]">
-                                      {pctVal.toFixed(1)}% · ×{Math.round(wFrac * 100)}%={weightedVal.toFixed(2)}
+                                      {pctVal.toFixed(1)}% · ×{Math.round(wFrac * 100)}%={weightedVal.toFixed(2)}%
                                     </span>
                                   )}
                                 </span>
                               );
                             })}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {otherParticipants.length === 0 ? (
+                          <span className="text-gray-300">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {otherParticipants.map((op) => (
+                              <span key={op} className="inline-flex items-center px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded text-[10px] font-medium whitespace-nowrap">
+                                {op}
+                              </span>
+                            ))}
                           </div>
                         )}
                       </td>

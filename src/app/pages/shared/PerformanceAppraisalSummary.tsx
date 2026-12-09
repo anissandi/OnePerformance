@@ -52,6 +52,7 @@ import {
 } from "../../store/authStore";
 import {
   deriveFourStepDisplayStatus,
+  evaluateFourStepWorkflowState,
   findBestWorkflowRecordForEmployee,
   isEmployeeKpiSettingMarkedValidatedInTable,
   loadWorkflowRecords,
@@ -1471,7 +1472,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       const a2 = rec.decisions.approver2?.status ?? "";
       const a1 = rec.decisions.approver1?.status ?? "";
       if (modName === "SMART Goals") {
-        return val === "Validated" || a2 === "Validated";
+        return evaluateFourStepWorkflowState(rec, owner).isFinalValidated;
       }
       if (val === "Validated" || a2 === "Validated" || a2 === "Approved" || a2.startsWith("Assessed")) {
         return true;
@@ -1763,6 +1764,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
       "Divisi",
       "Departemen",
       "Bagian",
+      "Jabatan",
       "Join Date",
       "Masa Kerja",
       "Update Terakhir",
@@ -1805,13 +1807,13 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
     const merges: StyledExcelMerge[] = [
       ...leftHeaders.map((_, ci) => ({ sRow: 0, sCol: ci, eRow: 1, eCol: ci })),
-      { sRow: 0, sCol: 10, eRow: 1, eCol: 10 },
       { sRow: 0, sCol: 11, eRow: 1, eCol: 11 },
-      { sRow: 0, sCol: 12, eRow: 0, eCol: 15 },
-      { sRow: 0, sCol: 16, eRow: 1, eCol: 16 },
+      { sRow: 0, sCol: 12, eRow: 1, eCol: 12 },
+      { sRow: 0, sCol: 13, eRow: 0, eCol: 16 },
       { sRow: 0, sCol: 17, eRow: 1, eCol: 17 },
-      { sRow: 0, sCol: 18, eRow: 0, eCol: 19 },
-      { sRow: 0, sCol: 20, eRow: 0, eCol: 21 },
+      { sRow: 0, sCol: 18, eRow: 1, eCol: 18 },
+      { sRow: 0, sCol: 19, eRow: 0, eCol: 20 },
+      { sRow: 0, sCol: 21, eRow: 0, eCol: 22 },
     ];
 
     const modFmt = (m?: { score: number; grade: string } | null) =>
@@ -1839,6 +1841,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         emp.division,
         emp.department,
         u?.bagian || "-",
+        u?.position || emp.position || "-",
         emp.joined,
         emp.tenure,
         emp.approvalCompleteDate,
@@ -1859,10 +1862,10 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
         vals.map((val, ci) => ({
           value: val,
           style: {
-            bg: ci >= 20 ? "ECFDF5" : ci >= 18 ? "FFFBEB" : ci === 15 ? "DBEAFE" : ci >= 10 ? "EFF6FF" : zebraBg,
+            bg: ci >= 21 ? "ECFDF5" : ci >= 19 ? "FFFBEB" : ci === 16 ? "DBEAFE" : ci >= 11 ? "EFF6FF" : zebraBg,
             fg: EXCEL_THEME.textDark,
-            bold: ci === 3 || ci === 15 || ci >= 20,
-            align: ci === 0 || ci >= 7 ? "center" : "left",
+            bold: ci === 3 || ci === 16 || ci >= 21,
+            align: ci === 0 || ci >= 8 ? "center" : "left",
           },
         })),
       );
@@ -1871,7 +1874,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
 
     exportStyledXLSX(`Performance_Appraisal_Summary_${year}.xlsx`, {
       sheetName: "PA Summary",
-      colWidths: [6, 14, 14, 26, 20, 20, 18, 13, 14, 15, 14, 14, 12, 12, 12, 22, 14, 14, 16, 16, 12, 10],
+      colWidths: [6, 14, 14, 26, 20, 20, 18, 22, 13, 14, 15, 14, 14, 12, 12, 12, 22, 14, 14, 16, 16, 12, 10],
       rowHeights,
       rows: rowsOut,
       merges,
@@ -2046,6 +2049,9 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                   <div className="flex items-center gap-1">Departemen <SortIcon col="department" sortKey={sortKey} sortDir={sortDir} /></div>
                 </th>
                 <th rowSpan={2} className="px-4 py-2.5 whitespace-nowrap border border-gray-200 bg-gray-100">Bagian</th>
+                <th rowSpan={2} className="px-4 py-2.5 whitespace-nowrap border border-gray-200 bg-gray-100 cursor-pointer hover:bg-gray-200 select-none" onClick={() => handleSort("position")}>
+                  <div className="flex items-center gap-1">Jabatan <SortIcon col="position" sortKey={sortKey} sortDir={sortDir} /></div>
+                </th>
                 <th rowSpan={2} className="px-4 py-2.5 whitespace-nowrap border border-gray-200 bg-gray-100">Join Date</th>
                 <th rowSpan={2} className="px-4 py-2.5 whitespace-nowrap border border-gray-200 bg-gray-100">Masa Kerja</th>
                 <th rowSpan={2} className="px-4 py-2.5 whitespace-nowrap border border-gray-200 bg-gray-100 cursor-pointer hover:bg-gray-200 select-none" onClick={() => handleSort("approvalCompleteDate")}>
@@ -2082,7 +2088,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
             <tbody className="divide-y divide-gray-50">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={23} className="px-4 py-12 text-center text-gray-400 text-sm">
+                  <td colSpan={24} className="px-4 py-12 text-center text-gray-400 text-sm">
                     No employees found matching the selected filters.
                   </td>
                 </tr>
@@ -2125,6 +2131,7 @@ export function PerformanceAppraisalSummary({ role, lockedUnits }: { role: Role;
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-600 whitespace-nowrap">{emp.division}</td>
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-600 whitespace-nowrap">{emp.department}</td>
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-600 whitespace-nowrap">{u?.bagian || "-"}</td>
+                    <td className="px-4 py-2.5 border border-gray-100 text-gray-600 whitespace-nowrap">{u?.position || emp.position || "-"}</td>
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-500 whitespace-nowrap">{emp.joined}</td>
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-500 whitespace-nowrap">{emp.tenure}</td>
                     <td className="px-4 py-2.5 border border-gray-100 text-gray-500 whitespace-nowrap">{emp.approvalCompleteDate}</td>

@@ -85,7 +85,7 @@ export function ModuleApprovalStatusBar({
   const wfRec = findBestWorkflowRecordForEmployee(loadWorkflowRecords(), activeUser.employeeId, module, phase, "2026");
 
   const isFourStep = module === "KPI" || module === "SMART Goals" || module === "RCA";
-  const fourStepProfile = isFourStep ? resolvePersonalFourStepProfile(activeUser, module) : null;
+  const fourStepProfile = isFourStep ? resolvePersonalFourStepProfile(activeUser, module, phase) : null;
   const fourStepEval =
     isFourStep && wfRec ? evaluateFourStepWorkflowState(wfRec, activeUser, allUsers) : null;
   const bypassCheck = isFourStep && shouldBypassCheckerForSubmission(activeUser.employeeId);
@@ -116,7 +116,11 @@ export function ModuleApprovalStatusBar({
         a2Dec.status === "Closed"),
   );
   const isValDone = isFourStep
-    ? Boolean(valDec?.status === "Validated" || a2Dec?.status === "Validated")
+    ? Boolean(
+        fourStepEval?.isFinalValidated ||
+          valDec?.status === "Validated" ||
+          a2Dec?.status === "Validated",
+      )
     : isA2Done;
   const isValIcfStepDone = isFourStep
     ? Boolean(
@@ -179,6 +183,53 @@ export function ModuleApprovalStatusBar({
   const isProjectTwoStep = module === "Project";
 
   const buildExecutiveFourSteps = () => {
+    if (fourStepProfile?.mode === "direct_ap_only") {
+      const effectiveA1Done = Boolean(fourStepEval ? fourStepEval.a1Done : isA1Done);
+      const effectiveA2Done = Boolean(fourStepEval ? fourStepEval.a2Done : isA2Done);
+      const list = [
+        {
+          title: "1. Submitted",
+          actor: activeUser.name || "—",
+          badge: isSubmitted || isRev ? "Submitted" : "Unsubmitted",
+          date: isSubmitted || isRev ? subDate : "—",
+          stepDone: isSubmitted,
+          stepRevision: false,
+        },
+        {
+          title: `2. ${fourStepProfile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1"}`,
+          actor: a1Dec?.approverName || ap1User?.name || activeUser.regNoAp1 || "Belum ada Approver",
+          badge:
+            a1Dec?.status === "Revision"
+              ? "Revision"
+              : effectiveA1Done
+              ? "Approved"
+              : isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: effectiveA1Done ? normalizeDateDDMMYYYY(a1Dec?.date) : "—",
+          stepDone: effectiveA1Done,
+          stepRevision: a1Dec?.status === "Revision",
+        },
+      ];
+      if (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2) {
+        list.push({
+          title: "3. Approver 2",
+          actor: a2Dec?.approverName || ap2User?.name || activeUser.regNoAp2 || "Belum ada Approver",
+          badge:
+            a2Dec?.status === "Revision"
+              ? "Revision"
+              : effectiveA2Done
+              ? "Approved"
+              : effectiveA1Done && isSubmitted
+              ? "Pending"
+              : "Waiting",
+          date: effectiveA2Done ? normalizeDateDDMMYYYY(a2Dec?.date) : "—",
+          stepDone: effectiveA2Done,
+          stepRevision: a2Dec?.status === "Revision",
+        });
+      }
+      return list;
+    }
     if (fourStepProfile?.mode === "director_icf_only") {
       return [
         {

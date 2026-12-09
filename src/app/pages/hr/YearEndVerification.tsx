@@ -4,7 +4,7 @@ import { toast } from "sonner";
 
 import { useNavigate } from "react-router";
 import { loadYearEndState, saveYearEndState, canProceedToInterview } from "../shared/yearEndWorkflowStore";
-import { loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
+import { evaluateFourStepWorkflowState, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { isFeedbackFollowUpComplete, loadFeedbackSubmissions } from "../shared/interDepartmentFeedbackStore";
 import { getActiveUser, isExcludedFromVerification, loadManagedUsers, resolveUserAllowedModules, useAuthStore } from "../../store/authStore";
 import { ARCHIVE_UPDATED_EVENT, archiveUsers, isEmployeeArchived } from "../../store/archiveStore";
@@ -397,7 +397,7 @@ export function YearEndVerification() {
       }
     }
 
-    // 2. Evaluasi kolom SMART Goals: centang hijau jika SMART Goals Measurement sudah Validated HR ICF
+    // 2. Evaluasi kolom SMART Goals: centang hijau jika SMART Goals Measurement sudah disetujui penuh (AP1/AP2)
     if (updated.smartGoals !== "na") {
       const wfSgMeas = workflow.find(
         (item) => item.employeeId === normId && item.module === "SMART Goals" && item.phase === "measurement" && item.year === "2026",
@@ -406,9 +406,7 @@ export function YearEndVerification() {
         (item) => item.employeeId === normId && item.module === "SMART Goals" && item.phase === "setting" && item.year === "2026",
       );
       const isSgValidated = Boolean(
-        wfSgMeas &&
-          (wfSgMeas.decisions.validator?.status === "Validated" ||
-            wfSgMeas.decisions.approver2?.status === "Validated"),
+        wfSgMeas && evaluateFourStepWorkflowState(wfSgMeas).isFinalValidated,
       );
       if (isSgValidated) {
         updated.smartGoals = "complete";

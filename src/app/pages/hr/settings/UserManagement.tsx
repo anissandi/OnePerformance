@@ -177,9 +177,9 @@ function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
                 ]
               : []),
             {
-              label: "Checker KPI Business",
+              label: "Approval Check KPI Unit",
               value: user.isKpiBusinessChecker
-                ? (user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits.join(", ") : "KPI Group & Semua Unit")
+                ? ((user.kpiBusinessCheckerUnits ?? []).filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN).join(", ") || user.company || "—")
                 : "—",
             },
             {
@@ -849,15 +849,17 @@ function EditModal({
                       isKpiBusinessChecker: e.target.checked,
                       kpiBusinessCheckerUnits: e.target.checked
                         ? p.kpiBusinessCheckerUnits && p.kpiBusinessCheckerUnits.length > 0
-                          ? p.kpiBusinessCheckerUnits
-                          : [...COMPANIES]
+                          ? p.kpiBusinessCheckerUnits.filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
+                          : p.company
+                          ? [p.company]
+                          : []
                         : [],
                     }))
                   }
                   className="rounded border-gray-300"
                 />
                 <span>
-                  <strong>Approval Check KPI Business (KPI Group &amp; KPI Unit)</strong> (Checker khusus KPI Unit pada Setting &amp; Tracking sebelum masuk ke HR ICF Validate lalu Approver AP1/AP2 — otomatis memunculkan submenu KPI Business di /approvals/settings/kpi)
+                  <strong>Approval Check KPI Unit</strong> (Checker khusus KPI Business Unit pada Setting &amp; Tracking sesuai unit usaha yang diceklis — tidak memunculkan KPI Group, dan otomatis menampilkan submenu KPI Business di /approvals/settings/kpi)
                 </span>
               </label>
             </div>
@@ -905,18 +907,16 @@ function EditModal({
             {Boolean(form.isKpiBusinessChecker) && (
               <div className="pt-2.5 border-t border-gray-200 space-y-1.5">
                 <MultiCheckboxDropdown
-                  label="Cakupan Unit Usaha KPI Business yang Di-Allow untuk Checker Khusus"
+                  label="Cakupan Unit Usaha KPI Unit yang Di-Allow untuk Approval Check KPI Unit"
                   options={COMPANIES}
                   selected={
-                    form.kpiBusinessCheckerUnits && form.kpiBusinessCheckerUnits.length > 0
-                      ? form.kpiBusinessCheckerUnits.filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
-                      : [...COMPANIES]
+                    (form.kpiBusinessCheckerUnits ?? []).filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
                   }
                   onChange={(next) => setForm((p) => ({ ...p, kpiBusinessCheckerUnits: next }))}
                   placeholder="— Pilih Unit Usaha —"
                 />
                 <p className="text-[11px] text-gray-500">
-                  User ini memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> untuk <strong>KPI Unit (Setting &amp; Tracking)</strong> pada menu <strong>/approvals/settings/kpi</strong> sebelum diteruskan ke HR ICF Validate lalu Approver AP1/AP2.
+                  User ini hanya memunculkan <strong>KPI (Unit)</strong> sesuai unit usaha yang diceklis di atas (tanpa KPI Group) dan memiliki tombol <strong>Revision</strong> &amp; <strong>Checked</strong> pada menu <strong>/approvals/settings/kpi</strong> sebelum diteruskan ke HR ICF Validate lalu Approver AP1/AP2.
                 </p>
               </div>
             )}
@@ -1255,7 +1255,7 @@ function EditModal({
                 : [];
               if (isKpiBizCheckerActive && cleanKpiBizCheckerUnits.length === 0) {
                 setFormError(
-                  "Pilih minimal 1 Unit Usaha pada 'Cakupan Unit Usaha KPI Business yang Di-Allow untuk Checker Khusus', atau lepaskan centang tersebut.",
+                  "Pilih minimal 1 Unit Usaha pada 'Cakupan Unit Usaha KPI Unit yang Di-Allow untuk Approval Check KPI Unit', atau lepaskan centang tersebut.",
                 );
                 return;
               }
@@ -3320,9 +3320,9 @@ export function UserManagementPage() {
                       {Boolean(user.isKpiBusinessChecker) && (
                         <span
                           className="text-[10px] px-1.5 py-0.2 rounded bg-teal-100 text-teal-800 font-medium"
-                          title={(user.kpiBusinessCheckerUnits?.length ? user.kpiBusinessCheckerUnits : [...COMPANIES]).join(", ")}
+                          title={((user.kpiBusinessCheckerUnits ?? []).filter((x) => x !== KPI_BUSINESS_GROUP_SCOPE_TOKEN).join(", ")) || user.company}
                         >
-                          Checker KPI Business
+                          Approval Check KPI Unit
                         </span>
                       )}
                       {Boolean(user.isKpiBusinessCreator) &&

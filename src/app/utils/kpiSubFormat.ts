@@ -3,12 +3,13 @@ export interface SubKpiTagLike {
   name?: string;
   targetPerMonth?: string;
   satuan?: string;
+  polaritas?: "Maximize" | "Minimize";
   monthlyTargets?: Record<string, string>;
 }
 
 /**
  * Menghasilkan teks tag Sub KPI bernomor urut (tersusun ke bawah):
- * Contoh: "1. Biaya Listrik 320 Kwh/Bulan", "2. Biaya Steam 120 Pa/Bulan"
+ * Contoh: "1. Biaya Listrik 320 Kwh/Bulan · Minimize", "2. Biaya Steam 120 Pa/Bulan · Maximize"
  */
 export function formatSubKpiNumberedTag(
   sub: SubKpiTagLike,
@@ -28,17 +29,21 @@ export function formatSubKpiNumberedTag(
   }
   const rawUnit = String(sub?.satuan ?? "").trim();
   const periodText = String(periodOverride ?? "").trim() || "Bulan";
+  const polSuffix =
+    sub?.polaritas === "Maximize" || sub?.polaritas === "Minimize"
+      ? ` · ${sub.polaritas}`
+      : "";
 
   if (targetVal) {
     if (rawUnit === "%") {
       const normalizedPct = targetVal.endsWith("%") ? targetVal : `${targetVal}%`;
-      return `${num}. ${cleanName} ${normalizedPct}/${periodText}`;
+      return `${num}. ${cleanName} ${normalizedPct}/${periodText}${polSuffix}`;
     }
     const unitSuffix = rawUnit ? ` ${rawUnit}` : "";
-    return `${num}. ${cleanName} ${targetVal}${unitSuffix}/${periodText}`;
+    return `${num}. ${cleanName} ${targetVal}${unitSuffix}/${periodText}${polSuffix}`;
   }
   if (rawUnit) {
-    return `${num}. ${cleanName} (${rawUnit}/${periodText})`;
+    return `${num}. ${cleanName} (${rawUnit}/${periodText})${polSuffix}`;
   }
-  return `${num}. ${cleanName}`;
+  return `${num}. ${cleanName}${polSuffix}`;
 }

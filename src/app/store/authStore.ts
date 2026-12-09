@@ -435,23 +435,25 @@ export function canUserResetPassword(user?: { role?: string | null } | null): bo
   return false;
 }
 
-/** Mengecek apakah Checker Khusus KPI Business berwenang memeriksa `KPI Group` atau `KPI Unit` tertentu. */
+/** Mengecek apakah Checker Khusus KPI Unit (`Approval Check KPI Unit`) berwenang memeriksa `KPI Unit` tertentu (tidak berlaku untuk KPI Group). */
 export function canKpiBusinessCheckerHandleScope(
   viewer?: ManagedUser | null,
   scopeType: "group" | "unit" = "group",
   companyUnit?: string,
 ): boolean {
   if (!viewer || !viewer.isKpiBusinessChecker) return false;
-  const scopes = (viewer.kpiBusinessCheckerUnits ?? []).filter(Boolean);
-  // Jika daftar cakupan kosong, default di-allow untuk seluruh KPI Group & KPI Unit
-  if (scopes.length === 0) return true;
-  if (scopeType === "group") {
-    return scopes.includes(KPI_BUSINESS_GROUP_SCOPE_TOKEN);
-  }
+  if (scopeType === "group") return false;
+  const rawList = viewer.kpiBusinessCheckerUnits;
+  const scopes = Array.isArray(rawList)
+    ? rawList.filter((s) => Boolean(s) && s !== KPI_BUSINESS_GROUP_SCOPE_TOKEN)
+    : viewer.company
+    ? [viewer.company]
+    : [];
+  if (scopes.length === 0) return false;
   if (!companyUnit) {
-    return scopes.some((s) => s !== KPI_BUSINESS_GROUP_SCOPE_TOKEN);
+    return scopes.length > 0;
   }
-  return scopes.some((s) => s !== KPI_BUSINESS_GROUP_SCOPE_TOKEN && isSameCompanyUnit(s, companyUnit));
+  return scopes.some((s) => isSameCompanyUnit(s, companyUnit));
 }
 
 /** Mengumpulkan seluruh user aktif yang ditunjuk sebagai Checker Khusus KPI Business untuk scope tsb. */
@@ -584,7 +586,11 @@ export function isGmOrVgmRole(user?: { role?: string; groupings?: string; positi
   return r === "gm" || r === "vgm";
 }
 
-export type PersonalFourStepMode = "standard" | "gm_vgm_icf_first" | "director_icf_only";
+export type PersonalFourStepMode =
+  | "standard"
+  | "gm_vgm_icf_first"
+  | "director_icf_only"
+  | "direct_ap_only";
 
 export interface PersonalFourStepProfile {
   mode: PersonalFourStepMode;
@@ -597,13 +603,15 @@ export interface PersonalFourStepProfile {
 
 /**
  * Menentukan urutan tahapan wajib pada modul 4-step:
+ * - SMART Goals (khusus Measurement): Submit -> AP1 -> AP2 -> Done (`["approver1", "approver2"]`, tanpa Check & Validate)
  * - KPI & RCA milik Director: Submit -> HR ICF Validate -> Done (`["validator"]`)
- * - KPI, SMART Goals (Setting & Measurement), & RCA milik GM / VGM: Submit -> HR ICF Validate -> AP1 -> AP2 -> Done (`["validator", "approver1", "approver2"]`)
+ * - KPI, SMART Goals (Setting), & RCA milik GM / VGM: Submit -> HR ICF Validate -> AP1 -> AP2 -> Done (`["validator", "approver1", "approver2"]`)
  * - Role non-eksekutif lainnya (& SMART Goals milik Director): Submit -> HR Unit Check -> AP1 -> AP2 -> HR ICF Validate -> Done
  */
 export function resolvePersonalFourStepProfile(
   ownerUser?: ManagedUser | null,
   moduleType = "",
+  phase?: "setting" | "measurement",
 ): PersonalFourStepProfile {
   const ap1Ref = String(ownerUser?.regNoAp1 ?? "").trim();
   const ap2Ref = String(ownerUser?.regNoAp2 ?? "").trim();
@@ -612,6 +620,27 @@ export function resolvePersonalFourStepProfile(
   const sameAp1Ap2 = Boolean(hasAp1 && hasAp2 && ap1Ref.toLowerCase() === ap2Ref.toLowerCase());
   const isKpiOrRca = moduleType === "KPI" || moduleType === "RCA";
   const isFourStepModule = isKpiOrRca || moduleType === "SMART Goals";
+
+  if (moduleType === "SMART Goals" && phase === "measurement") {
+    const orderedStages: WorkflowStageRole[] = [];
+    if (hasAp1) {
+      orderedStages.push("approver1");
+    }
+    if (hasAp2 && !sameAp1Ap2) {
+      orderedStages.push("approver2");
+    }
+    if (orderedStages.length === 0) {
+      orderedStages.push("approver1");
+    }
+    return {
+      mode: "direct_ap_only",
+      orderedStages,
+      bypassChecker: true,
+      hasAp1,
+      hasAp2,
+      sameAp1Ap2,
+    };
+  }
 
   if (isKpiOrRca && ownerUser && isDirectorRoleOrGrouping(ownerUser)) {
     return {
@@ -1579,7 +1608,7 @@ export function resolveWorkflowStageForTarget(
   });
 
   const isFourStepModule = moduleType === "KPI" || moduleType === "SMART Goals" || moduleType === "RCA";
-  const profile = isFourStepModule ? resolvePersonalFourStepProfile(target, moduleType) : null;
+  const profile = isFourStepModule ? resolvePersonalFourStepProfile(target, moduleType, phase) : null;
   const checkerDone = Boolean(workflowStepState?.checkerDone);
   const a1Done = Boolean(workflowStepState?.a1Done);
   const a2Done = Boolean(workflowStepState?.a2Done);
@@ -1603,6 +1632,14 @@ export function resolveWorkflowStageForTarget(
   const isHrIcfValidator = canUserValidateHrIcf(viewer) || identities.some((u) => canUserValidateHrIcf(u));
 
   if (isFourStepModule) {
+    if (profile?.mode === "direct_ap_only") {
+      if (isAp1 && isAp2) {
+        return a1Done && !profile.sameAp1Ap2 ? "approver2" : "approver1";
+      }
+      if (isAp1) return "approver1";
+      if (isAp2 && (!profile.sameAp1Ap2 || !profile.hasAp1)) return "approver2";
+      return null;
+    }
     if (profile?.mode === "director_icf_only") {
       return canUserValidateHrIcf(viewer) || identities.some((u) => canUserValidateHrIcf(u))
         ? "validator"
@@ -1673,6 +1710,7 @@ export function resolveReviewerRoleForTarget(
     a2Done?: boolean;
     validatorDone?: boolean;
   },
+  phase?: "setting" | "measurement",
 ): "approver1" | "approver2" | null {
   const stage = resolveWorkflowStageForTarget(
     viewer,
@@ -1685,6 +1723,7 @@ export function resolveReviewerRoleForTarget(
       validatorDone: workflowStepState?.validatorDone,
     },
     allUsers,
+    phase,
   );
   if (!stage) return null;
   return stage === "approver2" || stage === "validator" ? "approver2" : "approver1";

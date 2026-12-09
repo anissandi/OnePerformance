@@ -386,6 +386,7 @@ export interface KPISetting {
     name: string;
     targetPerMonth?: string;
     satuan?: string;
+    polaritas?: "Maximize" | "Minimize";
     monthlyTargets: Record<string, string>;
     blockedMonths?: number[];
     periodicTargetBlock?: boolean;
@@ -3533,6 +3534,9 @@ function validateKpiSubDraftFields(form: Pick<KPISetting, "hasKpiSub" | "kpiSubC
     if (sub.satuan !== undefined && !String(sub.satuan).trim()) {
       errs.push(`Satuan Sub KPI ${idx + 1}`);
     }
+    if (sub.polaritas !== undefined && sub.polaritas !== "Maximize" && sub.polaritas !== "Minimize") {
+      errs.push(`Polaritas Sub KPI ${idx + 1} (Maximize / Minimize)`);
+    }
     const activeIdx = getActiveMonthIndicesForKpi({
       trackingPeriod: form.trackingPeriod,
       periodicTargetBlock: sub.periodicTargetBlock ?? form.periodicTargetBlock,
@@ -3659,13 +3663,28 @@ function PeriodeTrackingAndSubTargetBlock({
 
   const handleSubCountChange = (nextCount: number) => {
     const clamped = nextCount >= 2 ? Math.min(6, nextCount) : 0;
+    const defaultSubPol: "Maximize" | "Minimize" = polaritas === "Minimize" ? "Minimize" : "Maximize";
     const nextSubs: KpiSubItemDraft[] = [];
     for (let i = 0; i < clamped; i++) {
       const prev = kpiSubs?.[i];
       nextSubs.push(
         prev
-          ? { ...prev, monthlyTargets: { ...(prev.monthlyTargets ?? {}) } }
-          : { id: `sub-${Date.now()}-${i + 1}`, name: "", targetPerMonth: "", satuan: "", monthlyTargets: {} },
+          ? {
+              ...prev,
+              polaritas:
+                prev.polaritas === "Minimize" || prev.polaritas === "Maximize"
+                  ? prev.polaritas
+                  : defaultSubPol,
+              monthlyTargets: { ...(prev.monthlyTargets ?? {}) },
+            }
+          : {
+              id: `sub-${Date.now()}-${i + 1}`,
+              name: "",
+              targetPerMonth: "",
+              satuan: "",
+              polaritas: defaultSubPol,
+              monthlyTargets: {},
+            },
       );
     }
     onUpdateFields({
@@ -3808,7 +3827,7 @@ function PeriodeTrackingAndSubTargetBlock({
                         % Pencapaian {sub.name.trim() || `Sub ${idx + 1}`} (auto)
                       </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.6fr)_minmax(130px,0.9fr)_minmax(130px,0.9fr)] gap-2 items-center">
+                    <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.5fr)_minmax(115px,0.8fr)_minmax(115px,0.8fr)_minmax(125px,0.85fr)] gap-2 items-center">
                       <div className="flex items-center rounded-lg border border-gray-200 bg-white overflow-hidden focus-within:border-[#1A284F] focus-within:ring-2 focus-within:ring-[#1A284F]/15">
                         <span className="px-3 py-2 bg-slate-100 text-[#1A284F] text-xs font-bold border-r border-gray-200 whitespace-nowrap select-none">
                           Target:
@@ -3841,14 +3860,36 @@ function PeriodeTrackingAndSubTargetBlock({
                           <option key={u} value={u}>{u}</option>
                         ))}
                       </select>
+                      <select
+                        value={sub.polaritas ?? (polaritas === "Minimize" ? "Minimize" : "Maximize")}
+                        onChange={(e) =>
+                          updateSingleSub(idx, {
+                            polaritas: e.target.value === "Minimize" ? "Minimize" : "Maximize",
+                          })
+                        }
+                        title="Pilih Polaritas Sub KPI (Maximize / Minimize) untuk penentuan ketercapaian target & pemicu RCA"
+                        className={inputCls}
+                      >
+                        <option value="Maximize">Polaritas: Maximize</option>
+                        <option value="Minimize">Polaritas: Minimize</option>
+                      </select>
                     </div>
                     {(sub.name.trim() || (sub.targetPerMonth ?? "").trim() || (sub.satuan ?? "").trim()) && (
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-600 pt-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-600 pt-0.5">
                         <span className="font-semibold text-slate-500">Output:</span>
                         <span className="inline-flex items-center px-2 py-0.5 rounded border border-sky-200 bg-sky-50 text-[#1A284F] font-semibold">
                           Target: {sub.name.trim() || `Sub KPI ${idx + 1}`}
                           {(sub.targetPerMonth ?? "").trim() ? ` ${(sub.targetPerMonth ?? "").trim()}` : ""}
                           {(sub.satuan ?? "").trim() ? ` ${(sub.satuan ?? "").trim()}` : ""}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            (sub.polaritas ?? (polaritas === "Minimize" ? "Minimize" : "Maximize")) === "Minimize"
+                              ? "bg-orange-50 text-orange-700 border-orange-200"
+                              : "bg-blue-50 text-blue-700 border-blue-200"
+                          }`}
+                        >
+                          {sub.polaritas ?? (polaritas === "Minimize" ? "Minimize" : "Maximize")}
                         </span>
                       </div>
                     )}
@@ -3864,7 +3905,7 @@ function PeriodeTrackingAndSubTargetBlock({
                     blockedMonths={sub.blockedMonths ?? blockedMonths}
                     baselineSample={baseline2025}
                     satuan={sub.satuan ?? ""}
-                    polaritas={polaritas}
+                    polaritas={sub.polaritas ?? (polaritas === "Minimize" ? "Minimize" : "Maximize")}
                     softYellowHighlight={softYellowHighlight}
                     softYellowSourceLabel={softYellowSourceLabel}
                     onTogglePeriodicBlock={(nextBlocked, nextMt) =>
@@ -5214,7 +5255,19 @@ export function AddKPIModal({
     ).sort((a, b) => a - b);
     const effectiveHasSub = Boolean(form.hasKpiSub) && isPercentSatuan(form.satuan) && (form.indicatorMode ?? "numeric") === "numeric";
     const normalizedSubs = effectiveHasSub
-      ? (form.kpiSubs ?? []).slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
+      ? (form.kpiSubs ?? [])
+          .slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
+          .map((s) => ({
+            ...s,
+            polaritas:
+              s.polaritas === "Minimize"
+                ? ("Minimize" as const)
+                : s.polaritas === "Maximize"
+                ? ("Maximize" as const)
+                : form.polaritas === "Minimize"
+                ? ("Minimize" as const)
+                : ("Maximize" as const),
+          }))
       : undefined;
     const finalItem: KPISetting = {
       ...form,
@@ -6841,7 +6894,19 @@ export function AddCorporateKPIModal({
     ).sort((a, b) => a - b);
     const effectiveCorpHasSub = Boolean(form.hasKpiSub) && isPercentSatuan(form.satuan) && (form.indicatorMode ?? "numeric") === "numeric";
     const normalizedSubs = effectiveCorpHasSub
-      ? (form.kpiSubs ?? []).slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
+      ? (form.kpiSubs ?? [])
+          .slice(0, Math.min(6, Math.max(2, Number(form.kpiSubCount ?? 2))))
+          .map((s) => ({
+            ...s,
+            polaritas:
+              s.polaritas === "Minimize"
+                ? ("Minimize" as const)
+                : s.polaritas === "Maximize"
+                ? ("Maximize" as const)
+                : form.polaritas === "Minimize"
+                ? ("Minimize" as const)
+                : ("Maximize" as const),
+          }))
       : undefined;
     const finalCorpItem: KPISetting = {
       ...form,
@@ -11996,7 +12061,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
             ? [
                 { label: "Submitted", done: isSubDone, active: false, sub: corpSt.submittedBy },
                 {
-                  label: "Approval Check KPI Business",
+                  label: "Approval Check KPI Unit",
                   done: isSubDone && isCheckedDone,
                   active: isSubDone && effStage === "pending_checker",
                   sub: corpSt.checkedBy,
@@ -12017,7 +12082,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
             : [
                 { label: "Submitted", done: isSubDone, active: false, sub: corpSt.submittedBy },
                 {
-                  label: "Approval Check KPI Business",
+                  label: "Approval Check KPI Unit",
                   done: isSubDone && isCheckedDone,
                   active: isSubDone && effStage === "pending_checker",
                   sub: corpSt.checkedBy,

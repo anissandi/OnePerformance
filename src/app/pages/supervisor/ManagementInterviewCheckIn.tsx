@@ -14,8 +14,6 @@ import {
   subscribe,
   refreshSchedulesLive,
   isUserAppointedOnSchedule,
-  formatInterviewerOrderText,
-  formatInterviewerWithOrderList,
   formatScheduleCreatedAtDisplay,
   resolveScheduleCreatorName,
   type ScheduleEntry,
@@ -343,14 +341,17 @@ function AttachmentLinks({ entry }: { entry: ScheduleEntry }) {
 function DetailModal({ entry, onClose }: { entry: ScheduleEntry; onClose: () => void }) {
   const creatorName = resolveScheduleCreatorName(entry);
   const createdAtDisplay = formatScheduleCreatedAtDisplay(entry.createdAt);
+  const cleanInterviewers = (entry.interviewers ?? [])
+    .map((iv) => String(iv ?? "").replace(/\s*\(A\d+\)\s*$/i, "").trim())
+    .filter(Boolean);
   const rows: [string, string][] = [
     ["Company Unit",      entry.companyUnit],
     ["Tanggal",           isoToDMY(entry.scheduledDate)],
     ["Waktu",             entry.scheduledTime],
     ["Lokasi / Platform", entry.location || "—"],
-    ["Interviewer",       formatInterviewerOrderText(entry.interviewers)],
-    ["Employee",          entry.addedUsers.join(", ") || "—"],
-    ["Other User",        entry.otherUsers.join(", ") || "—"],
+    ["Interviewer",       cleanInterviewers.join(", ") || "—"],
+    ["Participants",      entry.addedUsers.join(", ") || "—"],
+    ["Other Participants", entry.otherUsers.join(", ") || "—"],
     ["Text Notifikasi",   entry.textNotifikasi || "—"],
   ];
   return (
@@ -407,6 +408,7 @@ export function SupervisorManagementInterviewCheckIn() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showForm, setShowForm]   = useState(false);
+  const [showNotifPreview, setShowNotifPreview] = useState(false);
   const [editId, setEditId]       = useState<string | null>(null);
   const [form, setForm]           = useState<FormState>(EMPTY_FORM);
   // Filter karyawan berdasarkan Company Unit yang dipilih
@@ -452,6 +454,7 @@ export function SupervisorManagementInterviewCheckIn() {
   const handleOpenCreate = () => {
     setForm(EMPTY_FORM);
     setLampiranFiles([]);
+    setShowNotifPreview(false);
     setEditId(null);
     setShowForm(true);
   };
@@ -465,6 +468,7 @@ export function SupervisorManagementInterviewCheckIn() {
       textLampiran: e.textLampiran,
     });
     setLampiranFiles([]);
+    setShowNotifPreview(false);
     setEditId(e.id);
     setShowForm(true);
   };
@@ -509,19 +513,17 @@ export function SupervisorManagementInterviewCheckIn() {
       const u = idOf(name);
       if (!u) continue;
       const isInterviewerRecipient = interviewerNameSet.has(name.trim().toLowerCase());
-      const ivOrderIdx = form.interviewers.findIndex((iv) => iv.trim().toLowerCase() === name.trim().toLowerCase());
-      const ivOrderTag = ivOrderIdx >= 0 ? `A${ivOrderIdx + 1}` : "";
       const msg = `Yth. Bapak/Ibu ${u.name}, ${form.textNotifikasi.trim() || `Anda dijadwalkan mengikuti Management Interview pada ${isoToDMY(form.scheduledDate)} pukul ${form.scheduledTime}${form.location ? ` di ${form.location}` : ""}.`}`;
       pushEmployeeNotification({
         employeeIds: [u.employeeId],
         title: editId
-          ? `Perubahan Jadwal Management Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}`
-          : `Jadwal Management Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}`,
+          ? "Perubahan Jadwal Management Interview"
+          : "Jadwal Management Interview",
         summary: msg,
         body: [msg, `Tanggal: ${isoToDMY(form.scheduledDate)} · Waktu: ${form.scheduledTime} · Lokasi: ${form.location || "-"}`],
         category: isInterviewerRecipient ? "Approval" : "Reminder",
         moduleName: "Management Interview",
-        ctaLabel: isInterviewerRecipient ? `Assess Interview${ivOrderTag ? ` (${ivOrderTag})` : ""}` : "Lihat Jadwal",
+        ctaLabel: isInterviewerRecipient ? "Assess Interview" : "Lihat Jadwal",
         ctaRoute: isInterviewerRecipient ? "/approvals/management-interview" : "/calibration/management-interview",
         senderName: activeUser.name,
         attachments: attachments.map((a, i) => ({ id: `att-${i}`, name: a.name, mimeType: a.mimeType, dataUrl: a.url, size: a.size, isImage: a.mimeType.startsWith("image/") })),
@@ -593,19 +595,23 @@ export function SupervisorManagementInterviewCheckIn() {
           <h1 className="text-[26px] font-bold text-[#1A284F]">Management Interview</h1>
           <span className="px-2.5 py-0.5 rounded-full bg-[#1A284F] text-white text-xs font-bold">2026</span>
         </div>
-        <p className="text-gray-500 text-sm">Calibration · Penjadwalan Management Interview</p>
-      </div>
-
-      {/* Info banner */}
-      <div className="flex items-start gap-3 bg-indigo-50 border border-indigo-100 rounded-2xl px-5 py-4">
-        <Info className="w-4 h-4 text-indigo-500 mt-0.5 shrink-0" />
-        <p className="text-sm text-indigo-700 leading-relaxed">
-          Buat jadwal Management Interview sesuai dengan jadwal yang sudah disepakati Management. Jadwal yang sudah dibuat otomatis akan dikirimkan melalui notifikasi aplikasi, email corporate, telegram/wa (jika ada) ke semua user yang terlibat.
+        <p className="text-gray-500 text-sm">
+          {canManageAll ? "Calibration · Penjadwalan Management Interview" : "Undangan Jadwal Management Interview"}
         </p>
       </div>
 
-      {/* ── Buat Jadwal Interview section ──────────────────────────────────── */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
+      {/* Info banner */}
+      {canManageAll && (
+        <>
+          <div className="flex items-start gap-3 bg-indigo-50 border border-indigo-100 rounded-2xl px-5 py-4">
+            <Info className="w-4 h-4 text-indigo-500 mt-0.5 shrink-0" />
+            <p className="text-sm text-indigo-700 leading-relaxed">
+              Buat jadwal Management Interview sesuai dengan jadwal yang sudah disepakati Management. Jadwal yang sudah dibuat otomatis akan dikirimkan melalui notifikasi aplikasi, email corporate, telegram/wa (jika ada) ke semua user yang terlibat.
+            </p>
+          </div>
+
+          {/* ── Buat Jadwal Interview section (khusus Administrator & HR ICF) ── */}
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm">
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
           <p className="font-bold text-[#1A284F] text-sm">Buat Jadwal Interview</p>
           {!showForm && (
@@ -617,7 +623,7 @@ export function SupervisorManagementInterviewCheckIn() {
             </button>
           )}
           {showForm && (
-            <button onClick={() => { setShowForm(false); setEditId(null); }}
+            <button onClick={() => { setShowForm(false); setShowNotifPreview(false); setEditId(null); }}
               className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors">
               <X className="w-4 h-4 text-gray-400" />
             </button>
@@ -644,13 +650,13 @@ export function SupervisorManagementInterviewCheckIn() {
               </div>
             </div>
 
-            {/* Employee (was Add User) */}
+            {/* Participants */}
             <MultiSelect
-              label={<span className="flex items-center gap-1.5"><User className="w-3.5 h-3.5 text-gray-400" />Employee</span>}
+              label={<span className="flex items-center gap-1.5"><User className="w-3.5 h-3.5 text-gray-400" />Participants</span>}
               options={employeeOptions}
               selected={form.addedUsers}
               onChange={v => setF("addedUsers", v)}
-              placeholder="— Pilih Employee —"
+              placeholder="— Pilih Participants —"
               required
             />
 
@@ -662,21 +668,20 @@ export function SupervisorManagementInterviewCheckIn() {
               onChange={v => setF("interviewers", v)}
               placeholder="— Pilih Interviewer —"
               required
-              showOrderBadge
               helperText={
                 form.interviewers.length > 1
-                  ? `Urutan penilaian berurutan: ${formatInterviewerOrderText(form.interviewers)}. Skor akhir mengambil rata-rata seluruh Interviewer lalu dikalikan bobot modul.`
-                  : "Jika memilih lebih dari 1 Interviewer, penilaian dilakukan berurutan (A1 lalu A2 dst.) dan diambil skor rata-rata × bobot modul."
+                  ? `Penilaian dilakukan secara berurutan sesuai daftar Interviewer (${form.interviewers.join(", ")}). Skor akhir mengambil rata-rata seluruh Interviewer lalu dikalikan bobot modul.`
+                  : "Jika memilih lebih dari 1 Interviewer, penilaian dilakukan secara berurutan dan diambil skor rata-rata × bobot modul."
               }
             />
 
-            {/* Other User */}
+            {/* Other Participants */}
             <MultiSelect
-              label={<span className="flex items-center gap-1.5"><Users className="w-3.5 h-3.5 text-gray-400" />Other User</span>}
+              label={<span className="flex items-center gap-1.5"><Users className="w-3.5 h-3.5 text-gray-400" />Other Participants</span>}
               options={otherUserOptions}
               selected={form.otherUsers}
               onChange={v => setF("otherUsers", v)}
-              placeholder="— Pilih Other User —"
+              placeholder="— Pilih Other Participants —"
             />
 
             {/* Date & Time */}
@@ -709,11 +714,67 @@ export function SupervisorManagementInterviewCheckIn() {
 
             {/* Text Notifikasi */}
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-semibold text-gray-600">Text Notifikasi</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-gray-600">Text Notifikasi</label>
+                <button
+                  type="button"
+                  onClick={() => setShowNotifPreview((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    showNotifPreview
+                      ? "bg-[#1A284F] text-white border-[#1A284F]"
+                      : "bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
+                  }`}
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>Preview</span>
+                </button>
+              </div>
               <textarea value={form.textNotifikasi} onChange={e => setF("textNotifikasi", e.target.value)}
                 placeholder="Teks notifikasi yang akan dikirimkan kepada semua user yang terlibat..."
                 rows={3}
                 className="w-full text-sm border border-gray-200 rounded-lg px-3 py-2.5 outline-none focus:border-indigo-400 text-gray-700 placeholder-gray-400 resize-none" />
+              {showNotifPreview && (() => {
+                const sampleRecipient = form.addedUsers[0] || form.interviewers[0] || form.otherUsers[0] || "{Nama Penerima}";
+                const dateDisp = form.scheduledDate ? isoToDMY(form.scheduledDate) : "DD/MM/YYYY";
+                const timeDisp = form.scheduledTime || "HH:MM";
+                const bodyMsg = `Yth. Bapak/Ibu ${sampleRecipient}, ${
+                  form.textNotifikasi.trim() ||
+                  `Anda dijadwalkan mengikuti Management Interview pada ${dateDisp} pukul ${timeDisp}${form.location ? ` di ${form.location}` : ""}.`
+                }`;
+                const existingAttNames = editId && form.textLampiran ? form.textLampiran.split(", ").filter(Boolean) : [];
+                const allAttNames = [...existingAttNames, ...lampiranFiles.map((f) => f.name)];
+                return (
+                  <div className="mt-1 rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/70 via-white to-sky-50/50 p-4 space-y-2.5 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-indigo-100">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">
+                        Preview Notifikasi Sebelum Dikirim
+                      </span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[#1A284F]">
+                        {editId ? "Perubahan Jadwal Management Interview" : "Jadwal Management Interview"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-800 leading-relaxed whitespace-pre-line font-medium bg-white rounded-lg border border-gray-200/80 px-3.5 py-2.5">
+                      {bodyMsg}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-600">
+                      <span><strong>Company Unit:</strong> {form.companyUnit || "—"}</span>
+                      <span><strong>Tanggal:</strong> {dateDisp}</span>
+                      <span><strong>Waktu:</strong> {timeDisp}</span>
+                      <span><strong>Lokasi:</strong> {form.location || "—"}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-600">
+                      <span><strong>Participants:</strong> {form.addedUsers.join(", ") || "—"}</span>
+                      <span><strong>Interviewer:</strong> {form.interviewers.join(", ") || "—"}</span>
+                      <span><strong>Other Participants:</strong> {form.otherUsers.join(", ") || "—"}</span>
+                    </div>
+                    {allAttNames.length > 0 && (
+                      <div className="text-[11px] text-gray-600">
+                        <strong>Lampiran:</strong> {allAttNames.join(", ")}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Lampiran (jika ada) — file upload */}
@@ -736,7 +797,7 @@ export function SupervisorManagementInterviewCheckIn() {
 
             {/* Actions */}
             <div className="flex justify-end gap-2 pt-1">
-              <button onClick={() => { setShowForm(false); setEditId(null); }}
+              <button onClick={() => { setShowForm(false); setShowNotifPreview(false); setEditId(null); }}
                 className="px-4 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors">
                 Batal
               </button>
@@ -755,13 +816,15 @@ export function SupervisorManagementInterviewCheckIn() {
             Klik <span className="font-semibold text-[#1A284F]">Tambah Jadwal</span> untuk membuat jadwal interview baru
           </div>
         )}
-      </div>
+          </div>
+        </>
+      )}
 
       {/* ── Schedule table ─────────────────────────────────────────────────── */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
           <div>
-            <p className="font-bold text-[#1A284F] text-sm">Daftar Jadwal Interview</p>
+            <p className="font-bold text-[#1A284F] text-sm">HR Schedules</p>
             <p className="text-xs text-gray-400 mt-0.5">{activeEntries.length} jadwal aktif</p>
           </div>
           {tableConfirming && (
@@ -784,77 +847,106 @@ export function SupervisorManagementInterviewCheckIn() {
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-[#1A284F] text-white text-xs">
-                  <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Action</th>
+                  {canManageAll && (
+                    <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Action</th>
+                  )}
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Company Unit</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Tanggal</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Waktu</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Interviewer</th>
-                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Employee</th>
-                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Other User</th>
+                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Participants</th>
+                  <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Other Participants</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Lampiran</th>
                   <th className="px-4 py-3 text-left font-semibold whitespace-nowrap">Lokasi</th>
                   <th className="px-4 py-3 text-center font-semibold whitespace-nowrap">Status</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleEntries.map((entry, i) => (
-                  <tr key={entry.id} className={`border-b border-gray-100 hover:bg-gray-50/50 transition-colors ${i % 2 === 0 ? "" : "bg-gray-50/30"}`}>
-                    <td className="px-4 py-3 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
-                        <button onClick={() => setViewEntry(entry)}
-                          className="p-1.5 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="View Detail">
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        {entry.status !== "Cancelled" && (
-                          <button onClick={() => handleOpenEdit(entry)}
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-[#1A284F] hover:bg-blue-50 transition-colors" title="Edit">
-                            <Edit2 className="w-3.5 h-3.5" />
+                {visibleEntries.map((entry, i) => {
+                  const cleanIvList = (entry.interviewers ?? [])
+                    .map((iv) => String(iv ?? "").replace(/\s*\(A\d+\)\s*$/i, "").trim())
+                    .filter(Boolean);
+                  return (
+                  <tr
+                    key={entry.id}
+                    onClick={!canManageAll ? () => setViewEntry(entry) : undefined}
+                    className={`border-b border-gray-100 hover:bg-gray-50/50 transition-colors ${i % 2 === 0 ? "" : "bg-gray-50/30"} ${!canManageAll ? "cursor-pointer" : ""}`}
+                  >
+                    {canManageAll && (
+                      <td className="px-4 py-3 text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button onClick={() => setViewEntry(entry)}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="View Detail">
+                            <Eye className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                        {entry.status !== "Cancelled" && entry.status !== "Done" && (
-                          <button onClick={() => setCancelConfirm(entry.id)}
-                            disabled={cancellingId === entry.id}
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors disabled:opacity-40" title="Cancel">
-                            <Ban className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {entry.status === "Cancelled" && (
-                          <button
-                            onClick={() => setDeleteConfirm(entry.id)}
-                            disabled={deletingId === entry.id}
-                            className="p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-40"
-                            title="Hapus Jadwal Cancelled"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
+                          {entry.status !== "Cancelled" && (
+                            <button onClick={() => handleOpenEdit(entry)}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-[#1A284F] hover:bg-blue-50 transition-colors" title="Edit">
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {entry.status !== "Cancelled" && entry.status !== "Done" && (
+                            <button onClick={() => setCancelConfirm(entry.id)}
+                              disabled={cancellingId === entry.id}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors disabled:opacity-40" title="Cancel">
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {entry.status === "Cancelled" && (
+                            <button
+                              onClick={() => setDeleteConfirm(entry.id)}
+                              disabled={deletingId === entry.id}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-40"
+                              title="Hapus Jadwal Cancelled"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-gray-800 font-medium whitespace-nowrap">{entry.companyUnit}</td>
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{isoToDMY(entry.scheduledDate)}</td>
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap">{entry.scheduledTime}</td>
                     <td className="px-4 py-3 text-gray-600">
                       <span className="text-xs font-semibold text-indigo-800 leading-relaxed">
-                        {formatInterviewerWithOrderList(entry.interviewers).join("; ") || "—"}
+                        {cleanIvList.join(", ") || "—"}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-gray-600">
                       {entry.addedUsers.length > 0
-                        ? <span className="text-xs text-gray-500">{entry.addedUsers.length} employee</span>
+                        ? (
+                          <div className="flex flex-wrap gap-1">
+                            {entry.addedUsers.map((p) => (
+                              <span key={p} className="inline-flex items-center px-1.5 py-0.5 bg-teal-50 text-teal-700 rounded text-[11px] font-medium whitespace-nowrap">
+                                {p}
+                              </span>
+                            ))}
+                          </div>
+                        )
                         : <span className="text-gray-300">—</span>}
                     </td>
                     <td className="px-4 py-3 text-gray-600">
                       {entry.otherUsers.length > 0
-                        ? <span className="text-xs text-gray-500">{entry.otherUsers.length} user</span>
+                        ? (
+                          <div className="flex flex-wrap gap-1">
+                            {entry.otherUsers.map((op) => (
+                              <span key={op} className="inline-flex items-center px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded text-[11px] font-medium whitespace-nowrap">
+                                {op}
+                              </span>
+                            ))}
+                          </div>
+                        )
                         : <span className="text-gray-300">—</span>}
                     </td>
-                    <td className="px-4 py-3"><AttachmentLinks entry={entry} /></td>
+                    <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}><AttachmentLinks entry={entry} /></td>
                     <td className="px-4 py-3 text-gray-600 whitespace-nowrap max-w-[120px] truncate">{entry.location || "—"}</td>
                     <td className="px-4 py-3 text-center">
                       <StatusBadge entry={entry} />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

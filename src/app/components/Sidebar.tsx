@@ -43,11 +43,12 @@ import {
 } from "../pages/supervisor/interviewScheduleStore";
 import logoSG from "@/imports/Logo_Sambu_Group_transparent.png";
 import {
-  canKpiBusinessCheckerHandleScope,
   canRoleAccessCalibrationApproval,
   canUserAccessApprovalsDelegation,
   canUserAccessKpiBusinessChecker,
+  canUserValidateHrIcf,
   hasExplicitSoyCalibrationRole,
+  isAdminOrHrIcfRole,
   useAuthStore,
 } from "../store/authStore";
 import { useAccessManagement } from "../pages/hr/settings/AccessManagement";
@@ -432,7 +433,7 @@ export function Sidebar({ role, collapsed }: { role: string; collapsed: boolean 
       !canView("dashboard_my") && canView("dashboard_approval");
     const isKpiBizChecker = canUserAccessKpiBusinessChecker(activeUser);
     const kpiBizDefaultSubpath =
-      isKpiBizChecker && !canKpiBusinessCheckerHandleScope(activeUser, "group") && canKpiBusinessCheckerHandleScope(activeUser, "unit")
+      isKpiBizChecker && !isAdminOrHrIcfRole(activeUser.role) && !canUserValidateHrIcf(activeUser)
         ? "/approvals/settings/kpi/gm"
         : "/approvals/settings/kpi";
 

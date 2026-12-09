@@ -203,7 +203,7 @@ export type Polaritas = "Maximize" | "Minimize" | "Stabilize";
 type PageView = "input" | "preview";
 
 type ComputeSpec =
-  | { type: "ratio"; actualIdx: number; targetIdx: number; minimize?: boolean }
+  | { type: "ratio"; actualIdx: number; targetIdx: number; minimize?: boolean; subPolaritas?: "Maximize" | "Minimize" }
   | { type: "avg"; sourceIdxs: number[] }
   | { type: "ref"; sourceIdx: number }
   | { type: "ratio_score"; negIdx: number; posIdx: number; multiplier: number }
@@ -223,6 +223,7 @@ export interface KpiSubConfigItem {
   name: string;
   targetPerMonth?: string;
   satuan?: string;
+  polaritas?: "Maximize" | "Minimize";
   monthlyTargets: Record<string, string>;
   blockedMonths?: number[];
   periodicTargetBlock?: boolean;
@@ -375,8 +376,15 @@ export function computePolaritasAchievementPct(
   targetNum: number,
   polaritas: Polaritas = "Maximize",
   specMinimize?: boolean,
+  subPolaritas?: "Maximize" | "Minimize",
 ): number {
-  const effectivePol: Polaritas = polaritas === "Stabilize" ? "Stabilize" : specMinimize ? "Minimize" : polaritas;
+  const effectivePol: Polaritas = subPolaritas
+    ? subPolaritas
+    : polaritas === "Stabilize"
+    ? "Stabilize"
+    : specMinimize
+    ? "Minimize"
+    : polaritas;
   if (effectivePol === "Stabilize") {
     const range = parseStabilizeRange(targetRaw);
     if (range) {
@@ -450,7 +458,14 @@ export function doesKpiSubRowRequireRca(
     const ach = calculateNewsRatioAchievement(kpi.baseline2025, rawTgt, rawAct);
     return ach === 0;
   }
-  const effectivePol: Polaritas = kpi.polaritas === "Stabilize" ? "Stabilize" : spec.type === "ratio" && spec.minimize ? "Minimize" : kpi.polaritas;
+  const effectivePol: Polaritas =
+    spec.type === "ratio" && spec.subPolaritas
+      ? spec.subPolaritas
+      : kpi.polaritas === "Stabilize"
+      ? "Stabilize"
+      : spec.type === "ratio" && spec.minimize
+      ? "Minimize"
+      : kpi.polaritas;
   if (effectivePol === "Stabilize" && spec.type === "ratio") {
     const rawTarget = getRaw(spec.targetIdx).trim();
     const range = parseStabilizeRange(rawTarget);
@@ -593,22 +608,28 @@ export function computeCell(
   const spec = sub.compute;
 
   if (spec.type === "ratio") {
+    const rowPol: Polaritas = spec.subPolaritas ?? polaritas;
     const rawTarget = getRaw(spec.targetIdx);
     const target = parseNum(rawTarget);
-    const isRangeStabilize = polaritas === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
+    const isRangeStabilize = rowPol === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
     if (target === null && !isRangeStabilize) return "—"; // target belum diisi → tidak dapat dihitung
     const actual = parseNum(getRaw(spec.actualIdx));
-    if (actual === null) return polaritas === "Stabilize" ? "—" : "0%";
-    const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, polaritas, spec.minimize);
+    if (actual === null) return rowPol === "Stabilize" ? "—" : "0%";
+    const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, rowPol, spec.minimize, spec.subPolaritas);
     return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
   }
 
   if (spec.type === "avg") {
+    const hasExplicitSubPol = spec.sourceIdxs.some((i) => {
+      const cs = subRows[i]?.compute;
+      return cs?.type === "ratio" && Boolean(cs.subPolaritas);
+    });
+    const avgStabilize = polaritas === "Stabilize" && !hasExplicitSubPol;
     const vals = spec.sourceIdxs
-      .map((i) => parseNum(polaritas === "Stabilize" ? computeCell(subRows, getRaw, i, polaritas, true, kpiBaseline) : getVal(i)))
+      .map((i) => parseNum(avgStabilize ? computeCell(subRows, getRaw, i, polaritas, true, kpiBaseline) : getVal(i)))
       .filter((v): v is number => v !== null);
     if (!vals.length) return "—";
-    if (polaritas === "Stabilize" && vals.length !== spec.sourceIdxs.length) return "—";
+    if (avgStabilize && vals.length !== spec.sourceIdxs.length) return "—";
     return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length, fullPrecision);
   }
 
@@ -711,7 +732,10 @@ export function computeTotal2026(
     return rawVal || "—";
   }
 
-  const activeMonths = months.filter((m) => !isMonthBlockedForKpi(kpi, m.label));
+  const activeMonths =
+    sub.compute?.type === "avg"
+      ? months.filter((m) => !isMonthBlockedForKpi(kpi, m.label))
+      : months.filter((m) => !isMonthBlockedForKpiSubRow(kpi, subIdx, m.label));
   const blockedTrackedCount = months.length - activeMonths.length;
 
   if (sub.compute) {
@@ -719,11 +743,12 @@ export function computeTotal2026(
     const spec = sub.compute;
 
     if (spec.type === "ratio") {
+      const rowPol: Polaritas = spec.subPolaritas ?? kpi.polaritas;
       // Only consider months that have a target configured
       const monthData = activeMonths
         .map((m) => {
           const rawTarget = (allCells[m.id]?.[ck(kpi.no, spec.targetIdx)] ?? "") || resolveKpiSubRowMonthTarget(kpi, spec.targetIdx, m.label);
-          const range = kpi.polaritas === "Stabilize" ? parseStabilizeRange(rawTarget) : null;
+          const range = rowPol === "Stabilize" ? parseStabilizeRange(rawTarget) : null;
           const isRangeStabilize = range !== null;
           const target = parseNum(rawTarget);
           if (target === null && !isRangeStabilize) return null;
@@ -731,15 +756,15 @@ export function computeTotal2026(
           return { actual, target: target ?? 0, rawTarget, range, hasActual: actual !== null };
         })
         .filter((v): v is { actual: number | null; target: number; rawTarget: string; range: ReturnType<typeof parseStabilizeRange>; hasActual: boolean } => v !== null);
-      if (!monthData.length || (kpi.polaritas === "Stabilize" && monthData.length !== activeMonths.length)) return "—";
+      if (!monthData.length || (rowPol === "Stabilize" && monthData.length !== activeMonths.length)) return "—";
 
       // If any configured month has no actual → 0%
-      if (monthData.some((v) => !v.hasActual || (kpi.polaritas === "Stabilize" && (v.actual! < 0 || (!v.range && v.target < 0))))) return kpi.polaritas === "Stabilize" ? "—" : "0%";
+      if (monthData.some((v) => !v.hasActual || (rowPol === "Stabilize" && (v.actual! < 0 || (!v.range && v.target < 0))))) return rowPol === "Stabilize" ? "—" : "0%";
 
       const actuals = monthData.map((v) => v.actual as number);
       const totalPeriods = monthData.length + blockedTrackedCount;
 
-      if (!kpi.subRowTargets && kpi.polaritas === "Stabilize" && monthData.every((v) => v.range !== null)) {
+      if (!kpi.subRowTargets && rowPol === "Stabilize" && monthData.every((v) => v.range !== null)) {
         let ytdAct: number;
         let ytdRangeRaw: string;
         if (kpi.formula === "Jumlah") {
@@ -749,7 +774,7 @@ export function computeTotal2026(
           ytdRangeRaw = `${sumLo}-${sumHi}`;
         } else if (kpi.formula === "Nilai Akhir") {
           const lastMonthEntry = months[months.length - 1];
-          const isLastBlocked = Boolean(lastMonthEntry && isMonthBlockedForKpi(kpi, lastMonthEntry.label));
+          const isLastBlocked = Boolean(lastMonthEntry && isMonthBlockedForKpiSubRow(kpi, subIdx, lastMonthEntry.label));
           ytdAct = isLastBlocked ? 0 : actuals[actuals.length - 1];
           ytdRangeRaw = isLastBlocked ? "0-0" : monthData[monthData.length - 1].rawTarget;
         } else {
@@ -774,7 +799,7 @@ export function computeTotal2026(
           ytdTargetRaw = String(ytdTarget);
         } else if (kpi.formula === "Nilai Akhir") {
           const lastMonthEntry = months[months.length - 1];
-          const isLastBlocked = Boolean(lastMonthEntry && isMonthBlockedForKpi(kpi, lastMonthEntry.label));
+          const isLastBlocked = Boolean(lastMonthEntry && isMonthBlockedForKpiSubRow(kpi, subIdx, lastMonthEntry.label));
           ytdActual = isLastBlocked ? 0 : actuals[actuals.length - 1];
           ytdTarget = isLastBlocked ? 0 : monthData[monthData.length - 1].target;
           ytdTargetRaw = isLastBlocked ? "0" : (monthData[monthData.length - 1].rawTarget || String(ytdTarget));
@@ -784,35 +809,41 @@ export function computeTotal2026(
           const allSameRaw = monthData.every((v) => v.rawTarget.trim() === monthData[0].rawTarget.trim());
           ytdTargetRaw = blockedTrackedCount === 0 && allSameRaw && monthData[0].rawTarget ? monthData[0].rawTarget : String(ytdTarget);
         }
-        const pct = computePolaritasAchievementPct(ytdActual, ytdTargetRaw, ytdTarget, kpi.polaritas, spec.minimize);
+        const pct = computePolaritasAchievementPct(ytdActual, ytdTargetRaw, ytdTarget, rowPol, spec.minimize, spec.subPolaritas);
         return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
       }
 
       // Complex KPI: sum actuals / sum targets
       const totalActual = actuals.reduce((s, v) => s + v, 0);
       const totalTarget = monthData.reduce((s, v) => s + v.target, 0);
-      const pct = computePolaritasAchievementPct(totalActual, String(totalTarget), totalTarget, kpi.polaritas, spec.minimize);
+      const pct = computePolaritasAchievementPct(totalActual, String(totalTarget), totalTarget, rowPol, spec.minimize, spec.subPolaritas);
       return Number.isFinite(pct) ? formatPct(pct, fullPrecision) : "—";
     }
 
     if (spec.type === "avg") {
+      const hasSubPol = spec.sourceIdxs.some((i) => {
+        const cs = kpi.subRows[i]?.compute;
+        return cs?.type === "ratio" && Boolean(cs.subPolaritas);
+      });
+      const avgStabilize = kpi.polaritas === "Stabilize" && !hasSubPol;
       // Check if any source ratio sub-row has a missing actual in any configured month
       const anyMissingActual = spec.sourceIdxs.some((i) => {
         const srcSub = kpi.subRows[i];
         if (!srcSub.compute || srcSub.compute.type !== "ratio") return false;
         const rs = srcSub.compute;
         return activeMonths.some((m) => {
+          if (isMonthBlockedForKpiSubRow(kpi, i, m.label)) return false;
           const target = parseNum((allCells[m.id]?.[ck(kpi.no, rs.targetIdx)] ?? "") || resolveKpiSubRowMonthTarget(kpi, rs.targetIdx, m.label));
           if (target === null) return false; // month not configured → skip
           return parseNum(allCells[m.id]?.[ck(kpi.no, rs.actualIdx)] ?? "") === null;
         });
       });
-      if (anyMissingActual) return kpi.polaritas === "Stabilize" ? "—" : "0%";
+      if (anyMissingActual) return avgStabilize ? "—" : "0%";
 
       const vals = spec.sourceIdxs
-        .map((i) => parseNum(computeTotal2026(kpi, i, allCells, activeMonths, fullPrecision || kpi.polaritas === "Stabilize")))
+        .map((i) => parseNum(computeTotal2026(kpi, i, allCells, months, fullPrecision || avgStabilize)))
         .filter((v): v is number => v !== null);
-      if (!vals.length || (kpi.polaritas === "Stabilize" && vals.length !== spec.sourceIdxs.length)) return "—";
+      if (!vals.length || (avgStabilize && vals.length !== spec.sourceIdxs.length)) return "—";
       return formatPct(vals.reduce((a, b) => a + b, 0) / vals.length, fullPrecision);
     }
 
@@ -1203,22 +1234,33 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
 
     const rawSubsList = Array.isArray(r.kpiSubs) ? (r.kpiSubs as Array<Record<string, unknown>>) : [];
     const isMultiSubKpi = Boolean(r.hasKpiSub) && rawSubsList.length > 0 && !isRatio && !isColor;
+    const isMinPol = String(r.polaritas ?? "") === "Minimize";
     const mappedKpiSubs: KpiSubConfigItem[] = isMultiSubKpi
-      ? rawSubsList.slice(0, 6).map((s, sIdx) => ({
-          id: String(s.id ?? `sub-${sIdx + 1}`),
-          name: String(s.name ?? "").trim() || `Sub ${sIdx + 1}`,
-          targetPerMonth: s.targetPerMonth != null ? String(s.targetPerMonth) : undefined,
-          satuan: s.satuan != null ? String(s.satuan) : undefined,
-          monthlyTargets:
-            s.monthlyTargets && typeof s.monthlyTargets === "object"
-              ? (s.monthlyTargets as Record<string, string>)
-              : {},
-          blockedMonths: Array.isArray(s.blockedMonths) ? normalizeBlockedMonths(s.blockedMonths) : undefined,
-          periodicTargetBlock: typeof s.periodicTargetBlock === "boolean" ? s.periodicTargetBlock : undefined,
-        }))
+      ? rawSubsList.slice(0, 6).map((s, sIdx) => {
+          const subPol: "Maximize" | "Minimize" =
+            s.polaritas === "Minimize"
+              ? "Minimize"
+              : s.polaritas === "Maximize"
+              ? "Maximize"
+              : isMinPol
+              ? "Minimize"
+              : "Maximize";
+          return {
+            id: String(s.id ?? `sub-${sIdx + 1}`),
+            name: String(s.name ?? "").trim() || `Sub ${sIdx + 1}`,
+            targetPerMonth: s.targetPerMonth != null ? String(s.targetPerMonth) : undefined,
+            satuan: s.satuan != null ? String(s.satuan) : undefined,
+            polaritas: subPol,
+            monthlyTargets:
+              s.monthlyTargets && typeof s.monthlyTargets === "object"
+                ? (s.monthlyTargets as Record<string, string>)
+                : {},
+            blockedMonths: Array.isArray(s.blockedMonths) ? normalizeBlockedMonths(s.blockedMonths) : undefined,
+            periodicTargetBlock: typeof s.periodicTargetBlock === "boolean" ? s.periodicTargetBlock : undefined,
+          };
+        })
       : [];
     const subRowMonthlyTargets: Record<number, Record<string, string>> | undefined = isMultiSubKpi ? {} : undefined;
-    const isMinPol = String(r.polaritas ?? "") === "Minimize";
     const subRows: SubRow[] = isMultiSubKpi
       ? (() => {
           const built: SubRow[] = [];
@@ -1230,12 +1272,20 @@ export function mapStoredSettingRowsToTrackingItems(rows: Array<Record<string, u
             const actualIdx = sIdx * 3;
             const targetIdx = sIdx * 3 + 1;
             const pctIdx = sIdx * 3 + 2;
+            const subPol: "Maximize" | "Minimize" =
+              subCfg.polaritas === "Minimize" ? "Minimize" : "Maximize";
             built.push({ label: `${numPrefix}${cleanName}${unitHint}` });
             built.push({ label: `Target ${numPrefix}${cleanName}${unitHint}` });
             built.push({
               label: `% Pencapaian ${numPrefix}${cleanName}`,
               bold: true,
-              compute: { type: "ratio", actualIdx, targetIdx, minimize: isMinPol },
+              compute: {
+                type: "ratio",
+                actualIdx,
+                targetIdx,
+                minimize: subPol === "Minimize",
+                subPolaritas: subPol,
+              },
             });
             pctIndices.push(pctIdx);
             if (subRowMonthlyTargets) {
@@ -3721,7 +3771,7 @@ function KPITable({
       const storedVal = effectiveCells[monthId]?.[ck(kpi.no, idx)] ?? "";
       const sRow = kpi.subRows[idx];
       if (sRow && !sRow.compute && sRow.label.toLowerCase().startsWith("target") && !storedVal && monthObj) {
-        return resolveKpiMonthTarget(kpi, monthObj.label);
+        return resolveKpiSubRowMonthTarget(kpi, idx, monthObj.label);
       }
       return storedVal;
     };
@@ -3830,6 +3880,17 @@ function KPITable({
                   sub.label
                 )}
                 {isComputed && <span className="text-[9px] text-emerald-600 font-normal">(auto)</span>}
+                {sub.compute?.type === "ratio" && sub.compute.subPolaritas && (
+                  <span
+                    className={`px-1.5 py-0 rounded-full text-[9px] font-bold border ${
+                      sub.compute.subPolaritas === "Minimize"
+                        ? "bg-orange-50 text-orange-700 border-orange-200"
+                        : "bg-blue-50 text-blue-700 border-blue-200"
+                    }`}
+                  >
+                    {sub.compute.subPolaritas}
+                  </span>
+                )}
                 {kpi.indicatorMode === "ratio" && sub.label === "News Negatif" && (
                   <span className="text-[9px] text-red-500 font-normal">(berita negatif)</span>
                 )}
@@ -3867,7 +3928,7 @@ function KPITable({
                   </td>
                 );
               }
-              const isBlockedMonthCell = isMonthBlockedForKpi(kpi, m.label);
+              const isBlockedMonthCell = isMonthBlockedForKpiSubRow(kpi, si, m.label);
               if (isBlockedMonthCell) {
                 const isTargetRowBlocked = !sub.compute && sub.label.toLowerCase().startsWith("target");
                 return (
@@ -3958,7 +4019,7 @@ function KPITable({
                           const cellVal = effectiveCells[m.id]?.[ck(kpi.no, idx)] ?? "";
                           const sRow = kpi.subRows[idx];
                           if (sRow && !sRow.compute && sRow.label.toLowerCase().startsWith("target") && !cellVal) {
-                            return resolveKpiMonthTarget(kpi, m.label);
+                            return resolveKpiSubRowMonthTarget(kpi, idx, m.label);
                           }
                           return cellVal;
                         };
@@ -7136,7 +7197,7 @@ function KPIWorkspace({
               ? [
                   { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
                   {
-                    label: "Approval Check KPI Business",
+                    label: "Approval Check KPI Unit",
                     done: isCheckedDone,
                     active: effStage === "pending_checker",
                     sub: rec.checkedBy,
@@ -7157,7 +7218,7 @@ function KPIWorkspace({
               : [
                   { label: "Submitted", done: Boolean(rec.submitted || isValDone), active: false, sub: rec.submittedBy },
                   {
-                    label: "Approval Check KPI Business",
+                    label: "Approval Check KPI Unit",
                     done: isCheckedDone,
                     active: effStage === "pending_checker",
                     sub: rec.checkedBy,
@@ -8387,7 +8448,15 @@ export function getKpiTrackingRcaCandidates(employeeId?: string): KPITrackingRCA
       for (let si = 0; si < kpi.subRows.length; si++) {
         const sub = kpi.subRows[si];
         if (!sub.compute || sub.compute.type === "avg") continue;
-        const getRaw = (idx: number) => mCells[ck(kpi.no, idx)] ?? "";
+        if (isMonthBlockedForKpiSubRow(kpi, si, m.label)) continue;
+        const getRaw = (idx: number) => {
+          const stored = mCells[ck(kpi.no, idx)] ?? "";
+          const sr = kpi.subRows[idx];
+          if (sr && !sr.compute && sr.label.toLowerCase().startsWith("target") && !stored) {
+            return resolveKpiSubRowMonthTarget(kpi, idx, m.label);
+          }
+          return stored;
+        };
         const val = computeCell(kpi.subRows, getRaw, si, kpi.polaritas, false, kpi.baseline2025);
         if (!doesKpiSubRowRequireRca(kpi, si, getRaw, val)) continue;
         const n = parseNum(val) ?? 0;
@@ -8401,7 +8470,7 @@ export function getKpiTrackingRcaCandidates(employeeId?: string): KPITrackingRCA
         let targetVal = "";
         let actualVal = "";
         if (spec.type === "ratio") {
-          targetVal = getRaw(spec.targetIdx) || kpi.monthlyTargets?.[m.label] || kpi.target2026;
+          targetVal = getRaw(spec.targetIdx) || resolveKpiSubRowMonthTarget(kpi, spec.targetIdx, m.label) || kpi.target2026;
           actualVal = getRaw(spec.actualIdx);
         } else if (spec.type === "inverse_ratio") {
           targetVal = getRaw(spec.denomIdx) || kpi.monthlyTargets?.[m.label] || kpi.target2026;

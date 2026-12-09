@@ -11,7 +11,7 @@ import {
   type ManagedUser,
 } from "../store/authStore";
 import { ARCHIVE_UPDATED_EVENT, loadArchivedUsers } from "../store/archiveStore";
-import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
+import { evaluateFourStepWorkflowState, loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
 import { dateToSortableKey, normalizeDateDDMMYYYY } from "../utils/dateFormat";
 import { loadUnitScoreWeights, weightColumnFromGrouping } from "../pages/shared/scoringWeightStore";
 import { loadAppraisalSelf, loadAllAppraisalApprovers } from "../pages/shared/appraisalFormStore";
@@ -321,9 +321,7 @@ function buildSingleEmployeeRecord(
   };
   const wfSgMeas = empWorkflows.find((w) => w.module === "SMART Goals" && w.phase === "measurement");
   const sgFullyValidated = Boolean(
-    wfSgMeas &&
-      (wfSgMeas.decisions.validator?.status === "Validated" ||
-        wfSgMeas.decisions.approver2?.status === "Validated"),
+    wfSgMeas && evaluateFourStepWorkflowState(wfSgMeas, u, ctx.users).isFinalValidated,
   );
   const isCalibrationReady =
     (!allowedMods.includes("KPI (Setting/Measurement)") || kpiFullyValidated) &&

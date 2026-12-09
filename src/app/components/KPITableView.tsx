@@ -8,6 +8,8 @@ import {
   computeTotal2026,
   doesKpiSubRowRequireRca,
   findMatchingRcaForSubItem,
+  isMonthBlockedForKpiSubRow,
+  mapStoredSettingRowsToTrackingItems,
   parseBobotDecimal,
   resolveKpiSubRowMonthTarget,
   TRACKING_SUB_KPI_TAG_CLASSES,
@@ -20,7 +22,7 @@ import { computeKpiColorBandAchievementPct, isMonthBlockedForKpi, parseKpiRatioP
 import { isStoredRcaSubmissionClosed } from "./UnifiedRCADetailTable";
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
-import { getActiveUser, loadManagedUsers } from "../store/authStore";
+import { getActiveUser, isDirectorRoleOrGrouping, loadManagedUsers } from "../store/authStore";
 import { normalizeEmployeeId, resolvePersonalKpiSubmittedContext } from "../pages/shared/appraisalWorkflowStore";
 import { resolveBusinessKpiSubmittedContext } from "../store/kpiBusinessWorkflowStore";
 import { calculateNewsRatioAchievement } from "../utils/kpiNewsRatio";
@@ -28,6 +30,7 @@ import { formatSubKpiNumberedTag } from "../utils/kpiSubFormat";
 import type { KpiSubmittedTrackingContext } from "../utils/kpiSubmittedMonth";
 import {
   canViewerSeeConfidentialNetProfit,
+  getGroupObjectiveSectionATrackingSource,
   getRsupDirectorValidatedSectionATracking,
   isRsupGroupCompanyUnit,
   isRsupOperationalDirectorUser,
@@ -93,8 +96,10 @@ export function KPITableView({
 
   const isRsupPersonalOwner = Boolean(ownerUser && isRsupGroupCompanyUnit(ownerUser.company));
   const isBusinessOwnerScope = resolvedOwnerId.startsWith("group:") || resolvedOwnerId.startsWith("unit:");
-  void isRsupOperationalDirectorUser;
-  const isNonDirRsupOwner = Boolean(!isBusinessOwnerScope && isRsupPersonalOwner);
+  const isOwnerDirector = Boolean(
+    ownerUser && (isRsupOperationalDirectorUser(ownerUser) || isDirectorRoleOrGrouping(ownerUser)),
+  );
+  const isNonDirRsupOwner = Boolean(!isBusinessOwnerScope && isRsupPersonalOwner && !isOwnerDirector);
   const maskConfidentialNetProfit = Boolean(
     isRsupPersonalOwner && !canViewerSeeConfidentialNetProfit(viewer, "measurement"),
   );
@@ -142,6 +147,45 @@ export function KPITableView({
   };
 
   const effectiveCells = React.useMemo(() => {
+    if (!isBusinessOwnerScope && isOwnerDirector && isRsupPersonalOwner) {
+      const grpSrc = getGroupObjectiveSectionATrackingSource(ownerUser?.company);
+      const secAKpis = kpiItems.filter((k) => (k.section || "A").toUpperCase() === "A");
+      if (secAKpis.length > 0 && grpSrc.groupMonths.length > 0 && grpSrc.groupSettingRows.length > 0) {
+        const mergedDir: Record<string, Record<string, string>> = {};
+        for (const m of months) {
+          const base = { ...(cells[m.id] ?? {}) };
+          const grpM = grpSrc.groupMonths.find((gm) => gm.label === m.label || gm.id === m.id);
+          const grpCells = grpM ? grpSrc.groupCellsMap[grpM.id] ?? {} : {};
+          for (const kObj of secAKpis) {
+            const isNp = isSectionANetProfitRow(kObj);
+            const isFat = isSectionAFatalityRow(kObj);
+            if (!isNp && !isFat) continue;
+            const matchedRow = grpSrc.groupSettingRows.find((r) => {
+              const kTxt = String(r.kpi ?? "").trim().toLowerCase();
+              return isNp ? kTxt.includes("net profit") : kTxt.includes("fatality");
+            });
+            const mappedGrpItem = matchedRow ? mapStoredSettingRowsToTrackingItems([matchedRow])[0] : undefined;
+            kObj.subRows.forEach((sub, si) => {
+              if (sub.compute) return;
+              const key = `${kObj.no}__${si}`;
+              if (base[key] !== undefined && String(base[key]).trim() !== "") return;
+              if (mappedGrpItem) {
+                const grpVal = grpCells[`${mappedGrpItem.no}__${si}`];
+                if (grpVal !== undefined && String(grpVal).trim() !== "") {
+                  base[key] = grpVal;
+                  return;
+                }
+              }
+              if (sub.label.toLowerCase().startsWith("target")) {
+                base[key] = resolveKpiSubRowMonthTarget(kObj, si, m.label) || kObj.target2026 || "";
+              }
+            });
+          }
+          mergedDir[m.id] = base;
+        }
+        return mergedDir;
+      }
+    }
     if (!isNonDirRsupOwner) return cells;
     const secANos = new Set(kpiItems.filter((k) => (k.section || "A").toUpperCase() === "A").map((k) => k.no));
     const merged: Record<string, Record<string, string>> = {};
@@ -166,7 +210,7 @@ export function KPITableView({
       merged[m.id] = base;
     }
     return merged;
-  }, [cells, isNonDirRsupOwner, kpiItems, months, directorSectionATracking]);
+  }, [cells, isBusinessOwnerScope, isOwnerDirector, isRsupPersonalOwner, ownerUser?.company, isNonDirRsupOwner, kpiItems, months, directorSectionATracking]);
 
   const computeEffectiveKpiAchievement = (kpi: KPIItem): number | null => {
     if (
@@ -174,6 +218,17 @@ export function KPITableView({
       (kpi.section || "A").toUpperCase() === "A" &&
       (isSectionANetProfitRow(kpi) || isSectionAFatalityRow(kpi))
     ) {
+      return computeGroupObjectiveSectionAAchievement(kpi, ownerUser?.company, directorSectionATracking);
+    }
+    if (
+      !isBusinessOwnerScope &&
+      isOwnerDirector &&
+      isRsupPersonalOwner &&
+      (kpi.section || "A").toUpperCase() === "A" &&
+      (isSectionANetProfitRow(kpi) || isSectionAFatalityRow(kpi))
+    ) {
+      const ownAch = computeKPIAchievement(kpi, effectiveCells, months, submittedContext);
+      if (ownAch !== null) return ownAch;
       return computeGroupObjectiveSectionAAchievement(kpi, ownerUser?.company, directorSectionATracking);
     }
     return computeKPIAchievement(kpi, effectiveCells, months, submittedContext);
@@ -228,15 +283,16 @@ export function KPITableView({
     }
     
     if (spec.type === "ratio") {
+      const rowPol = spec.subPolaritas ?? kpi.polaritas;
       const actualKey = `${kpi.no}__${spec.actualIdx}`;
       const targetKey = `${kpi.no}__${spec.targetIdx}`;
       const rawTarget = (effectiveCells[monthId]?.[targetKey] || resolveFallbackTarget(kpi, monthId, spec.targetIdx)).trim();
       const target = parseNum(rawTarget);
-      const isRangeStabilize = kpi.polaritas === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
+      const isRangeStabilize = rowPol === "Stabilize" && parseStabilizeRange(rawTarget) !== null;
       if (target === null && !isRangeStabilize) return "—";
       const actual = parseNum(effectiveCells[monthId]?.[actualKey] ?? "");
-      if (actual === null) return kpi.polaritas === "Stabilize" ? "—" : "0%";
-      const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, kpi.polaritas, spec.minimize);
+      if (actual === null) return rowPol === "Stabilize" ? "—" : "0%";
+      const pct = computePolaritasAchievementPct(actual, rawTarget, target ?? 0, rowPol, spec.minimize, spec.subPolaritas);
       return Number.isFinite(pct) ? pct.toFixed(1) + "%" : "—";
     }
     
@@ -309,7 +365,7 @@ export function KPITableView({
             <th className="border border-[#1A284F]/30 py-3 px-3 text-center font-semibold" style={{ minWidth: 88 }}>Polaritas</th>
             <th className="border border-[#1A284F]/30 py-3 px-3 text-left font-semibold" style={{ minWidth: 230 }}>Detail Formula</th>
             <th className="border border-[#1A284F]/30 py-3 px-3 text-left font-semibold" style={{ minWidth: 160 }}>Keterangan</th>
-            <th className="border border-[#1A284F]/30 py-3 px-3 text-center font-semibold" style={{ minWidth: 100 }}>Sub-row</th>
+            <th className="border border-[#1A284F]/30 py-3 px-3 text-center font-semibold" style={{ minWidth: 120 }}>Tracking</th>
             {months.length > 0 ? (
               months.map((m) => (
                 <th key={m.id} className="border border-[#1A284F]/30 py-3 px-2 text-center font-semibold" style={{ minWidth: 120 }}>
@@ -358,7 +414,7 @@ export function KPITableView({
               isNonDirRsupOwner && isSecARow && (isSectionANetProfitRow(kpi) || isSectionAFatalityRow(kpi)),
             );
             const isMaskedConfidentialRow = Boolean(maskConfidentialNetProfit && isSectionANetProfitRow(kpi));
-            const renderedSubRows = isAchievementOnlySecARow ? [kpi.subRows[0]] : kpi.subRows;
+            const renderedSubRows = kpi.subRows;
             const rs = renderedSubRows.length;
             
             return renderedSubRows.map((sub, subIdx) => {
@@ -437,22 +493,26 @@ export function KPITableView({
                     </>
                   )}
                   
-                  {/* Sub-row label */}
+                  {/* Tracking label */}
                   <td className={`border border-gray-200 py-1 px-3 text-left ${
-                    isAchievementOnlySecARow ? "bg-indigo-50/45" : isComputed ? "bg-emerald-50/80" : isTargetRow ? "bg-sky-50/70" : sub.bold ? "bg-green-50/60" : "bg-green-50"
+                    isComputed ? "bg-emerald-50/80" : isTargetRow ? "bg-sky-50/70" : sub.bold ? "bg-green-50/60" : "bg-green-50"
                   }`}>
-                    <div className="flex items-center gap-1">
-                      {isAchievementOnlySecARow ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-800">
-                          <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
-                          Achievement KPI Group
-                        </span>
-                      ) : (
-                        <span className={sub.bold ? "font-bold text-gray-800" : "text-gray-700"}>
-                          {sub.label}
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className={sub.bold ? "font-bold text-gray-800" : "text-gray-700"}>
+                        {sub.label}
+                      </span>
+                      {isComputed && <span className="text-[9px] text-emerald-600 font-normal">(auto)</span>}
+                      {sub.compute?.type === "ratio" && sub.compute.subPolaritas && (
+                        <span
+                          className={`px-1.5 py-0 rounded-full text-[9px] font-bold border ${
+                            sub.compute.subPolaritas === "Minimize"
+                              ? "bg-orange-50 text-orange-700 border-orange-200"
+                              : "bg-blue-50 text-blue-700 border-blue-200"
+                          }`}
+                        >
+                          {sub.compute.subPolaritas}
                         </span>
                       )}
-                      {isComputed && <span className="text-[9px] text-emerald-600 font-normal">(auto)</span>}
                     </div>
                   </td>
                   
@@ -460,12 +520,18 @@ export function KPITableView({
                   {months.length > 0 ? (
                     months.map((m) => {
                       if (isAchievementOnlySecARow) {
+                        if (!isFirst) return null;
                         return (
                           <td
                             key={m.id}
-                            className="border border-gray-200 bg-slate-50/70 text-center align-middle py-1.5 px-1.5 text-slate-400 select-none"
+                            rowSpan={rs}
+                            className="border border-indigo-200/70 bg-indigo-50/45 text-center align-middle py-1.5 px-2 select-none"
+                            title="Section Objective mengambil bagian Achievement otomatis dari KPI Tracking Group."
                           >
-                            —
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-800 whitespace-nowrap">
+                              <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                              Achievement KPI Group
+                            </span>
                           </td>
                         );
                       }
@@ -482,7 +548,7 @@ export function KPITableView({
                           </td>
                         );
                       }
-                      if (isMonthBlockedForKpi(kpi, m.label)) {
+                      if (isMonthBlockedForKpiSubRow(kpi, subIdx, m.label)) {
                         const monthFullMap: Record<string, string> = {
                           Jan: "Januari", Feb: "Februari", Mar: "Maret", Apr: "April",
                           May: "Mei", Jun: "Juni", Jul: "Juli", Aug: "Agustus",
@@ -521,7 +587,7 @@ export function KPITableView({
                         const raw = effectiveCells[m.id]?.[`${kpi.no}__${idx}`] ?? "";
                         const sr = kpi.subRows[idx];
                         if (sr && !sr.compute && sr.label.toLowerCase().startsWith("target") && !raw) {
-                          return resolveFallbackTarget(kpi, m.id);
+                          return resolveFallbackTarget(kpi, m.id, idx);
                         }
                         return raw;
                       };
@@ -610,7 +676,16 @@ export function KPITableView({
                       );
                     })
                   ) : (
-                    isMaskedConfidentialRow ? (
+                    isAchievementOnlySecARow ? (
+                      isFirst ? (
+                        <td rowSpan={rs} className="border border-indigo-200/70 bg-indigo-50/45 text-center align-middle py-1.5 px-2 select-none">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-800 whitespace-nowrap">
+                            <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                            Achievement KPI Group
+                          </span>
+                        </td>
+                      ) : null
+                    ) : isMaskedConfidentialRow ? (
                       isFirst ? (
                         <td rowSpan={rs} className="border border-amber-200/70 bg-amber-50/35 text-center align-middle py-1.5 px-2 select-none">
                           <ConfidentialBadge />
@@ -625,9 +700,14 @@ export function KPITableView({
                   
                   {/* Total 2026 cell */}
                   {isAchievementOnlySecARow ? (
-                    <td className="border border-gray-200 bg-slate-50/70 text-center align-middle py-1 px-2 text-slate-400 select-none">
-                      —
-                    </td>
+                    isFirst ? (
+                      <td rowSpan={rs} className="border border-indigo-200/70 bg-indigo-50/45 text-center align-middle py-1 px-2 select-none">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-800 whitespace-nowrap">
+                          <Lock className="w-3 h-3 text-indigo-600 shrink-0" />
+                          Achievement KPI Group
+                        </span>
+                      </td>
+                    ) : null
                   ) : isMaskedConfidentialRow ? (
                     isFirst ? (
                       <td rowSpan={rs} className="border border-amber-200/70 bg-amber-50/35 text-center align-middle py-1 px-2 select-none">
@@ -647,15 +727,24 @@ export function KPITableView({
                   {isFirst && (
                     <td rowSpan={rs} className="border border-gray-200 text-center py-2 px-2 bg-[#0a2a4a]/5 align-middle">
                       {ach !== null ? (
-                        <div className="flex flex-col items-center gap-0.5">
-                          <span className={`font-bold ${ach >= 100 ? "text-green-700" : "text-rose-600"}`}>
-                            {ach.toFixed(1)}%
-                          </span>
-                          <span className="text-[9px] text-gray-400">Score Bobot</span>
-                          <span className="font-bold text-[#1A284F]">
-                            {weightedScore !== null ? `${weightedScore.toFixed(2)}%` : "—"}
-                          </span>
-                        </div>
+                        isAchievementOnlySecARow ? (
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span className="text-[9px] text-gray-400">Score</span>
+                            <span className="font-bold text-[#1A284F]">
+                              {weightedScore !== null ? `${weightedScore.toFixed(2)}%` : "—"}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span className={`font-bold ${ach >= 100 ? "text-green-700" : "text-rose-600"}`}>
+                              {ach.toFixed(1)}%
+                            </span>
+                            <span className="text-[9px] text-gray-400">Score Bobot</span>
+                            <span className="font-bold text-[#1A284F]">
+                              {weightedScore !== null ? `${weightedScore.toFixed(2)}%` : "—"}
+                            </span>
+                          </div>
+                        )
                       ) : (
                         <span className="text-gray-300">—</span>
                       )}

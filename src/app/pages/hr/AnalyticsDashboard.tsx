@@ -166,8 +166,7 @@ function isFiveLayerAnalyticsModule(modLabel: string): boolean {
   return (
     modLabel === "KPI (Setting)" ||
     modLabel === "KPI (Tracking)" ||
-    modLabel === "SMART Goals (Setting)" ||
-    modLabel === "SMART Goals (Tracking)"
+    modLabel === "SMART Goals (Setting)"
   );
 }
 
@@ -333,8 +332,7 @@ function computeModuleStatsForUsers(
     }
     if (
       modLabel === "KPI (Setting)" ||
-      modLabel === "SMART Goals (Setting)" ||
-      modLabel === "SMART Goals (Tracking)"
+      modLabel === "SMART Goals (Setting)"
     ) {
       if (!rec) {
         pending++;
@@ -1636,7 +1634,10 @@ function ApprovalTrackingBottleneckSection({
         const empDiv = owner?.division || "-";
         const modDisplay = formatWorkflowModuleName(rec);
 
-        const isFourStep = rec.module === "KPI" || rec.module === "SMART Goals" || rec.module === "RCA";
+        const isFourStep =
+          rec.module === "KPI" ||
+          rec.module === "RCA" ||
+          (rec.module === "SMART Goals" && rec.phase === "setting");
         const fourEval = isFourStep ? evaluateFourStepWorkflowState(rec, owner, allManaged) : null;
         const bypassCheck = fourEval ? fourEval.profile.bypassChecker : false;
         const chk = rec.decisions.checker?.status ?? "";
@@ -2079,7 +2080,7 @@ function ApprovalTrackingBottleneckSection({
                 Breakdown Status Berdasarkan Modul &amp; Layer Approval
               </h4>
               <p className="text-[11px] text-gray-500 mt-0.5">
-                5 Layer untuk KPI &amp; SMART Goals (Submitted · Checking · Approval 1 · Approval 2 · Validate) dan 3 Layer untuk modul lainnya (Submitted · AP1 · AP2). Klik angka Wait / Rev untuk melihat detail.
+                5 Layer untuk KPI &amp; SMART Goals Setting (Submitted · Checking · Approval 1 · Approval 2 · Validate) dan 3 Layer untuk SMART Goals Measurement &amp; modul lainnya (Submitted · AP1 · AP2). Klik angka Wait / Rev untuk melihat detail.
               </p>
             </div>
           </div>
@@ -3671,9 +3672,7 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       );
       const wfSgMeas = userRecs.find((r) => r.module === "SMART Goals" && r.phase === "measurement");
       const sgDone = Boolean(
-        wfSgMeas &&
-          (wfSgMeas.decisions.validator?.status === "Validated" ||
-            wfSgMeas.decisions.approver2?.status === "Validated"),
+        wfSgMeas && evaluateFourStepWorkflowState(wfSgMeas, u, allManaged).isFinalValidated,
       );
 
       const allRequiredDone =
