@@ -3,6 +3,9 @@ dist/
 build/
 .cache/
 .env*
+# Template environment variables isi kosong -> wajib ikut ter-commit
+!.env.example
+!.env.sample
 .vite/
 vite.config.*.timestamp-*
 *.tsbuildinfo
