@@ -1170,7 +1170,7 @@ function MultiModuleDivisionSection({
               </button>
             )}
           </div>
-          <div className="flex-1 min-h-[225px]">
+          <div className="h-[225px] shrink-0">
             <ResponsiveContainer width="100%" height="100%">
               <RadarChart
                 cx="50%"
@@ -1299,7 +1299,7 @@ function MultiModuleDivisionSection({
               </span>
             </div>
           </div>
-          <div className="flex-1 min-h-[215px]">
+          <div className="h-[215px] shrink-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 layout="vertical"
@@ -1944,7 +1944,7 @@ function ApprovalTrackingBottleneckSection({
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
             STAGE PROGRESS
           </p>
-          <div className="flex-1 min-h-[195px]">
+          <div className="h-[195px] shrink-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 layout="vertical"
@@ -4172,7 +4172,11 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
       {/* ── 2. One-Line Row: PA Cycle Timeline | Multi-Module & Division | Approval Tracking & Bottleneck ── */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-stretch">
         {/* 2A. PA Cycle Timeline */}
-        <motion.div layout transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }} className={cardSpan("timeline")}>
+        <motion.div
+          layout="position"
+          transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }}
+          className={`min-w-0 min-h-0 ${cardSpan("timeline")}`}
+        >
         <div className="bg-white border border-gray-100 rounded-2xl p-5 shadow-sm flex flex-col h-full pa-infographic-surface">
           <button
             type="button"
@@ -4321,11 +4325,14 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
             </div>
           )}
         </div>
-
         </motion.div>
 
         {/* 3B. Multi-Module Breakdown & Division Scores */}
-        <motion.div layout transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }} className={cardSpan("multi")}>
+        <motion.div
+          layout="position"
+          transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }}
+          className={`min-w-0 min-h-0 ${cardSpan("multi")}`}
+        >
           <MultiModuleDivisionSection
             scopedUsers={scopedUsers}
             employees={filteredEmployees}
@@ -4338,7 +4345,11 @@ export function AnalyticsDashboard({ lockedUnits }: { lockedUnits?: string[] } =
         </motion.div>
 
         {/* 3C. Approval Tracking & Bottleneck */}
-        <motion.div layout transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }} className={cardSpan("approval")}>
+        <motion.div
+          layout="position"
+          transition={{ layout: { duration: 0.45, ease: [0.22, 1, 0.36, 1] } }}
+          className={`min-w-0 min-h-0 ${cardSpan("approval")}`}
+        >
           <ApprovalTrackingBottleneckSection
             scopedUsers={scopedUsers}
             workflows={workflows}

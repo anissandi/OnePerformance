@@ -143,6 +143,7 @@ function highlightMatch(text: string, query: string) {
 }
 
 function GlobalSearch({ role }: { role: string }) {
+  const { t } = useLanguage();
   const [query, setQuery]           = useState("");
   const [open, setOpen]             = useState(false);
   const [activeIdx, setActiveIdx]   = useState(-1);
@@ -228,7 +229,7 @@ function GlobalSearch({ role }: { role: string }) {
           ref={inputRef}
           type="text"
           value={query}
-          placeholder="Search menu or feature…"
+          placeholder={t("Search menu or feature…")}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); setActiveIdx(-1); }}
           onFocus={() => { if (query.trim()) setOpen(true); }}
           onKeyDown={handleKeyDown}
@@ -250,15 +251,15 @@ function GlobalSearch({ role }: { role: string }) {
           {results.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-10 gap-2 text-gray-400">
               <Search className="w-7 h-7 opacity-30" />
-              <p className="text-xs font-medium">No results for "{query}"</p>
+              <p className="text-xs font-medium">{t("No results for")} "{query}"</p>
             </div>
           ) : (
             <>
               <div className="px-4 py-2.5 border-b border-gray-50 flex items-center justify-between">
                 <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">
-                  {results.length} results found
+                  {results.length} {t("results found")}
                 </span>
-                <span className="text-[10px] text-gray-300">↑↓ navigate · ↵ open</span>
+                <span className="text-[10px] text-gray-300">↑↓ {t("Navigate")} · ↵ {t("Open")}</span>
               </div>
               <ul ref={listRef} className="max-h-72 overflow-y-auto py-1.5">
                 {results.map((item, i) => {
@@ -291,7 +292,7 @@ function GlobalSearch({ role }: { role: string }) {
               </ul>
               <div className="px-4 py-2 border-t border-gray-50 bg-gray-50/50">
                 <p className="text-[10px] text-gray-400">
-                  Press <kbd className="px-1 py-0.5 bg-white border border-gray-200 rounded text-[10px] font-mono">Esc</kbd> to close
+                  {t("Press")} <kbd className="px-1 py-0.5 bg-white border border-gray-200 rounded text-[10px] font-mono">Esc</kbd> {t("to close")}
                 </p>
               </div>
             </>
@@ -358,7 +359,7 @@ export function Topbar({
     markAllAsRead,
     clearOne,
   } = useNotificationStore(activeUser);
-  const { lang, setLang } = useLanguage();
+  const { lang, setLang, t } = useLanguage();
   const [dropOpen, setDropOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [notifToast, setNotifToast] = useState("");
@@ -436,7 +437,7 @@ export function Topbar({
         {onToggleSidebar && (
           <button
             onClick={onToggleSidebar}
-            title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+            title={t(sidebarCollapsed ? "Show sidebar" : "Hide sidebar")}
             className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-gray-100 transition-colors text-gray-500"
           >
             {sidebarCollapsed ? (
@@ -477,7 +478,7 @@ export function Topbar({
               <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
                 <div className="flex items-center gap-2">
                   <Bell className="w-4 h-4 text-[#1A284F]" />
-                  <span className="text-sm font-bold text-gray-800">Notifications</span>
+                  <span className="text-sm font-bold text-gray-800">{t("Notifications")}</span>
                   {unreadCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-bold">{unreadCount}</span>
                   )}
@@ -485,7 +486,7 @@ export function Topbar({
                 {unreadCount > 0 && (
                   <button onClick={markAllAsRead} className="flex items-center gap-1 text-[11px] text-[#1A284F] font-semibold hover:underline">
                     <CheckCheck className="w-3 h-3" />
-                    Mark all as read
+                    {t("Mark all as read")}
                   </button>
                 )}
               </div>
@@ -500,7 +501,7 @@ export function Topbar({
                 {userNotifications.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-12 gap-2 text-gray-400">
                     <Bell className="w-8 h-8 opacity-30" />
-                    <p className="text-xs font-medium">No notifications</p>
+                    <p className="text-xs font-medium">{t("No notifications")}</p>
                   </div>
                 ) : (
                   userNotifications.slice(0, 6).map((n) => {
@@ -526,7 +527,7 @@ export function Topbar({
                               setTimeout(() => setNotifToast(""), 3200);
                             }
                           }}
-                          title={n.isRead ? "Clear notification" : "Baca terlebih dahulu sebelum clear"}
+                          title={t(n.isRead ? "Clear notification" : "Read before clearing")}
                           className="absolute top-3 right-3 w-5 h-5 flex items-center justify-center rounded-full text-gray-300 hover:text-gray-500 hover:bg-gray-100 transition-colors"
                         >
                           <X className="w-3 h-3" />
@@ -554,7 +555,7 @@ export function Topbar({
                             }}
                             className="self-start flex items-center gap-1.5 mt-1 px-2.5 py-1 rounded-lg bg-[#1A284F] text-white text-[10px] font-bold hover:bg-[#131d3b] transition-colors"
                           >
-                            {n.ctaLabel || "Buka"}
+                            {n.ctaLabel || t("Open")}
                             <ArrowRight className="w-3 h-3" />
                           </button>
                         )}
@@ -571,7 +572,7 @@ export function Topbar({
                   onClick={handleSeeAllNotifications}
                   className="w-full py-2 px-3 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  See all Notification
+                  {t("See all notifications")}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -620,7 +621,7 @@ export function Topbar({
                 className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
               >
                 <User className="w-4 h-4 text-gray-400" />
-                View Profile
+                {t("View Profile")}
               </button>
               <button
                 onClick={() => {
@@ -630,7 +631,7 @@ export function Topbar({
                 className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 hover:bg-gray-50 transition-colors border-t border-gray-50"
               >
                 <KeyRound className="w-4 h-4 text-indigo-500" />
-                {lang === "EN" ? "Change Password" : "Ganti Password"}
+                {t("Change Password")}
               </button>
               {showCancelTransaction && (
                 <button
@@ -641,19 +642,19 @@ export function Topbar({
                   className="w-full flex items-center gap-3 px-4 py-3 text-sm text-gray-700 hover:bg-rose-50 transition-colors border-t border-gray-50"
                 >
                   <RotateCcw className="w-4 h-4 text-rose-500" />
-                  <span className="flex-1 text-left">Cancel Transaction</span>
+                  <span className="flex-1 text-left">{t("Cancel Transaction")}</span>
                 </button>
               )}
               {showSwitchAccount && (
               <div className="px-4 py-2.5 border-t border-gray-100">
                 <label className="block text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1.5">
-                  Pindah Akun (User Management)
+                  {t("Switch Account (User Management)")}
                 </label>
                 <TrialUserPicker
                   users={allUsers.filter((u) => u.status === "Active" && Boolean(u.employeeId))}
                   selectedEmployeeId={activeUser.employeeId}
                   showCompany
-                  placeholder="Cari ID, nama, jabatan, unit..."
+                  placeholder={t("Search ID, name, position, unit...")}
                   maxHeightClass="max-h-56"
                   onSelect={(u) => {
                     const switched = switchActiveUserByEmployeeId(u.employeeId, u.company, u.regNo);
@@ -675,7 +676,7 @@ export function Topbar({
                 className="w-full flex items-center gap-3 px-4 py-3 text-sm text-red-600 hover:bg-red-50 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
-                Logout
+                {t("Logout")}
               </button>
             </div>
           )}
@@ -684,7 +685,7 @@ export function Topbar({
         {/* Language toggle */}
         <button
           onClick={() => setLang(lang === "EN" ? "ID" : "EN")}
-          aria-label={lang === "EN" ? "Switch to Indonesian" : "Beralih ke bahasa Inggris"}
+          aria-label={t(lang === "EN" ? "Switch to Indonesian" : "Switch to English")}
           className="flex items-center gap-1.5 bg-[#1A284F] text-white text-xs font-semibold px-2.5 py-1.5 rounded-full transition-opacity hover:opacity-80"
         >
           {lang}

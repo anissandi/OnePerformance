@@ -142,7 +142,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-blue-700",
     bg: "bg-blue-50",
     border: "border-blue-200",
-    detail: "Belum ada transaksi KPI yang diselesaikan pada periode ini.",
+    detail: "No completed KPI transactions for this period.",
   },
   {
     id: "m2",
@@ -160,7 +160,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-amber-700",
     bg: "bg-amber-50",
     border: "border-amber-200",
-    detail: "Belum ada transaksi SMART Goals yang diselesaikan pada periode ini.",
+    detail: "No completed SMART Goals transactions for this period.",
   },
   {
     id: "m3",
@@ -178,7 +178,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-green-700",
     bg: "bg-green-50",
     border: "border-green-200",
-    detail: "Belum ada transaksi Appraisal Form yang diselesaikan pada periode ini.",
+    detail: "No completed Appraisal Form transactions for this period.",
   },
   {
     id: "m4",
@@ -196,7 +196,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-teal-700",
     bg: "bg-teal-50",
     border: "border-teal-200",
-    detail: "Belum ada transaksi Project Outside Job Scope pada periode ini.",
+    detail: "No Project Outside Job Scope transactions for this period.",
   },
   {
     id: "m5",
@@ -214,7 +214,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-purple-700",
     bg: "bg-purple-50",
     border: "border-purple-200",
-    detail: "Belum ada transaksi Managerial Skill pada periode ini.",
+    detail: "No Managerial Skill transactions for this period.",
   },
   {
     id: "m6_idf",
@@ -232,7 +232,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-indigo-700",
     bg: "bg-indigo-50",
     border: "border-indigo-200",
-    detail: "Inter-Department Feedback (tidak memiliki bobot nilai).",
+    detail: "Inter-Department Feedback has no score weight.",
   },
   {
     id: "m7",
@@ -250,7 +250,7 @@ const MODULE_RESULTS: (ModuleResult & { status: ModuleStatus; appraisalModuleKey
     color: "text-rose-700",
     bg: "bg-rose-50",
     border: "border-rose-200",
-    detail: "Belum ada transaksi Management Interview pada periode ini.",
+    detail: "No Management Interview transactions for this period.",
   },
 ];
 
@@ -369,7 +369,7 @@ function profileAvatarColor(seed: string, fallbackName = ""): string {
   return PROFILE_AVATAR_COLORS[hash % PROFILE_AVATAR_COLORS.length] || "bg-[#1A284F]";
 }
 
-function computeTenureFromJoinDate(rawJoinDate?: string | null): string {
+function computeTenureFromJoinDate(rawJoinDate: string | null | undefined, t: (text: string) => string): string {
   const raw = String(rawJoinDate ?? "").trim();
   if (!raw || raw === "-" || raw === "—") return "-";
   let parsed: Date | null = null;
@@ -385,12 +385,12 @@ function computeTenureFromJoinDate(rawJoinDate?: string | null): string {
   const now = new Date();
   let totalMonths = (now.getFullYear() - parsed.getFullYear()) * 12 + (now.getMonth() - parsed.getMonth());
   if (now.getDate() < parsed.getDate()) totalMonths -= 1;
-  if (totalMonths < 0) return "0 Bulan";
+  totalMonths = Math.max(0, totalMonths);
   const yrs = Math.floor(totalMonths / 12);
   const mos = totalMonths % 12;
-  if (yrs > 0 && mos > 0) return `${yrs} Tahun ${mos} Bulan`;
-  if (yrs > 0) return `${yrs} Tahun`;
-  return `${mos} Bulan`;
+  const years = `${yrs} ${t(yrs === 1 ? "year" : "years")}`;
+  const months = `${mos} ${t(mos === 1 ? "month" : "months")}`;
+  return yrs > 0 ? (mos > 0 ? `${years} ${months}` : years) : months;
 }
 
 
@@ -400,7 +400,7 @@ type Tab = "overview" | "results";
 
 export function ViewProfile() {
   const { activeUser } = useAuthStore();
-  const { lang } = useLanguage();
+  const { lang, t } = useLanguage();
   const [photoLightboxOpen, setPhotoLightboxOpen] = useState(false);
   const [tab, setTab] = useRouteTab<Tab>(["overview", "results"], "overview");
   const [expandedModule, setExpandedModule] = useState<string | null>(null);
@@ -452,7 +452,7 @@ export function ViewProfile() {
     const cleanEmail = editEmail.trim();
     const cleanJoinDateRaw = editJoinDate.trim();
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      toast.error("Format Email tidak valid.");
+      toast.error(t("Invalid email format."));
       return;
     }
     const cleanJoinDate =
@@ -470,7 +470,7 @@ export function ViewProfile() {
         if (uploadedUrl) {
           setProfilePhotoUrl(uploadedUrl);
         } else {
-          toast.error("Gagal mengunggah foto profil.");
+          toast.error(t("Failed to upload profile photo."));
           return;
         }
       } else if (removePhotoRequested && profilePhotoUrl) {
@@ -505,7 +505,7 @@ export function ViewProfile() {
       saveManagedUsers(nextList, updatedTarget, undefined, baseTarget);
       setTick((v) => v + 1);
       setEditProfileOpen(false);
-      toast.success("Profil berhasil diperbarui dan tersimpan ke database.");
+      toast.success(t("Profile updated and saved to the database."));
     } finally {
       setSavingProfile(false);
     }
@@ -674,8 +674,8 @@ export function ViewProfile() {
     [allManagedUsersForProfile, activeUser.regNoAp2],
   );
   const computedLamaBekerja = useMemo(
-    () => computeTenureFromJoinDate(activeUser.joinDate),
-    [activeUser.joinDate],
+    () => computeTenureFromJoinDate(activeUser.joinDate, t),
+    [activeUser.joinDate, t],
   );
 
   const valOrDash = (v?: string | null): string => {
@@ -1159,13 +1159,13 @@ export function ViewProfile() {
                   <button
                     type="button"
                     onClick={openEditProfileModal}
-                    title="Edit Foto Profile, No. Handphone, Email, dan Tanggal Masuk"
+                    title={t("Edit profile photo, phone number, email, and join date")}
                     className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-amber-50/80 hover:bg-amber-100/90 border border-amber-200/90 shadow-xs hover:shadow transition-all cursor-pointer group/editbtn"
                   >
                     <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs transition-transform group-hover/editbtn:scale-105">
                       <Pencil className="w-3.5 h-3.5" />
                     </span>
-                    <span className="text-xs font-bold text-[#1A284F]">Edit Profile</span>
+                    <span className="text-xs font-bold text-[#1A284F]">{t("Edit Profile")}</span>
                   </button>
                 </div>
               </div>
@@ -1176,31 +1176,31 @@ export function ViewProfile() {
             {[
               {
                 icon: IdCard,
-                title: "ID Karyawan",
+                title: t("Employee ID"),
                 value: valOrDash(activeUser.employeeId),
                 iconCls: "bg-blue-50 text-blue-600 border-blue-100",
               },
               {
                 icon: Building2,
-                title: "Nama Unit Usaha",
+                title: t("Company Unit Name"),
                 value: valOrDash(activeUser.company),
                 iconCls: "bg-indigo-50 text-indigo-600 border-indigo-100",
               },
               {
                 icon: Layers,
-                title: "Divisi",
+                title: t("Division"),
                 value: valOrDash(activeUser.division),
                 iconCls: "bg-slate-100 text-slate-700 border-slate-200",
               },
               {
                 icon: Briefcase,
-                title: "Departemen",
+                title: t("Department"),
                 value: valOrDash(activeUser.department),
                 iconCls: "bg-sky-50 text-sky-600 border-sky-100",
               },
               {
                 icon: GitBranch,
-                title: "Bagian",
+                title: t("Organization Section"),
                 value: valOrDash(activeUser.bagian),
                 iconCls: "bg-teal-50 text-teal-600 border-teal-100",
               },
@@ -1218,7 +1218,7 @@ export function ViewProfile() {
               },
               {
                 icon: Phone,
-                title: "No. Handphone",
+                title: t("Phone Number"),
                 value: valOrDash(activeUser.telegramNo),
                 iconCls: "bg-amber-50 text-amber-600 border-amber-100",
               },
@@ -1230,7 +1230,7 @@ export function ViewProfile() {
               },
               {
                 icon: Calendar,
-                title: "Lama Bekerja",
+                title: t("Length of Service"),
                 value:
                   activeUser.joinDate && normalizeDateDDMMYYYY(activeUser.joinDate) !== "—"
                     ? `${computedLamaBekerja} (${normalizeDateDDMMYYYY(activeUser.joinDate)})`
@@ -1375,7 +1375,7 @@ export function ViewProfile() {
               tab === id ? "bg-white text-[#1A284F] shadow-sm" : "text-gray-500 hover:text-gray-700"
             }`}>
             <Icon className="w-3.5 h-3.5" />
-            {label}
+            {t(label)}
           </button>
         ))}
       </div>
@@ -1410,11 +1410,11 @@ export function ViewProfile() {
                 const kpiProgress = isKpiModule && isCurrent ? lastFullyApprovedMonth(getKpiMonthVisuals(activeUser.employeeId)) : null;
                 const kpiYtd = Boolean(kpiProgress && kpiProgress.count < 12);
                 const idfTooltip = isIdfUnweighted
-                  ? "Inter-Department Feedback tidak dinilai"
+                  ? t("Inter-Department Feedback is not scored")
                   : kpiYtd && kpiProgress
                   ? kpiProgress.label
-                    ? `Nilai KPI YTD — KPI Tracking sudah full approve s.d. ${monthNameId(kpiProgress.label)} 2026 (${kpiProgress.count}/12 bulan)`
-                    : "Nilai KPI YTD — belum ada bulan KPI Tracking yang full approve (0/12 bulan)"
+                    ? `${t("KPI YTD score — KPI Tracking fully approved through")} ${lang === "ID" ? monthNameId(kpiProgress.label) : kpiProgress.label} (${kpiProgress.count}/12 ${t("months")})`
+                    : `${t("KPI YTD score — no fully approved KPI Tracking months")} (0/12 ${t("months")})`
                   : undefined;
 
                 return (
@@ -1511,7 +1511,7 @@ export function ViewProfile() {
                         </span>
                       </span>
                     }
-                    subtitle={isIdfUnweighted ? "Tidak memiliki bobot nilai" : `Weight ${m.weight}% · Weighted ${formatPctVal(m.weightedScore, 1)}`}
+                    subtitle={isIdfUnweighted ? t("No score weight") : `Weight ${m.weight}% · Weighted ${formatPctVal(m.weightedScore, 1)}`}
                     icon={<m.icon className="w-4 h-4" />}
                   />
                 );
@@ -1540,7 +1540,7 @@ export function ViewProfile() {
             {!summaryNoteOpen ? null : liveSummaryNotes.length === 0 ? (
               <div className="flex flex-col items-center gap-2 py-8 text-gray-300">
                 <StickyNote className="w-8 h-8" />
-                <p className="text-xs text-gray-400">Belum ada rekap catatan/komentar dari Approver 1 &amp; Approver 2 untuk periode {selectedYear}.</p>
+                <p className="text-xs text-gray-400">{t("No Approver 1 or Approver 2 notes or comments for this period:")} {selectedYear}.</p>
               </div>
             ) : (
               <div className="flex flex-col gap-4">
@@ -1643,7 +1643,7 @@ export function ViewProfile() {
                       return (
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${s.bg} ${s.color} ${s.border}`}>
                           <Clock className="w-2.5 h-2.5" />
-                          {s.label}
+                          {t(s.label)}
                         </span>
                       );
                     })()}
@@ -1657,7 +1657,7 @@ export function ViewProfile() {
                     <div className="pt-4 grid grid-cols-2 gap-6">
                       <div>
                         <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Detail</p>
-                        <p className="text-xs text-gray-600 leading-relaxed">{m.detail}</p>
+                        <p className="text-xs text-gray-600 leading-relaxed">{t(m.detail)}</p>
 
                         {m.subResults && (
                           <div className="mt-4 flex flex-col gap-2">
@@ -1761,7 +1761,7 @@ export function ViewProfile() {
                   <Pencil className="w-4 h-4" />
                 </span>
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold leading-tight">Edit Profile</h3>
+                  <h3 className="text-sm sm:text-base font-bold leading-tight">{t("Edit Profile")}</h3>
                   <p className="text-[11px] text-blue-100 mt-0.5">
                     {activeUser.name} · {activeUser.position || "—"}
                   </p>
@@ -1798,8 +1798,8 @@ export function ViewProfile() {
                 </div>
                 <div className="flex-1 min-w-[180px] space-y-2">
                   <div>
-                    <p className="text-xs font-bold text-slate-800">Foto Profile</p>
-                    <p className="text-[11px] text-slate-500">Format JPG, PNG, atau WEBP</p>
+                    <p className="text-xs font-bold text-slate-800">{t("Profile Photo")}</p>
+                    <p className="text-[11px] text-slate-500">{t("JPG, PNG, or WEBP format")}</p>
                   </div>
                   <input
                     ref={modalPhotoInputRef}
@@ -1811,7 +1811,7 @@ export function ViewProfile() {
                       e.target.value = "";
                       if (!file) return;
                       if (!file.type.startsWith("image/")) {
-                        toast.error("Pilih file gambar (JPG, PNG, atau WEBP).");
+                        toast.error(t("Select an image file (JPG, PNG, or WEBP)."));
                         return;
                       }
                       setPendingPhotoFile(file);
@@ -1832,7 +1832,7 @@ export function ViewProfile() {
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold transition-colors cursor-pointer"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      {pendingPhotoPreview && !removePhotoRequested ? "Ganti Foto" : "Upload Foto"}
+                      {t(pendingPhotoPreview && !removePhotoRequested ? "Change Photo" : "Upload Photo")}
                     </button>
                     {pendingPhotoPreview && !removePhotoRequested && (
                       <button
@@ -1845,7 +1845,7 @@ export function ViewProfile() {
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        Hapus Foto
+                        {t("Delete Photo")}
                       </button>
                     )}
                   </div>
@@ -1856,13 +1856,13 @@ export function ViewProfile() {
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700 mb-1.5">
                   <Phone className="w-3.5 h-3.5 text-amber-600" />
-                  No. Handphone
+                  {t("Phone Number")}
                 </label>
                 <input
                   type="text"
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
-                  placeholder="Contoh: +6281234567890 atau 081234567890"
+                  placeholder={t("Example: +6281234567890 or 081234567890")}
                   className="w-full border border-gray-200 rounded-xl px-3.5 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#1A284F]/20 focus:border-[#1A284F]"
                 />
               </div>
@@ -1887,10 +1887,10 @@ export function ViewProfile() {
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
                     <Calendar className="w-3.5 h-3.5 text-emerald-700" />
-                    Tanggal Masuk (Lama Bekerja)
+                    {t("Join Date (Length of Service)")}
                   </label>
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
-                    Lama Bekerja: {computeTenureFromJoinDate(editJoinDate)}
+                    {t("Length of Service")}: {computeTenureFromJoinDate(editJoinDate, t)}
                   </span>
                 </div>
                 <DatePickerID
@@ -1909,7 +1909,7 @@ export function ViewProfile() {
                 onClick={() => setEditProfileOpen(false)}
                 className="px-4 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
-                Cancel
+                {t("Cancel")}
               </button>
               <button
                 type="button"
@@ -1918,7 +1918,7 @@ export function ViewProfile() {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
-                {savingProfile ? "Menyimpan..." : "Simpan Perubahan"}
+                {t(savingProfile ? "Saving..." : "Save Changes")}
               </button>
             </div>
           </div>
@@ -1938,7 +1938,7 @@ export function ViewProfile() {
             <button
               type="button"
               onClick={() => setPhotoLightboxOpen(false)}
-              aria-label="Close photo preview"
+              aria-label={t("Close photo preview")}
               className="absolute -top-3 -right-3 z-10 w-9 h-9 rounded-full bg-[#1A284F] hover:bg-[#131d3b] text-white border-2 border-white shadow-lg flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />

@@ -22,8 +22,7 @@ export function ChangePasswordModal({
   user: ManagedUser;
   onClose: () => void;
 }) {
-  const { lang } = useLanguage();
-  const isEn = lang === "EN";
+  const { t } = useLanguage();
   const navigate = useNavigate();
 
   const [newPassword, setNewPassword] = useState("");
@@ -39,17 +38,13 @@ export function ChangePasswordModal({
     const check = validateNewPasswordPolicy(newPassword);
     if (!check.valid) {
       setPwdError(
-        isEn
-          ? "Password must be at least 8 characters and include letters, numbers, and symbols."
-          : check.message,
+        t("Password must be at least 8 characters and include letters, numbers, and symbols."),
       );
       return;
     }
     if (newPassword !== confirmNewPassword) {
       setPwdError(
-        isEn
-          ? "New password confirmation does not match."
-          : "Konfirmasi password baru tidak cocok.",
+        t("New password confirmation does not match."),
       );
       return;
     }
@@ -65,7 +60,9 @@ export function ChangePasswordModal({
         new Promise<{ ok: true }>((resolve) => setTimeout(() => resolve({ ok: true }), 6000)),
       ]);
       if (!res.ok) {
-        setPwdError(res.error);
+        setPwdError(res.error === "Password baru tidak boleh sama dengan password default awal."
+          ? t("The new password must differ from the initial default password.")
+          : res.error);
         setSaving(false);
         return;
       }
@@ -102,7 +99,7 @@ export function ChangePasswordModal({
             <KeyRound className="w-4 h-4" />
             <div>
               <h3 className="text-sm font-bold">
-                {isEn ? "Change Password" : "Ganti Password"}
+                {t("Change Password")}
               </h3>
               <p className="text-[11px] text-white/75">
                 {user.name} ({user.employeeId})
@@ -120,9 +117,7 @@ export function ChangePasswordModal({
 
         <div className="p-6 space-y-4">
           <div className="rounded-xl bg-indigo-50/75 border border-indigo-200/80 px-3.5 py-2.5 text-[11px] text-indigo-900 leading-relaxed">
-            {isEn
-              ? "Enter your new password directly without entering your previous password. After saving, you will be signed out automatically to sign in with your new password."
-              : "Masukkan password baru Anda secara langsung tanpa perlu menginput password lama. Setelah disimpan, Anda akan otomatis logout untuk login kembali menggunakan password baru."}
+            {t("Enter your new password directly without entering your previous password. After saving, you will be signed out automatically to sign in with your new password.")}
           </div>
 
           {pwdError && (
@@ -134,7 +129,7 @@ export function ChangePasswordModal({
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-              {isEn ? "New Password" : "Password Baru"}
+              {t("New Password")}
             </label>
             <div className="relative">
               <input
@@ -145,9 +140,7 @@ export function ChangePasswordModal({
                   setPwdError("");
                 }}
                 placeholder={
-                  isEn
-                    ? "Minimum 8 characters (letters, numbers, symbols)"
-                    : "Minimal 8 karakter (huruf, angka, simbol)"
+                  t("Minimum 8 characters (letters, numbers, symbols)")
                 }
                 className="w-full border border-gray-300 rounded-xl pl-3.5 pr-10 py-2 text-sm text-gray-800 focus:outline-none focus:border-[#1A284F]"
               />
@@ -163,7 +156,7 @@ export function ChangePasswordModal({
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-              {isEn ? "Confirm New Password" : "Konfirmasi Password Baru"}
+              {t("Confirm New Password")}
             </label>
             <input
               type={showNewPassword ? "text" : "password"}
@@ -172,26 +165,26 @@ export function ChangePasswordModal({
                 setConfirmNewPassword(e.target.value);
                 setPwdError("");
               }}
-              placeholder={isEn ? "Re-type new password" : "Ketik ulang password baru"}
+              placeholder={t("Re-type new password")}
               className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm text-gray-800 focus:outline-none focus:border-[#1A284F]"
             />
           </div>
 
           <div className="rounded-xl bg-gray-50 border border-gray-200 p-3 space-y-1 text-[11px]">
             <p className="font-semibold text-gray-700 mb-1">
-              {isEn ? "Password Requirements:" : "Syarat Kombinasi Password:"}
+              {t("Password Requirements:")}
             </p>
             <div className={pwdPolicy.hasMinLength ? "text-emerald-600 font-medium" : "text-gray-400"}>
-              ✓ {isEn ? "At least 8 characters" : "Minimal 8 karakter"}
+              ✓ {t("At least 8 characters")}
             </div>
             <div className={pwdPolicy.hasLetter ? "text-emerald-600 font-medium" : "text-gray-400"}>
-              ✓ {isEn ? "Contains letters (a–z / A–Z)" : "Mengandung huruf (a–z / A–Z)"}
+              ✓ {t("Contains letters (a–z / A–Z)")}
             </div>
             <div className={pwdPolicy.hasNumber ? "text-emerald-600 font-medium" : "text-gray-400"}>
-              ✓ {isEn ? "Contains numbers (0–9)" : "Mengandung angka (0–9)"}
+              ✓ {t("Contains numbers (0–9)")}
             </div>
             <div className={pwdPolicy.hasSymbol ? "text-emerald-600 font-medium" : "text-gray-400"}>
-              ✓ {isEn ? "Contains symbols (_#*/-$%@! etc.)" : "Mengandung simbol (_#*/-$%@! dll)"}
+              ✓ {t("Contains symbols (_#*/-$%@! etc.)")}
             </div>
           </div>
 
@@ -202,7 +195,7 @@ export function ChangePasswordModal({
               disabled={saving}
               className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
             >
-              {isEn ? "Cancel" : "Batal"}
+              {t("Cancel")}
             </button>
             <button
               type="button"
@@ -211,12 +204,8 @@ export function ChangePasswordModal({
               className="px-4 py-2 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold disabled:opacity-60"
             >
               {saving
-                ? isEn
-                  ? "Saving..."
-                  : "Menyimpan..."
-                : isEn
-                ? "Save New Password"
-                : "Simpan Password Baru"}
+                ? t("Saving...")
+                : t("Save New Password")}
             </button>
           </div>
         </div>
