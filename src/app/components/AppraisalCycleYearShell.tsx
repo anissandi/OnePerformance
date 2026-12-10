@@ -113,7 +113,7 @@ function classifyAnnualRoute(pathname: string): {
   if (sub.startsWith("/measurement/project")) {
     return { isAnnualModule: true, hasBuiltInYearPicker: false, moduleKind: "project", title: "Project Outside Job Scope" };
   }
-  if (sub.startsWith("/measurement/feedback") || sub.startsWith("/approvals/feedback")) {
+  if (sub.startsWith("/measurement/feedback") || sub.startsWith("/measurement/inter-department-feedback") || sub.startsWith("/approvals/feedback")) {
     return { isAnnualModule: true, hasBuiltInYearPicker: false, moduleKind: "inter-dept-feedback", title: "Inter-Department Feedback" };
   }
   if (sub.startsWith("/measurement/rca")) {
@@ -419,7 +419,12 @@ export function AppraisalCycleYearShell({ children }: { children: React.ReactNod
     routeMeta.moduleKind === "kpi-setting" ||
     routeMeta.moduleKind === "kpi-tracking" ||
     routeMeta.moduleKind === "smart-goals-setting" ||
-    routeMeta.moduleKind === "smart-goals-tracking";
+    routeMeta.moduleKind === "smart-goals-tracking" ||
+    routeMeta.moduleKind === "rca" ||
+    routeMeta.moduleKind === "appraisal-form" ||
+    routeMeta.moduleKind === "project" ||
+    routeMeta.moduleKind === "managerial-skill" ||
+    routeMeta.moduleKind === "inter-dept-feedback";
 
   useEffect(() => {
     setIsHeaderCollapsed(false);

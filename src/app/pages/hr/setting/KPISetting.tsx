@@ -14,6 +14,7 @@ import {
 } from "../../../services/supabaseClient";
 import { EvidenceViewerModal } from "../../../components/EvidenceViewerModal";
 import { KPITableView } from "../../../components/KPITableView";
+import { KpiMonthlyTargetDrawer } from "../../../components/KpiMonthlyTargetDrawer";
 import { pushEmployeeNotification } from "../../../store/notificationStore";
 import { DualScrollTableContainer } from "../../../components/DualScrollTableContainer";
 import {
@@ -323,7 +324,7 @@ type ApprovalStatus = "pending_checker" | "pending_ap1" | "pending_ap2" | "pendi
 // ─── Business KPI helpers ─────────────────────────────────────────────────────
 
 
-function BusinessKPITable({ items }: { items: KPISetting[] }) {
+function BusinessKPITable({ items, year }: { items: KPISetting[]; year: number }) {
   const sections = Array.from(new Set(items.map((k) => k.section))).sort();
   const W_NO = 48;
   const W_PERSP = 120;
@@ -466,9 +467,11 @@ function BusinessKPITable({ items }: { items: KPISetting[] }) {
                             : <span className="text-[11px] text-gray-700 font-medium">{item.baseline2025 || "—"}</span>}
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5 text-center">
+                          <KpiMonthlyTargetDrawer item={item} year={year}>
                           {(item.colorIndicator || item.indicatorMode === "color" || isKnownKpiColorBandValue(item.target2026))
                             ? <HrKpiColorBadge value={item.target2026} />
                             : <span className="text-[11px] font-bold text-[#1A284F]">{item.target2026 || "—"}</span>}
+                          </KpiMonthlyTargetDrawer>
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5 text-center">
                           <div className="flex flex-col items-center gap-1">
@@ -521,7 +524,7 @@ function BusinessKPITable({ items }: { items: KPISetting[] }) {
   );
 }
 
-function GMKPITable({ items }: { items: KPISetting[] }) {
+function GMKPITable({ items, year }: { items: KPISetting[]; year: number }) {
   const sections = Array.from(new Set(items.map((k) => k.section))).sort();
   const W_NO = 48;
   const W_PERSP = 120;
@@ -640,9 +643,11 @@ function GMKPITable({ items }: { items: KPISetting[] }) {
                             : <span className="text-[11px] text-gray-700 font-medium">{item.baseline2025 || "—"}</span>}
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5 text-center">
+                          <KpiMonthlyTargetDrawer item={item} year={year}>
                           {(item.colorIndicator || item.indicatorMode === "color" || isKnownKpiColorBandValue(item.target2026))
                             ? <HrKpiColorBadge value={item.target2026} />
                             : <span className="text-[11px] font-bold text-[#1A284F]">{item.target2026 || "—"}</span>}
+                          </KpiMonthlyTargetDrawer>
                         </td>
                         <td className="border border-gray-200 py-2 px-1.5 text-center">
                           <div className="flex flex-col items-center gap-1">
@@ -1536,11 +1541,13 @@ export function HRSettingKPIPage() {
               months={archTrkMonths.map((m) => ({ ...m, cells: m.cells ?? {} }))}
               cells={archTrkCells}
               ownerEmployeeId={trackingScopeKey}
+              showMonthlyTargetDetails
+              targetYear={selectedYear}
             />
           ) : kpiTab === "group" ? (
-            <BusinessKPITable items={archItems} />
+            <BusinessKPITable items={archItems} year={selectedYear} />
           ) : (
-            <GMKPITable items={archItems} />
+            <GMKPITable items={archItems} year={selectedYear} />
           );
         })() : approvalPhase === "measurement" ? (
           hasSubmittedData ? (
@@ -1558,6 +1565,8 @@ export function HRSettingKPIPage() {
                 months={trackingSnapshot.months}
                 cells={trackingSnapshot.cellsMap}
                 ownerEmployeeId={trackingScopeKey}
+                showMonthlyTargetDetails
+                targetYear={selectedYear}
               />
             </div>
           ) : (
@@ -1574,7 +1583,7 @@ export function HRSettingKPIPage() {
           const groupSubmitted = Boolean(currentScopeStatus?.submitted);
           const groupItems = submittedItems;
           return groupSubmitted && groupItems.length > 0 ? (
-            <BusinessKPITable items={groupItems} />
+            <BusinessKPITable items={groupItems} year={selectedYear} />
           ) : (
             <div className="flex flex-col items-center justify-center gap-2 py-16 rounded-xl border border-dashed border-gray-200 bg-gray-50/50 text-center px-6">
               <p className="text-sm font-bold text-gray-500">Belum ada pengajuan KPI (Group) — {selectedGroup}</p>
@@ -1597,7 +1606,7 @@ export function HRSettingKPIPage() {
             );
           }
           return unitSubmitted && unitItems.length > 0 ? (
-            <GMKPITable items={unitItems} />
+            <GMKPITable items={unitItems} year={selectedYear} />
           ) : (
             <div className="flex flex-col items-center justify-center gap-2 py-16 rounded-xl border border-dashed border-gray-200 bg-gray-50/50 text-center px-6">
               <p className="text-sm font-bold text-gray-500">Belum ada pengajuan KPI (Unit) — {companyUnit}</p>

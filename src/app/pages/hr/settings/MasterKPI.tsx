@@ -56,6 +56,14 @@ import {
 } from "../../supervisor/setting/KPISetting";
 import ExportImportButton from "../../../components/ExportImportButton";
 import { exportXLSX, parseXLSX } from "../../../utils/excelUtils";
+import {
+  applyBusinessExcelDraft,
+  businessExcelColumns,
+  businessExcelErrors,
+  exportBusinessKpiExcel,
+  readBusinessKpiExcel,
+  type ExcelDraft,
+} from "./masterKpiExcel";
 import { MasterExecutiveSummaryTab } from "./MasterExecutiveSummaryTab";
 import {
   canUserCreateOrTrackKpiBusinessScope,
@@ -857,6 +865,8 @@ export function MasterKPIPage() {
     focusTarget?: boolean;
   } | null>(null);
   const [personalPreviewMode, setPersonalPreviewMode] = useState(false);
+  const [excelDraft, setExcelDraft] = useState<ExcelDraft | null>(null);
+  const [excelError, setExcelError] = useState("");
   const [historySearch, setHistorySearch] = useState("");
   const [historyPage, setHistoryPage] = useState(1);
   const HISTORY_PAGE_SIZE = 10;
@@ -992,6 +1002,10 @@ export function MasterKPIPage() {
   );
 
   const handleExportFormat = (sub: FormatSubTab) => {
+    if (sub !== "kpi-personal") {
+      exportBusinessKpiExcel(sub, sub === "kpi-group" ? selectedGroupTag : selectedUnitTag, sub === "kpi-group" ? activeGroupItems : activeUnitItems);
+      return;
+    }
     if (sub === "kpi-personal") {
       const headers = [
         "No", "Section", "Perspektif", "KPI", "Satuan", "Formula Setahun", "Scope",
@@ -1006,50 +1020,20 @@ export function MasterKPIPage() {
       exportXLSX("Master_KPI_Format_Personal_2026.xlsx", headers, rows);
       return;
     }
-    const list = sub === "kpi-group" ? activeGroupItems : activeUnitItems;
-    const collectRoles = (it: KPISetting, code: "FC" | "PC" | "CC"): string => {
-      if (it.cascadingMap && Object.values(it.cascadingMap).some(Boolean)) {
-        return Object.entries(it.cascadingMap)
-          .filter(([, v]) => v === code)
-          .map(([k]) => k)
-          .join(", ");
-      }
-      const legacyPairs: Array<[keyof KPISetting, string]> = [
-        ["coo", "COO"],
-        ["gmVgmIndustry", "GM Industry"],
-        ["gmVgmPerkebunan", "GM Perkebunan"],
-        ["gmAsd", "GM ASD"],
-        ["gmRstm", "GM RSTM"],
-        ["gmGhs", "GM GHS"],
-      ];
-      return legacyPairs
-        .filter(([k]) => it[k] === code)
-        .map(([, lbl]) => lbl)
-        .join(", ");
-    };
-    const headers = [
-      "No", "Section", "Perspektif", "KPI", "Satuan", "Formula Setahun", "Scope",
-      "Bobot", "Definisi", "Source", "Baseline 2025", "Target 2026", "Polaritas",
-      "Detail Formula", "Keterangan", "Tracking Period",
-      ...(sub === "kpi-group" ? ["FC", "PC", "CC"] : []),
-    ];
-    const rows = list.map((i) => [
-      i.no, `${i.section}. ${i.sectionLabel ?? i.section}`, i.perspektif, i.kpi, i.satuan,
-      i.formula, i.scope ?? "", i.bobot, i.definisi, i.source, i.baseline2025, i.target2026,
-      i.polaritas, i.detailFormula, i.keterangan ?? "", i.trackingPeriod ?? "",
-      ...(sub === "kpi-group" ? [collectRoles(i, "FC"), collectRoles(i, "PC"), collectRoles(i, "CC")] : []),
-    ]);
-    const slug = (sub === "kpi-group" ? selectedGroupTag : selectedUnitTag).replace(/[^a-zA-Z0-9]+/g, "_");
-    exportXLSX(
-      sub === "kpi-group"
-        ? `Master_KPI_Group_${slug}_2026.xlsx`
-        : `Master_KPI_Unit_${slug}_2026.xlsx`,
-      headers,
-      rows,
-    );
+
   };
 
   const handleImportFormat = async (sub: FormatSubTab, file: File) => {
+    if (sub !== "kpi-personal") {
+      try {
+        const scope = sub === "kpi-group" ? selectedGroupTag : selectedUnitTag;
+        const items = sub === "kpi-group" ? activeGroupItems : activeUnitItems;
+        setExcelDraft(await readBusinessKpiExcel(file, sub, scope, items));
+      } catch (error) {
+        setExcelError(error instanceof Error ? error.message : "File Excel tidak dapat dibaca.");
+      }
+      return;
+    }
     try {
       const { headers, rows } = await parseXLSX(file);
       const col = (pat: RegExp) => headers.findIndex((h) => pat.test(h.trim()));
@@ -1068,29 +1052,11 @@ export function MasterKPIPage() {
         polarI = col(/polaritas/i),
         detailI = col(/detail/i),
         ketI = col(/keterangan/i),
-        trackI = col(/tracking/i),
-        fcI = col(/^fc$/i),
-        pcI = col(/^pc$/i),
-        ccI = col(/^cc$/i);
+        trackI = col(/tracking/i);
       const g = (r: string[], i: number) => (i >= 0 ? r[i] ?? "" : "");
       const imported: KPISetting[] = rows
         .filter((r) => r.some((c) => c.trim()))
         .map((r, idx) => {
-          const cmap: Record<string, string> = {};
-          if (sub === "kpi-group") {
-            (["FC", "PC", "CC"] as const).forEach((code) => {
-              const colIdx = code === "FC" ? fcI : code === "PC" ? pcI : ccI;
-              if (colIdx >= 0) {
-                g(r, colIdx)
-                  .split(/[,;]/)
-                  .map((x) => x.trim())
-                  .filter(Boolean)
-                  .forEach((roleName) => {
-                    cmap[roleName] = code;
-                  });
-              }
-            });
-          }
           return {
           id: `master-imp-${sub}-${Date.now()}-${idx}`,
           no: g(r, noI) || String(idx + 1),
@@ -1112,23 +1078,14 @@ export function MasterKPIPage() {
           monthlyTargets: {},
           colorIndicator: false,
           indicatorMode: "numeric",
-          ...(Object.keys(cmap).length > 0 ? { cascadingMap: cmap } : {}),
         };
         });
       if (imported.length === 0) {
         toast.error("Tidak ada baris KPI valid pada file Excel.");
         return;
       }
-      if (sub === "kpi-group") {
-        applyBidirectionalBizItems(activeGroupScopeKey, imported);
-        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI ${selectedGroupTag.toUpperCase()} (tersinkron ke KPI user terkait).`);
-      } else if (sub === "kpi-unit") {
-        applyBidirectionalBizItems(activeUnitScopeKey, imported);
-        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI ${selectedUnitTag} (tersinkron ke KPI user terkait).`);
-      } else {
-        persistFormats((prev) => ({ ...prev, personal: imported }), sub);
-        toast.success(`Berhasil meng-upload ${imported.length} item ke KPI (Personal).`);
-      }
+      persistFormats((prev) => ({ ...prev, personal: imported }), sub);
+      toast.success(`Berhasil meng-upload ${imported.length} item ke KPI (Personal).`);
     } catch {
       toast.error("Gagal membaca file Excel Master KPI.");
     }
@@ -1139,6 +1096,80 @@ export function MasterKPIPage() {
 
   return (
     <div className="p-6 w-full space-y-5">
+      {excelError && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" role="alertdialog" aria-modal="true" aria-labelledby="excel-error-title">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h2 id="excel-error-title" className="text-lg font-bold text-rose-700">Upload gagal</h2>
+            <p className="mt-3 text-sm text-slate-700">{excelError}</p>
+            <button type="button" onClick={() => setExcelError("")} className="mt-5 rounded-lg bg-[#1A284F] px-4 py-2 text-sm font-semibold text-white">Tutup</button>
+          </div>
+        </div>
+      )}
+      {excelDraft && (() => {
+        const cols = businessExcelColumns(excelDraft.kind);
+        const errors = excelDraft.rows.map((row) => businessExcelErrors(row, excelDraft.kind, masterStoreSnap));
+        const errorCount = errors.reduce((sum, row) => sum + Object.keys(row).length, 0);
+        return (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" role="dialog" aria-modal="true" aria-labelledby="excel-review-title">
+            <div className="flex max-h-[90vh] w-full max-w-[96rem] flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+              <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+                <div>
+                  <h2 id="excel-review-title" className="text-lg font-bold text-[#1A284F]">Tinjau Upload KPI — {excelDraft.scope}</h2>
+                  <p className="mt-1 text-sm text-slate-500">Periksa perubahan sebelum disimpan. Sel merah dapat diedit; data lain dan monthly target tetap dipertahankan.</p>
+                  <p className={`mt-1 text-xs font-semibold ${errorCount ? "text-rose-700" : "text-emerald-700"}`}>{errorCount ? `${errorCount} nilai perlu diperbaiki` : "Tidak ada kesalahan format pada perubahan."}</p>
+                </div>
+                <button type="button" aria-label="Tutup" onClick={() => setExcelDraft(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+              </div>
+              <div className="overflow-auto p-4">
+                <table className="w-full border-collapse text-xs">
+                  <thead><tr className="bg-[#1A284F] text-white"><th className="border border-slate-500 px-2 py-2">Baris Excel</th>{cols.map((col) => <th key={col.field} className="min-w-[150px] border border-slate-500 px-2 py-2">{col.label}</th>)}</tr></thead>
+                  <tbody>{excelDraft.rows.map((row, rowIndex) => (
+                    <tr key={row.id}>
+                      <td className="border border-slate-200 px-2 text-center">{row.excelRow}</td>
+                      {cols.map((col, colIndex) => (
+                        <td key={col.field} className={`border border-slate-200 p-1 ${errors[rowIndex][colIndex] ? "bg-rose-100" : ""}`}>
+                          <textarea
+                            aria-label={`${col.label}, baris ${row.excelRow}`}
+                            title={errors[rowIndex][colIndex] || undefined}
+                            readOnly={col.field === "no"}
+                            value={row.values[colIndex]}
+                            rows={2}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setExcelDraft((prev) => prev ? { ...prev, rows: prev.rows.map((entry, i) => i !== rowIndex ? entry : { ...entry, values: entry.values.map((v, j) => j === colIndex ? value : v) }) } : prev);
+                            }}
+                            className={`w-full min-w-[140px] resize-y rounded border p-1.5 outline-none ${errors[rowIndex][colIndex] ? "border-rose-400 bg-rose-50" : "border-slate-200 bg-white"} ${col.field === "no" ? "bg-slate-50" : "focus:border-blue-500"}`}
+                          />
+                          {errors[rowIndex][colIndex] && <p className="mt-1 text-[10px] text-rose-700">{errors[rowIndex][colIndex]}</p>}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-slate-200 px-6 py-4">
+                <button type="button" onClick={() => setExcelDraft(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Batal</button>
+                <button type="button" disabled={errorCount > 0} onClick={() => {
+                  const scopeKey = `${excelDraft.kind === "kpi-group" ? "corporate" : "unit"}-${excelDraft.scope}`;
+                  const latest = resolveSyncedBusinessKpiItems<KPISetting>(scopeKey, defaultFormatsMemo);
+                  if (latest.length !== excelDraft.rows.length || excelDraft.rows.some((row) => JSON.stringify(latest.find((item) => item.id === row.id)) !== JSON.stringify(row.original))) {
+                    setExcelDraft(null);
+                    setExcelError("Data KPI telah berubah sejak file dibaca. Unduh ulang sebelum mengedit.");
+                    return;
+                  }
+                  const changed = excelDraft.rows.some((row) => row.values.some((value, i) => value !== row.originalValues[i]));
+                  if (changed) {
+                    const updates = new Map(applyBusinessExcelDraft(excelDraft).map((item) => [item.id, item]));
+                    applyBidirectionalBizItems(scopeKey, latest.map((item) => updates.get(item.id) ?? item));
+                  }
+                  setExcelDraft(null);
+                  toast.success(changed ? "Perubahan KPI berhasil disimpan." : "File sesuai; tidak ada perubahan untuk disimpan.");
+                }} className="rounded-lg bg-[#1A284F] px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">Simpan Perubahan</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {/* Header */}
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm px-6 py-4 flex items-center justify-between flex-wrap gap-3">
         <div>

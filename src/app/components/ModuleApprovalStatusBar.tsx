@@ -181,6 +181,7 @@ export function ModuleApprovalStatusBar({
 
   const subDate = normalizeDateDDMMYYYY(wfRec?.submittedDate || submittedDateOverride);
   const isProjectTwoStep = module === "Project";
+  const showBothSmartApprovers = module === "SMART Goals" && phase === "measurement";
 
   const buildExecutiveFourSteps = () => {
     if (fourStepProfile?.mode === "direct_ap_only") {
@@ -196,7 +197,7 @@ export function ModuleApprovalStatusBar({
           stepRevision: false,
         },
         {
-          title: `2. ${fourStepProfile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1"}`,
+          title: `2. ${fourStepProfile.sameAp1Ap2 && !showBothSmartApprovers ? "Approver 1 / 2" : "Approver 1"}`,
           actor: a1Dec?.approverName || ap1User?.name || activeUser.regNoAp1 || "Belum ada Approver",
           badge:
             a1Dec?.status === "Revision"
@@ -211,7 +212,7 @@ export function ModuleApprovalStatusBar({
           stepRevision: a1Dec?.status === "Revision",
         },
       ];
-      if (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2) {
+      if (showBothSmartApprovers || (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2)) {
         list.push({
           title: "3. Approver 2",
           actor: a2Dec?.approverName || ap2User?.name || activeUser.regNoAp2 || "Belum ada Approver",
@@ -288,7 +289,7 @@ export function ModuleApprovalStatusBar({
       const effectiveA2Done = Boolean(fourStepEval ? fourStepEval.a2Done : isA2Done);
       if (fourStepProfile.hasAp1) {
         list.push({
-          title: `${nextIdx}. ${fourStepProfile.sameAp1Ap2 ? "Approver 1 / 2" : "Approver 1"}`,
+          title: `${nextIdx}. ${fourStepProfile.sameAp1Ap2 && !showBothSmartApprovers ? "Approver 1 / 2" : "Approver 1"}`,
           actor: a1Dec?.approverName || ap1User?.name || activeUser.regNoAp1 || "Belum ada Approver",
           badge:
             a1Dec?.status === "Revision"
@@ -304,7 +305,7 @@ export function ModuleApprovalStatusBar({
         });
         nextIdx++;
       }
-      if (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2) {
+      if ((showBothSmartApprovers && fourStepProfile.hasAp1) || (fourStepProfile.hasAp2 && !fourStepProfile.sameAp1Ap2)) {
         const prevDoneForAp2 = fourStepProfile.hasAp1 ? effectiveA1Done : isValIcfStepDone;
         list.push({
           title: `${nextIdx}. Approver 2`,

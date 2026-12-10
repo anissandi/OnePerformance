@@ -523,6 +523,7 @@ function KPIReview({ row }: { row: ApprovalRow }) {
           onPreviewRCA={handleClickRcaTag}
           editedCellsDiff={editedCellsDiff}
           ownerEmployeeId={row.employeeId}
+          showMonthlyTargetDetails
         />
       )}
 

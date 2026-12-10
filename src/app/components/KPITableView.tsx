@@ -21,6 +21,7 @@ import type { EditedKpiCellDiff } from "../pages/shared/appraisalWorkflowStore";
 import { computeKpiColorBandAchievementPct, isMonthBlockedForKpi, parseKpiRatioParts, parseStabilizeRange } from "../utils/kpiNumberAndPeriod";
 import { isStoredRcaSubmissionClosed } from "./UnifiedRCADetailTable";
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
+import { KpiMonthlyTargetDrawer } from "./KpiMonthlyTargetDrawer";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { getActiveUser, isDirectorRoleOrGrouping, loadManagedUsers } from "../store/authStore";
 import { normalizeEmployeeId, resolvePersonalKpiSubmittedContext } from "../pages/shared/appraisalWorkflowStore";
@@ -47,6 +48,8 @@ interface KPITableViewProps {
   onClickUnmatchedRCA?: () => void;
   editedCellsDiff?: Record<string, EditedKpiCellDiff>;
   ownerEmployeeId?: string;
+  showMonthlyTargetDetails?: boolean;
+  targetYear?: string | number;
 }
 
 // Helper to get percentage color
@@ -83,6 +86,8 @@ export function KPITableView({
   onClickUnmatchedRCA,
   editedCellsDiff,
   ownerEmployeeId,
+  showMonthlyTargetDetails = false,
+  targetYear = "2026",
 }: KPITableViewProps) {
   const viewer = getActiveUser();
   const resolvedOwnerId = ownerEmployeeId ?? viewer.employeeId;
@@ -477,7 +482,9 @@ export function KPITableView({
                         {isMaskedConfidentialRow ? <ConfidentialBadge /> : kpi.baseline2025}
                       </td>
                       <td rowSpan={rs} className="border border-gray-200 py-2 px-3 text-center font-bold text-[#1A284F]">
-                        {isMaskedConfidentialRow ? <ConfidentialBadge /> : kpi.target2026}
+                        {isMaskedConfidentialRow ? <ConfidentialBadge /> : showMonthlyTargetDetails ? (
+                          <KpiMonthlyTargetDrawer item={kpi} year={targetYear}>{kpi.target2026 || "—"}</KpiMonthlyTargetDrawer>
+                        ) : kpi.target2026}
                       </td>
                       <td rowSpan={rs} className="border border-gray-200 py-2 px-3 text-center text-gray-700">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${kpi.polaritas === "Maximize" ? "bg-blue-50 text-blue-700" : kpi.polaritas === "Minimize" ? "bg-orange-50 text-orange-700" : "bg-emerald-50 text-emerald-700"}`}>

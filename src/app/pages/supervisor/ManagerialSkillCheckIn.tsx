@@ -4,6 +4,7 @@ import { saveMSSelfRatings, saveMSDraftRatings, loadMSSelfRatings, loadAllMSAppr
 import { useLanguage } from "../../context/LangContext";
 import { loadPersistedState, savePersistedState } from "../../services/supabaseClient";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import { formatTodayDDMMYYYY } from "../../utils/dateFormat";
 import { useAuthStore } from "../../store/authStore";
 import { resolveEmployeeModuleWeightPercent, SCORE_WEIGHT_EVENT } from "../shared/scoringWeightStore";
@@ -201,6 +202,7 @@ function SuccessModal({ onClose }: { onClose: () => void }) {
 type Ratings = Record<number, number | null>;
 
 export function SupervisorManagerialSkillCheckIn() {
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
   const { lang } = useLanguage();
   const { activeUser } = useAuthStore();
   const [msItems, setMsItems] = useState<MSItem[]>(() => loadMasterMSItems());
@@ -298,15 +300,15 @@ export function SupervisorManagerialSkillCheckIn() {
 
   return (
     <div className="w-full flex flex-col h-full pb-20 relative">
-      <div className="mb-3 shrink-0">
+      {!isHeaderCollapsed && <div className="mb-3 shrink-0">
         <ModuleApprovalStatusBar module="Managerial Skill" phase="measurement" />
-      </div>
+      </div>}
       {/* Form header */}
-      <div className="bg-white border border-gray-100 rounded-xl py-5 text-center shadow-sm mb-4 shrink-0">
+      {!isHeaderCollapsed && <div className="bg-white border border-gray-100 rounded-xl py-5 text-center shadow-sm mb-4 shrink-0">
         <p className="text-xs font-semibold tracking-widest text-gray-400 uppercase mb-1">Performance Appraisal</p>
         <h2 className="text-2xl font-bold text-gray-900 mb-1">Managerial Skills</h2>
         <p className="text-sm text-[#1A284F]">Indikator penilaian Kepemimpinan dan Keterampilan Manajerial</p>
-      </div>
+      </div>}
 
       {/* Section header */}
       <div className="flex items-center justify-between bg-[#1A284F] text-white px-5 py-3 rounded-lg mb-4 shrink-0">

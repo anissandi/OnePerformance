@@ -59,6 +59,7 @@ import {
   type OwnerFollowUpResult,
 } from "../shared/interDepartmentFeedbackStore"
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar"
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext"
 import { uploadEvidenceFileToSupabase } from "../../services/supabaseClient"
 import { toast } from "sonner"
 
@@ -140,6 +141,7 @@ function EmployeeBadge({ person }: { person: FeedbackPerson }) {
 }
 
 export function InterDepartmentFeedback() {
+  const { isHeaderCollapsed } = useSelectedAppraisalYear()
   const { activeUser, allUsers } = useAuthStore()
   const [activeTab, setActiveTab] = useRouteTab<"nominate" | "tasks" | "received" | "followup">(
     ["nominate", "tasks", "received", "followup"],
@@ -331,7 +333,7 @@ export function InterDepartmentFeedback() {
 
   return (
     <main className="w-full pb-16" data-feedback-version={version}>
-      <header className="mb-6 flex flex-col justify-between gap-4 xl:flex-row xl:items-end">
+      {!isHeaderCollapsed && <header className="mb-6 flex flex-col justify-between gap-4 xl:flex-row xl:items-end">
         <div>
           <h1 className="text-2xl font-bold uppercase tracking-wide text-[#1A284F]">
             Inter-Department & Factories Feedback / Comments
@@ -341,9 +343,9 @@ export function InterDepartmentFeedback() {
             feedback untuk dirinya.
           </p>
         </div>
-      </header>
+      </header>}
 
-      <div className="mb-6">
+      {!isHeaderCollapsed && <div className="mb-6">
         <ModuleApprovalStatusBar
           module="Inter-Department Feedback"
           phase="measurement"
@@ -356,7 +358,7 @@ export function InterDepartmentFeedback() {
               : undefined
           }
         />
-      </div>
+      </div>}
 
       {(notice || error) && (
         <p

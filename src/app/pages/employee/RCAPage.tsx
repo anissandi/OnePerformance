@@ -8,6 +8,7 @@ import type { StoredMasalahBlock, StoredRCAActionPlan } from "../shared/rcaStore
 import { uploadEvidenceFileToSupabase } from "../../services/supabaseClient";
 import { DatePickerID } from "../../components/DatePickerID";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import { ApproverNotesHistory } from "../../components/ApproverNotesHistory";
 import { getActiveUser } from "../../store/authStore";
 import { deriveFourStepDisplayStatus, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
@@ -1733,6 +1734,7 @@ function RCAListTable({ rows, isClosed, onViewDetail, onDelete }: {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export function RCAPage() {
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
   const [tab,         setTab]         = useState<"open" | "closed">("open");
   const [filterYear,  setFilterYear]  = useState("");
   const [filterMonth, setFilterMonth] = useState("");
@@ -1868,17 +1870,17 @@ export function RCAPage() {
   return (
     <div className="flex flex-col gap-5">
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm px-6 py-4 flex items-center justify-between">
-        <div>
+        {!isHeaderCollapsed && <div>
           <h1 className="font-bold text-gray-800 text-lg">RCA — Root Cause Analysis</h1>
           <p className="text-xs text-gray-400 mt-0.5">Analisis akar masalah KPI yang tidak tercapai</p>
-        </div>
-        <div className="flex items-center gap-4">
-          <div className="text-xs text-gray-400 flex items-center gap-1">
+        </div>}
+        <div className="flex items-center gap-4 ml-auto">
+          {!isHeaderCollapsed && <div className="text-xs text-gray-400 flex items-center gap-1">
             <span>&#8962;</span><span>Home</span>
             <span className="mx-1">›</span><span>Performance Appraisal Measurement</span>
             <span className="mx-1">›</span>
             <span className="font-medium text-gray-700">RCA</span>
-          </div>
+          </div>}
           <button onClick={() => setShowCreate(true)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-[#1A284F] text-white hover:bg-[#131d3b] transition-colors">
             <FilePlus className="w-4 h-4" /> Create RCA
@@ -1886,11 +1888,11 @@ export function RCAPage() {
         </div>
       </div>
 
-      <ModuleApprovalStatusBar
+      {!isHeaderCollapsed && <ModuleApprovalStatusBar
         module="RCA"
         phase="measurement"
         submittedOverride={openRows.length > 0 || closedRows.length > 0}
-      />
+      />}
 
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm px-5 py-3 flex items-center gap-4 flex-wrap">
         <div className="flex gap-1 bg-gray-100 rounded-lg p-1">

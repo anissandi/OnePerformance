@@ -14,6 +14,7 @@ import {
 } from "../pages/shared/smartGoalsStore";
 import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore";
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
+import { KpiMonthlyTargetDrawer } from "./KpiMonthlyTargetDrawer";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "./EvidenceViewerModal";
 import {
   buildEmployeeIdMatchSet,
@@ -702,6 +703,8 @@ interface StoredOwnerKpiItem {
   periodicTargetBlock?: boolean;
   blockedMonths?: number[];
   monthlyTargets?: Record<string, string>;
+  hasKpiSub?: boolean;
+  kpiSubs?: Array<{ id?: string; name?: string; satuan?: string; monthlyTargets?: Record<string, string> }>;
   cascading?: string;
   _cascadeType?: string;
   colorIndicator?: boolean;
@@ -1074,10 +1077,12 @@ function KPIContent({ employeeId }: { employeeId: string }) {
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold select-none">
                               confidential
                             </span>
-                          ) : (isColorMode || isKnownKpiColorBandValue(kpi.target2026)) ? (
-                            <OwnerColorValueBadge value={kpi.target2026} />
                           ) : (
-                            kpi.target2026 || "—"
+                            <KpiMonthlyTargetDrawer item={kpi} year="2026">
+                              {(isColorMode || isKnownKpiColorBandValue(kpi.target2026))
+                                ? <OwnerColorValueBadge value={kpi.target2026} />
+                                : kpi.target2026 || "—"}
+                            </KpiMonthlyTargetDrawer>
                           )}
                         </td>
                         <td className="border border-gray-200 py-3 px-2 text-center">

@@ -1225,7 +1225,7 @@ function parsePctNum(val?: string | number | null): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function formatPctNum(val: number): string {
+export function formatPctNum(val: number): string {
   const rounded = Math.round(val * 100) / 100;
   return Number.isInteger(rounded) ? String(rounded) : String(rounded);
 }
@@ -1265,7 +1265,7 @@ function buildRemainingBobotOptions(
     .map((n) => `${formatPctNum(n)}%`);
 }
 
-function resolveEffectiveSectionBobotNum(
+export function resolveEffectiveSectionBobotNum(
   items: KPISetting[],
   sec: string,
   isCorporate: boolean,
@@ -6177,7 +6177,7 @@ const SECTION_LABEL_TO_CODE: Record<string, string> = {
 };
 
 // Palette for custom sections (G, H, …) added via master data
-const CUSTOM_SECTION_BG_PALETTE = [
+export const CUSTOM_SECTION_BG_PALETTE = [
   "#4527A0", // deep purple
   "#00695C", // teal
   "#5D4037", // brown
@@ -9089,7 +9089,7 @@ export function KPISettingTable({
 
 // ─── Corporate KPI Table (PDF column format) ─────────────────────────────────
 
-const CORP_SECTION_META: Record<string, { label: string; bobot: string; bg: string }> = {
+export const CORP_SECTION_META: Record<string, { label: string; bobot: string; bg: string }> = {
   A: { label: "Kinerja K3L Terintegrasi (SMK3/HSE)", bobot: "15%", bg: "#1B5E20" },
   B: { label: "Finansial",                            bobot: "40%", bg: "#0D47A1" },
   C: { label: "Produksi",                             bobot: "30%", bg: "#4A148C" },

@@ -8,6 +8,7 @@ import {
 import { loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 import { getActiveUser } from "../../store/authStore";
 import { ModuleApprovalStatusBar } from "../../components/ModuleApprovalStatusBar";
+import { useSelectedAppraisalYear } from "../../components/appraisalYearContext";
 import { formatTodayDDMMYYYY } from "../../utils/dateFormat";
 import { loadPersistedState, savePersistedState } from "../../services/supabaseClient";
 
@@ -464,6 +465,7 @@ function SuccessModal({ onClose }: { onClose: () => void }) {
 }
 
 export function AppraisalForm() {
+  const { isHeaderCollapsed } = useSelectedAppraisalYear();
   const { lang } = useLanguage();
   const [formsList, setFormsList] = useState<FormDef[]>(() => loadMasterAppraisalForms());
   const [activeForm, setActiveForm] = useState<"A" | "B" | "C">("A");
@@ -729,14 +731,14 @@ export function AppraisalForm() {
 
   return (
     <div className="w-full flex flex-col h-full pb-20 relative">
-      <div className="mb-4 shrink-0">
+      {!isHeaderCollapsed && <div className="mb-4 shrink-0">
         <ModuleApprovalStatusBar
           module="Appraisal Form"
           phase="measurement"
           submittedOverride={isSubmittedLocked}
           submittedDateOverride={submittedDateLabel}
         />
-      </div>
+      </div>}
 
       {/* Tab bar */}
       <div className="flex border-b border-gray-200 mb-5 shrink-0">
