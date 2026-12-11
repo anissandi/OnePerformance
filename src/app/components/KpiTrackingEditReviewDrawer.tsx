@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { ApprovalRow } from "./ReviewDrawer";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
 import {
   getStageDisplayLabel,
   loadKpiTrackingEditRequests,
@@ -308,7 +309,7 @@ export function KpiTrackingEditReviewDrawer({
                             ? "Alasan Tolak Permintaan:"
                             : "Catatan:"}
                         </span>{" "}
-                        {d.note}
+                        <RevisionNoteText value={d.note} />
                       </p>
                     )}
                   </div>
@@ -436,7 +437,7 @@ export function KpiTrackingEditReviewDrawer({
         {/* 2. Popup Revision Request (Khusus Checker & Validator — input Catatan Revisi) */}
         {revisionPopupOpen && (
           <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4" onClick={() => setRevisionPopupOpen(false)}>
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl p-6" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-11 h-11 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
                   <RotateCcw className="w-5 h-5 text-orange-600" />

@@ -284,7 +284,7 @@ function RevisionModal({ onCancel, onConfirm }: { onCancel: () => void; onConfir
   const [note, setNote] = useState("");
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="bg-white rounded-2xl shadow-xl p-8 max-w-sm w-full mx-4">
+      <div className="bg-white rounded-2xl shadow-xl p-6 sm:p-8 max-w-4xl w-full mx-4">
         <h3 className="font-bold text-gray-900 text-lg mb-1">Request Revision</h3>
         <p className="text-gray-500 text-sm mb-4">Describe what needs to be revised for this KPI setting.</p>
         <RevisionNoteEditor

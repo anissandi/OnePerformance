@@ -1,5 +1,6 @@
 // @refresh reset
 import { useState, useMemo, useEffect, useRef } from "react";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { motion } from "motion/react";
 import {
@@ -2313,7 +2314,7 @@ function ApprovalTrackingBottleneckSection({
                               pada tgl <strong className="text-gray-900">{entry.incomingDate || "—"}</strong>
                               {entry.revisionNote ? (
                                 <span className="mt-0.5 block whitespace-pre-wrap break-words text-[11px] text-rose-700">
-                                  Catatan Revisi: “{entry.revisionNote}”
+                                  Catatan Revisi: “<RevisionNoteText value={entry.revisionNote} />”
                                 </span>
                               ) : null}
                             </p>

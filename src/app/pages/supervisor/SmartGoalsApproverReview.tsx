@@ -6,6 +6,7 @@ import { ROWS, SAMPLE_GOALS } from "../employee/SMARTGoals";
 import type { SmartGoal } from "../employee/SMARTGoals";
 import { SmartGoalsProgressCard } from "../../components/SmartGoalsProgressCard";
 import { RevisionNoteEditor } from "../../components/RevisionNoteEditor";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -657,7 +658,7 @@ function ApproverDecision({
                   ? "bg-green-50 border-green-200 text-green-800"
                   : "bg-amber-50 border-amber-200 text-amber-800"
               }`}>
-                {submission.approverFeedback || <span className="italic text-gray-400">Tidak ada feedback.</span>}
+                {submission.approverFeedback ? <RevisionNoteText value={submission.approverFeedback} /> : <span className="italic text-gray-400">Tidak ada feedback.</span>}
               </div>
               {submission.reviewedDate && (
                 <p className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1">

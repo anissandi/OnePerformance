@@ -14,6 +14,7 @@ import { toast } from "sonner"
 import * as Dialog from "@radix-ui/react-dialog"
 import * as Tabs from "@radix-ui/react-tabs"
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor"
+import { RevisionNoteText } from "./RevisionNoteText"
 import { Calendar } from "./ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover"
 import type { ApprovalRow, ReviewerRole } from "./ReviewDrawer"
@@ -1017,7 +1018,7 @@ export function FeedbackApprovalDrawer({
                             {h.status === "Approved" ? "Approved" : "Revisi"} · {h.role === "approver1" ? "Approver 1" : "Approver 2"} ·{" "}
                             {h.approverName} ({h.date})
                           </strong>
-                          {h.note ? ` — ${h.note}` : ""}
+                          {h.note && <> — <RevisionNoteText value={h.note} /></>}
                         </p>
                       ))}
                       {canDecideOwnerResult && (

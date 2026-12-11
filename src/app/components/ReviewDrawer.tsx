@@ -33,6 +33,8 @@ import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../utils/dateFormat"
 import { MS_ITEMS, loadMasterMSItems, type MSItem } from "../pages/supervisor/ManagerialSkillCheckIn";
 import { KPITableView } from "./KPITableView";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import { UnifiedRCADetailTable } from "./UnifiedRCADetailTable";
 import { FeedbackApprovalDrawer } from "./FeedbackApprovalDrawer";
 import { getLatestEditedCellsDiffForEmployee } from "../store/kpiTrackingEditStore";
@@ -3203,7 +3205,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     <div key={idx} className="bg-white border border-orange-100 rounded-lg px-3.5 py-2 text-xs flex items-start justify-between gap-3">
                       <div>
                         <span className="font-bold text-gray-800">{rev.role} — {rev.approverName}: </span>
-                        <span className="whitespace-pre-wrap break-words text-gray-700">{rev.note}</span>
+                        <span className="whitespace-pre-wrap break-words text-gray-700"><RevisionNoteText value={rev.note} /></span>
                       </div>
                       <span className="text-[10px] text-gray-400 shrink-0">{normalizeDateDDMMYYYY(rev.date)}</span>
                     </div>
@@ -3231,7 +3233,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     </div>
                     <div className="p-4">
                       <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-white border-blue-100 text-gray-800">
-                        {prevA1CommentText || <span className="text-gray-400 italic">Belum ada catatan dari Approver 1.</span>}
+                        {prevA1CommentText ? <RevisionNoteText value={prevA1CommentText} /> : <span className="text-gray-400 italic">Belum ada catatan dari Approver 1.</span>}
                       </p>
                     </div>
                   </div>
@@ -3251,7 +3253,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     </div>
                     <div className="p-4">
                       <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-white border-purple-100 text-gray-800">
-                        {prevA2CommentText || <span className="text-gray-400 italic">Belum ada catatan dari Approver 2.</span>}
+                        {prevA2CommentText ? <RevisionNoteText value={prevA2CommentText} /> : <span className="text-gray-400 italic">Belum ada catatan dari Approver 2.</span>}
                       </p>
                     </div>
                   </div>
@@ -3270,14 +3272,14 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     <div className="p-4">
                       {effectiveReadOnly || assessmentSubmitted ? (
                         <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-indigo-50/40 border-indigo-100 text-indigo-900">
-                          {(smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText)) || (
-                            <span className="text-gray-400 italic">Tidak ada komentar.</span>
-                          )}
+                          {(smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText))
+                            ? <RevisionNoteText value={smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText)} />
+                            : <span className="text-gray-400 italic">Tidak ada komentar.</span>}
                         </p>
                       ) : (
                         <textarea
                           rows={3}
-                          value={smartComments[0] ?? ""}
+                          value={revisionNotePlainText(smartComments[0] ?? "")}
                           onChange={(e) => setSmartComments((prev) => ({ ...prev, 0: e.target.value }))}
                           placeholder={`Wajib diisi: tuliskan komentar atau catatan review untuk ${row.type} ini sebelum melakukan Submit / Approve...`}
                           className="w-full text-xs border-2 border-indigo-100 focus:border-indigo-400 rounded-xl px-3.5 py-2.5 outline-none resize-none text-gray-700"
@@ -3290,7 +3292,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
             )}
           </div>
         ) : (
-          <div className="max-w-2xl mx-auto px-8 py-8 flex flex-col gap-5">
+          <div className="w-full px-4 py-8 sm:px-8 flex flex-col gap-5">
             <div className="flex items-center gap-3 bg-orange-50 border border-orange-200 rounded-xl px-5 py-4">
               <RotateCcw className="w-5 h-5 text-orange-500 shrink-0" />
               <div>

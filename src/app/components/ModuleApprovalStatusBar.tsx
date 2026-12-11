@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { RevisionNoteText } from "./RevisionNoteText";
 import {
   canCheckerHandleCompanyUnit,
   findHrIcfValidatorUser,
@@ -600,7 +601,7 @@ export function ModuleApprovalStatusBar({
                 <span className="font-semibold text-gray-800">
                   {rev.role} ({rev.approverName}):{" "}
                 </span>
-                <span className="whitespace-pre-wrap break-words text-gray-700">{rev.note || "Perlu perbaikan sesuai arahan approver."}</span>
+                <span className="whitespace-pre-wrap break-words text-gray-700"><RevisionNoteText value={rev.note || "Perlu perbaikan sesuai arahan approver."} /></span>
               </div>
               <span className="text-[10px] text-gray-400 shrink-0">{normalizeDateDDMMYYYY(rev.date)}</span>
             </div>

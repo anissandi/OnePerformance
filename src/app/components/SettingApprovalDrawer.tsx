@@ -16,6 +16,8 @@ import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/apprai
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
 import { KpiMonthlyTargetDrawer, KpiTargetText } from "./KpiMonthlyTargetDrawer";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "./EvidenceViewerModal";
 import {
   buildEmployeeIdMatchSet,
@@ -314,7 +316,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                       <span>{rev.role} — {rev.approverName}</span>
                       <span className="text-[10px] text-gray-400">{rev.date}</span>
                     </div>
-                    <p className="mt-0.5 whitespace-pre-wrap break-words text-gray-700">{rev.note}</p>
+                    <p className="mt-0.5 whitespace-pre-wrap break-words text-gray-700"><RevisionNoteText value={rev.note} /></p>
                   </div>
                 ))}
               </div>
@@ -341,7 +343,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   </div>
                   <div className="p-4">
                     <p className="text-xs text-gray-800 bg-white border border-blue-100 rounded-xl px-4 py-3">
-                      {prevA1Note || <span className="italic text-gray-400">Tidak ada catatan dari Approver 1.</span>}
+                      {prevA1Note ? <RevisionNoteText value={prevA1Note} /> : <span className="italic text-gray-400">Tidak ada catatan dari Approver 1.</span>}
                     </p>
                   </div>
                 </div>
@@ -358,7 +360,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   </div>
                   <div className="p-4">
                     <p className="text-xs text-gray-800 bg-white border border-purple-100 rounded-xl px-4 py-3">
-                      {prevA2Note || <span className="italic text-gray-400">Tidak ada catatan dari Approver 2.</span>}
+                      {prevA2Note ? <RevisionNoteText value={prevA2Note} /> : <span className="italic text-gray-400">Tidak ada catatan dari Approver 2.</span>}
                     </p>
                   </div>
                 </div>
@@ -376,12 +378,12 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   <div className="p-4">
                     {readOnly || isAlreadyProcessed ? (
                       <p className="text-xs text-gray-800 bg-indigo-50/40 border border-indigo-100 rounded-xl px-4 py-3">
-                        {approverComment || <span className="italic text-gray-400">Tidak ada catatan.</span>}
+                        {approverComment ? <RevisionNoteText value={approverComment} /> : <span className="italic text-gray-400">Tidak ada catatan.</span>}
                       </p>
                     ) : (
                       <textarea
                         rows={3}
-                        value={approverComment}
+                        value={revisionNotePlainText(approverComment)}
                         onChange={(e) => setApproverComment(e.target.value)}
                         placeholder="Tambahkan komentar atau catatan untuk pengajuan ini..."
                         className={`w-full text-xs border-2 rounded-xl px-3.5 py-2.5 outline-none resize-none text-gray-700 ${commentMissing ? "border-rose-200 focus:border-rose-400" : "border-indigo-100 focus:border-indigo-400"}`}
@@ -422,7 +424,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 max-w-3xl ml-auto">
+              <div className="flex w-full flex-col gap-3">
                 <RevisionNoteEditor
                   value={revisionNote}
                   onChange={setRevisionNote}

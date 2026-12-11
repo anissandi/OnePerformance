@@ -1,5 +1,6 @@
 import type { ApprovalRow, ReviewerRole } from "../../components/ReviewDrawer"
 import { feedbackEligibilityError } from "./feedbackEligibility.ts"
+import { revisionNotePlainText } from "../../utils/revisionNoteFormat"
 import {
   loadPersistedState,
   safeSetLocalJson,
@@ -1094,8 +1095,8 @@ export function decideOwnerFollowUpResult(
         : "Hasil Tindak Lanjut Perlu Revisi",
     summary:
       decision === "Approved"
-        ? `${approverName} menyetujui Hasil Tindak Lanjut Anda${note.trim() ? `: "${note.trim()}"` : "."}`
-        : `${approverName} meminta revisi Hasil Tindak Lanjut Anda: "${note.trim()}"`,
+        ? `${approverName} menyetujui Hasil Tindak Lanjut Anda${note.trim() ? `: "${revisionNotePlainText(note.trim())}"` : "."}`
+        : `${approverName} meminta revisi Hasil Tindak Lanjut Anda: "${revisionNotePlainText(note.trim())}"`,
     category: decision === "Approved" ? "Approval" : "Reminder",
     moduleName: "Inter-Departement Feedback",
     approvalStatus: decision,

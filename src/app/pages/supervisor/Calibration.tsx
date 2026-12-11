@@ -1,4 +1,5 @@
 import { resolveGradeForScore } from "../shared/scoringWeightStore";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import { useState, useMemo, useEffect } from "react";
 import { AlertTriangle, Eye, X, FileText, ChevronDown, ArrowUpDown, ArrowUp, ArrowDown, Users, TrendingUp, Award, Sparkles } from "lucide-react";
 import { getLiveTransactionalEmployees } from "../../data/mockEmployees";
@@ -361,7 +362,7 @@ function EmployeeDetailCard({ member, onClose }: { member: TeamMember; onClose: 
                     ) : approverNotes.map(n => (
                       <div key={n.module} className="bg-white border border-gray-100 rounded-lg px-3 py-2.5 flex flex-col gap-1">
                         <span className="text-[10px] font-bold text-[#1A284F] uppercase tracking-wide">{n.module}</span>
-                        <p className="text-xs text-gray-700 leading-relaxed">{n.note}</p>
+                        <p className="text-xs text-gray-700 leading-relaxed whitespace-pre-wrap"><RevisionNoteText value={n.note} /></p>
                         <span className="text-[10px] text-gray-400">{n.by} · {n.date}</span>
                       </div>
                     ))}

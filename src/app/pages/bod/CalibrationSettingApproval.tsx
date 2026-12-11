@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Building2, CheckCircle2, ChevronDown, ChevronRight, Clock, Eye, Filter, Layers, RotateCcw, Settings, ShieldAlert, UserCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { RevisionNoteEditor, hasRevisionText } from "../../components/RevisionNoteEditor";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import {
   acknowledgeSoyApproval,
   decideSoyApproval,
@@ -667,7 +668,7 @@ export function CalibrationSettingApproval() {
                       <span className="font-semibold text-gray-700">{h.status}</span>
                       <span className="text-gray-600 font-medium">{formatActorWithPosition(h.by)}</span>
                       <span className="text-gray-400">{fmt(h.at)}</span>
-                      {h.note && <span className="w-full text-gray-600">“{h.note}”</span>}
+                      {h.note && <span className="w-full text-gray-600">“<RevisionNoteText value={h.note} />”</span>}
                     </li>
                   ))}
                 </ul>
@@ -728,7 +729,7 @@ export function CalibrationSettingApproval() {
 
       {action && selected && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={() => setAction(null)}>
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className={`w-full ${action === "Revision" ? "max-w-4xl" : "max-w-md"} rounded-2xl bg-white p-6 shadow-2xl`} onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
               <h3 className="font-bold text-gray-900">
                 {action === "Approved" ? "Approve" : action === "Mengetahui" ? "Konfirmasi Mengetahui" : "Request Revision"} — {selected.unitName}

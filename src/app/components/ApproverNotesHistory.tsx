@@ -1,4 +1,5 @@
 import React from "react";
+import { RevisionNoteText } from "./RevisionNoteText";
 import { MessageSquare, ChevronDown } from "lucide-react";
 import {
   getApproverNotesHistory,
@@ -133,7 +134,7 @@ export function ApproverNotesHistory({
                   </div>
                   <p className="mt-1.5 text-xs font-medium text-gray-700">{e.approverName || "—"}</p>
                   <p className={`mt-0.5 whitespace-pre-wrap break-words text-sm ${e.note ? "text-gray-800" : "italic text-gray-400"}`}>
-                    {e.note || "Tanpa catatan"}
+                    <RevisionNoteText value={e.note || "Tanpa catatan"} />
                   </p>
                 </li>
               ))}
