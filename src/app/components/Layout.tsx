@@ -171,7 +171,10 @@ export function AppLayout() {
       });
     };
     runRealtimeSync();
-    const intervalId = window.setInterval(runRealtimeSync, 8000);
+    // Polling 8 detik membuat setiap tab menarik ±100 KB data notifikasi + workflow docs
+    // terus-menerus. 20 detik tetap terasa realtime (plus sinkron instan saat tab aktif
+    // kembali / event appraisal-updated) namun memangkas lalu lintas ±60%.
+    const intervalId = window.setInterval(runRealtimeSync, 20000);
     const onFocusOrVis = () => {
       if (document.visibilityState === "visible") runRealtimeSync();
     };
