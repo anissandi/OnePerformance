@@ -879,7 +879,12 @@ mainAppRoutes.post("/sync", async (c) => {
           return false;
         };
 
-        const firstIdx = existingUsers.findIndex(matchItem);
+        const idIdx = targetId ? existingUsers.findIndex((rawItem) => {
+          const item = (rawItem ?? {}) as Record<string, unknown>;
+          return String(item.id ?? "").trim() === targetId && canonicalizeUnitName(item.company ?? "").trim().toLowerCase() === origUnit;
+        }) : -1;
+        const fallbackMatches = existingUsers.map((item, idx) => matchItem(item) ? idx : -1).filter((idx) => idx >= 0);
+        const firstIdx = idIdx >= 0 ? idIdx : fallbackMatches.length === 1 ? fallbackMatches[0] : -1;
         const nextList =
           firstIdx >= 0
             ? existingUsers
@@ -892,8 +897,7 @@ mainAppRoutes.post("/sync", async (c) => {
                       }
                     : item,
                 )
-                .filter((item, idx) => idx === firstIdx || !matchItem(item))
-            : [...existingUsers, u];
+            : fallbackMatches.length > 1 ? existingUsers : [...existingUsers, u];
         await writeBackendKv(client, "pa_managed_users_v1", nextList, now);
       }
     } else if (kind === "users-replace" && Array.isArray(body.users)) {

@@ -16,6 +16,9 @@ import { loadWorkflowRecords, normalizeEmployeeId } from "../pages/shared/apprai
 import { DualScrollTableContainer } from "./DualScrollTableContainer";
 import { KpiMonthlyTargetDrawer, KpiTargetText } from "./KpiMonthlyTargetDrawer";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
+import { ApproverFlowTags } from "./ApproverFlowTags";
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import { EmbeddedPdfPreview, EvidenceViewerModal, triggerReliableFileDownload } from "./EvidenceViewerModal";
 import {
   buildEmployeeIdMatchSet,
@@ -298,6 +301,12 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
         </div>
       </div>
 
+      <div className="border-b border-slate-100 bg-white px-4 py-2 sm:px-8">
+        <ApproverFlowTags
+          ap1={{ name: ap1DisplayName, status: wfRec?.decisions.approver1?.status || (ownerUser && fourStepProfile && !fourStepProfile.orderedStages.includes("approver1") ? "Tidak berlaku" : undefined), pending: !readOnly && !isAlreadyProcessed && workflowStage === "approver1" && (!ownerUser || !fourStepProfile || fourStepProfile.orderedStages.includes("approver1")) }}
+          ap2={{ name: ap2DisplayName, status: wfRec?.decisions.approver2?.status || (ownerUser && fourStepProfile && !fourStepProfile.orderedStages.includes("approver2") ? "Tidak berlaku" : undefined), pending: !readOnly && !isAlreadyProcessed && workflowStage === "approver2" && (!ownerUser || !fourStepProfile || fourStepProfile.orderedStages.includes("approver2")) }}
+        />
+      </div>
       {/* ── Content area ────────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto px-8 py-6">
         <div className="flex flex-col gap-5">
@@ -314,7 +323,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                       <span>{rev.role} — {rev.approverName}</span>
                       <span className="text-[10px] text-gray-400">{rev.date}</span>
                     </div>
-                    <p className="mt-0.5 whitespace-pre-wrap break-words text-gray-700">{rev.note}</p>
+                    <p className="mt-0.5 whitespace-pre-wrap break-words text-gray-700"><RevisionNoteText value={rev.note} /></p>
                   </div>
                 ))}
               </div>
@@ -341,7 +350,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   </div>
                   <div className="p-4">
                     <p className="text-xs text-gray-800 bg-white border border-blue-100 rounded-xl px-4 py-3">
-                      {prevA1Note || <span className="italic text-gray-400">Tidak ada catatan dari Approver 1.</span>}
+                      {prevA1Note ? <RevisionNoteText value={prevA1Note} /> : <span className="italic text-gray-400">Tidak ada catatan dari Approver 1.</span>}
                     </p>
                   </div>
                 </div>
@@ -358,7 +367,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   </div>
                   <div className="p-4">
                     <p className="text-xs text-gray-800 bg-white border border-purple-100 rounded-xl px-4 py-3">
-                      {prevA2Note || <span className="italic text-gray-400">Tidak ada catatan dari Approver 2.</span>}
+                      {prevA2Note ? <RevisionNoteText value={prevA2Note} /> : <span className="italic text-gray-400">Tidak ada catatan dari Approver 2.</span>}
                     </p>
                   </div>
                 </div>
@@ -376,12 +385,12 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                   <div className="p-4">
                     {readOnly || isAlreadyProcessed ? (
                       <p className="text-xs text-gray-800 bg-indigo-50/40 border border-indigo-100 rounded-xl px-4 py-3">
-                        {approverComment || <span className="italic text-gray-400">Tidak ada catatan.</span>}
+                        {approverComment ? <RevisionNoteText value={approverComment} /> : <span className="italic text-gray-400">Tidak ada catatan.</span>}
                       </p>
                     ) : (
                       <textarea
                         rows={3}
-                        value={approverComment}
+                        value={revisionNotePlainText(approverComment)}
                         onChange={(e) => setApproverComment(e.target.value)}
                         placeholder="Tambahkan komentar atau catatan untuk pengajuan ini..."
                         className={`w-full text-xs border-2 rounded-xl px-3.5 py-2.5 outline-none resize-none text-gray-700 ${commentMissing ? "border-rose-200 focus:border-rose-400" : "border-indigo-100 focus:border-indigo-400"}`}
@@ -400,7 +409,7 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
 
       {/* ── Action area ─────────────────────────────────────────────────────── */}
       {!readOnly && !isAlreadyProcessed && (
-        <div className="sticky bottom-0 bg-white border-t border-gray-200 px-8 py-4 shrink-0">
+        <div className="sticky bottom-0 max-h-[90vh] overflow-y-auto bg-white border-t border-gray-200 px-4 py-4 sm:px-8 shrink-0">
           <div>
             {!showRevision ? (
               <div className="flex gap-3 justify-end">
@@ -422,24 +431,24 @@ export function SettingApprovalDrawer({ row, onClose, onApprove, onRevision, rea
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col gap-3 max-w-3xl ml-auto">
+              <div className="flex w-full flex-col gap-3">
                 <RevisionNoteEditor
                   value={revisionNote}
                   onChange={setRevisionNote}
                   placeholder="Describe what needs to be revised..."
                   rows={3}
                 />
-                <div className="flex gap-3">
+                <div className="flex justify-end gap-3">
                   <button
                     onClick={() => setShowRevision(false)}
-                    className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-50 transition-colors"
+                    className="px-5 py-2.5 border border-gray-200 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-50 transition-colors"
                   >
                     Cancel
                   </button>
                   <button
                     onClick={handleRevision}
                     disabled={!hasRevisionText(revisionNote)}
-                    className="flex-1 px-4 py-2.5 bg-orange-500 text-white rounded-xl font-semibold text-sm hover:bg-orange-600 transition-colors disabled:opacity-40"
+                    className="px-5 py-2.5 bg-orange-500 text-white rounded-xl font-semibold text-sm hover:bg-orange-600 transition-colors disabled:opacity-40"
                   >
                     Send Revision Request
                   </button>

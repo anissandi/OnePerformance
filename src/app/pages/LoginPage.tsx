@@ -36,6 +36,7 @@ import {
 } from "../services/supabaseClient";
 import {
   requestOtpFromBackend,
+  getUserSecurityRecord,
   saveUserSecurityRecordAsync,
   updateEmployeeNewPasswordAsync,
   useLoginManagement,
@@ -241,6 +242,11 @@ export function LoginPage() {
     allManaged.find(
       (u) => u.employeeId.toLowerCase() === qLower || (u.regNo ?? "").toLowerCase() === qLower,
     );
+  const passwordRecord = matchedEmployee && qLower && isSameCompanyUnit(matchedEmployee.company, selectedLoc.company)
+    && [matchedEmployee.employeeId, matchedEmployee.regNo || ""].some((id) => id.trim().toLowerCase() === qLower)
+    ? getUserSecurityRecord(matchedEmployee.employeeId, matchedEmployee.regNo, matchedEmployee.company)
+    : null;
+  const useNewPassword = Boolean(passwordRecord?.passwordDigest && !passwordRecord.mustChangePassword);
 
   async function handleSendOtp() {
     if (!employeeId.trim()) return;
@@ -627,7 +633,7 @@ export function LoginPage() {
                   </span>
                   {forgotTooltipOpen && (
                     <div className="absolute bottom-full left-0 mb-2 w-64 rounded-xl bg-[#1A284F] text-white text-[11px] px-3 py-2 shadow-xl z-30">
-                      hubungi PIC Performance Appraisal untuk reset password
+                      Hubungi HR atau tim One Performance untuk reset password
                     </div>
                   )}
                 </div>
@@ -723,7 +729,7 @@ export function LoginPage() {
                     </span>
                     {forgotTooltipOpen && (
                       <div className="absolute bottom-full right-0 mb-2 w-64 rounded-xl bg-[#1A284F] text-white text-[11px] px-3 py-2 shadow-xl z-30">
-                        hubungi PIC Performance Appraisal untuk reset password
+                        Hubungi HR atau tim One Performance untuk reset password
                       </div>
                     )}
                   </div>
@@ -745,6 +751,11 @@ export function LoginPage() {
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {useNewPassword && (
+                  <span className="mt-2 inline-flex rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">
+                    Gunakan password baru Anda
+                  </span>
+                )}
               </div>
               <button
                 type="button"

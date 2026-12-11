@@ -1,5 +1,6 @@
 // @refresh reset
 import React, { useState, useEffect, useMemo } from "react";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { motion } from "motion/react";
 import * as Tabs from "@radix-ui/react-tabs";
@@ -2650,14 +2651,14 @@ function UnitDetail({
           <p className="text-sm text-emerald-800 font-medium">
             HC Awal Tahun (SOY) &amp; Distribusi Proporsi Grade sudah <strong>Approved</strong> oleh{" "}
             {soyApproval.decidedBy}
-            {soyApproval.note ? <> — “{soyApproval.note}”</> : null}.
+            {soyApproval.note ? <> — “<RevisionNoteText value={soyApproval.note} />”</> : null}.
           </p>
         </div>
       ) : !embedded && soyApproval?.status === "Revision" ? (
         <div className="flex items-start gap-3 bg-orange-50 border border-orange-200 rounded-xl px-5 py-3">
           <RotateCcw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <p className="text-sm text-orange-800">
-            <strong>Revisi diminta</strong> oleh {soyApproval.decidedBy}: {soyApproval.note || "-"}. Perbaiki setting lalu submit ulang.
+            <strong>Revisi diminta</strong> oleh {soyApproval.decidedBy}: <RevisionNoteText value={soyApproval.note || "-"} />. Perbaiki setting lalu submit ulang.
           </p>
         </div>
       ) : pageMode === "submitted" ? (
@@ -5084,14 +5085,14 @@ function GroupDetail({
           <p className="text-sm text-emerald-800 font-medium">
             HC Awal Tahun (SOY) &amp; Distribusi Proporsi Grade <strong>{group.name}</strong> sudah <strong>Approved</strong> oleh{" "}
             {soyApproval.decidedBy}
-            {soyApproval.note ? <> — “{soyApproval.note}”</> : null}. Data seluruh Company Units telah terkunci otomatis.
+            {soyApproval.note ? <> — “<RevisionNoteText value={soyApproval.note} />”</> : null}. Data seluruh Company Units telah terkunci otomatis.
           </p>
         </div>
       ) : soyApproval?.status === "Revision" ? (
         <div className="flex items-start gap-3 bg-orange-50 border border-orange-200 rounded-xl px-5 py-3">
           <RotateCcw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <p className="text-sm text-orange-800">
-            <strong>Revisi diminta</strong> oleh {soyApproval.decidedBy}: {soyApproval.note || "-"}. Silakan sesuaikan pengaturan {group.name} lalu klik <strong>Submit</strong> kembali.
+            <strong>Revisi diminta</strong> oleh {soyApproval.decidedBy}: <RevisionNoteText value={soyApproval.note || "-"} />. Silakan sesuaikan pengaturan {group.name} lalu klik <strong>Submit</strong> kembali.
           </p>
         </div>
       ) : isSoyPending ? (

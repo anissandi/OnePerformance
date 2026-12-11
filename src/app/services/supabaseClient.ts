@@ -3295,9 +3295,9 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
         (!kvRegLower || !rawDbByEmp.reg_no || String(rawDbByEmp.reg_no ?? "").trim().toLowerCase() === kvRegLower)
           ? rawDbByEmp
           : undefined;
-      const dbU =
-        (kvUnitLower && kvRegLower ? dbByUnitAndReg.get(`${kvUnitLower}::${kvRegLower}`) : undefined) ??
-        rawDbByEmpSameUnit;
+      const byReg = kvUnitLower && kvRegLower ? dbByUnitAndReg.get(`${kvUnitLower}::${kvRegLower}`) : undefined;
+      const dbU = rawDbByEmpSameUnit ??
+        (byReg && (!empKey || String(byReg.employee_id ?? "").trim().toLowerCase() === empKey) ? byReg : undefined);
       const hasKvAp = kvU.regNoAp1 !== undefined || kvU.regNoAp2 !== undefined;
       const apPair = normalizeDbApproverPair(
         hasKvAp ? kvU.regNoAp1 : dbU?.reg_no_ap1,
@@ -3421,30 +3421,12 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
       };
     });
     const seenIds = new Set(mergedFromKv.map((u) => u.employeeId.toLowerCase()));
-    const seenUnitRegNos = new Set(
-      mergedFromKv
-        .map((u) => {
-          const unit = canonicalizeDbCompanyUnit(u.company).trim().toLowerCase();
-          const reg = String(u.regNo ?? "").trim().toLowerCase();
-          return unit && reg ? `${unit}::${reg}` : "";
-        })
-        .filter(Boolean),
-    );
-    const staleDbOrphanEmpIds: string[] = [];
     const extraDbUsers = isCleanTrial
       ? []
       : users
           .filter((u) => {
             const empLower = String(u.employee_id ?? "").trim().toLowerCase();
-            if (!empLower || seenIds.has(empLower)) return false;
-            const unitLower = canonicalizeDbCompanyUnit(u.company ?? "").trim().toLowerCase();
-            const regLower = String(u.reg_no ?? "").trim().toLowerCase();
-            if (unitLower && regLower && seenUnitRegNos.has(`${unitLower}::${regLower}`)) {
-              // Baris pa_users lama yang tersisa setelah Employee ID diedit pada Reg No & Unit yang sama
-              staleDbOrphanEmpIds.push(String(u.employee_id ?? "").trim());
-              return false;
-            }
-            return true;
+            return Boolean(empLower && !seenIds.has(empLower));
           })
           .map((u, idx) => ({
             ...normalizeDbApproverPair(u.reg_no_ap1, u.reg_no_ap2),
@@ -3522,11 +3504,6 @@ function applyDbUsersToLocal(users: Array<Record<string, unknown>>): Array<Recor
         }
         usedSyncIds.add(cand);
         synced[i] = { ...synced[i], id: cand };
-      }
-    }
-    for (const orphanEmpId of staleDbOrphanEmpIds) {
-      if (orphanEmpId && !seenIds.has(orphanEmpId.toLowerCase())) {
-        void syncToSupabase({ kind: "user-delete", employeeId: orphanEmpId });
       }
     }
     safeSetLocalJson("pa_managed_users_v1", synced);

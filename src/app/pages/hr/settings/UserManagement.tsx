@@ -25,12 +25,12 @@ import {
   loadManagedUsers,
   loadUnitGroupRules,
   normalizeApproverPair,
-  resolveUniqueUserByApproverRef,
   saveManagedUsers,
   saveUnitGroupRules,
   type ManagedUser,
 } from "../../../store/authStore";
 import { DatePickerID } from "../../../components/DatePickerID";
+import { findApproverCandidates, matchingApproverReferences, safeApproverReference, sameApproverEmployeeIdentity } from "../../../utils/approverLookup";
 import { normalizeDateDDMMYYYY } from "../../../utils/dateFormat";
 import { HIERARCHICAL_COMPANY_GROUPS, useAccessManagement } from "./AccessManagement";
 import { loadCalibrationOrgOptions } from "../CalibrationSetting";
@@ -122,6 +122,14 @@ function StatusBadge({ status }: { status: Status }) {
 
 // ─── View Modal ────────────────────────────────────────────────────────────────
 function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
+  const users = loadManagedUsers();
+  const describeApprover = (reference?: string) => {
+    if (!reference) return "Belum ada approver";
+    const matches = matchingApproverReferences(users, reference);
+    if (matches.length !== 1) return matches.length > 1 ? `${reference} — Reg No duplikat, perlu dipilih` : reference;
+    const selected = matches[0];
+    return `${selected.regNo || reference} — ${selected.name}`;
+  };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg mx-4" onClick={e => e.stopPropagation()}>
@@ -148,8 +156,8 @@ function ViewModal({ user, onClose }: { user: User; onClose: () => void }) {
             { label: "Division", value: user.division },
             { label: "Department", value: user.department },
             { label: "Bagian", value: user.bagian || "—" },
-            { label: "Reg No AP1 (Approval 1)", value: user.regNoAp1 || "Belum ada approver" },
-            { label: "Reg No AP2 (Approval 2)", value: user.regNoAp2 || "Belum ada approver" },
+            { label: "Reg No Approval 1", value: describeApprover(user.regNoAp1) },
+            { label: "Reg No Approval 2", value: describeApprover(user.regNoAp2) },
             { label: "Multi-Unit (Cakupan)", value: user.managedUnits?.length ? user.managedUnits.join(", ") : "—" },
             { label: "Multi-Divisi (Tambahan)", value: user.managedDivisions?.length ? user.managedDivisions.join(", ") : "—" },
             { label: "Multi-Departemen (Tambahan)", value: user.managedDepartments?.length ? user.managedDepartments.join(", ") : "—" },
@@ -454,27 +462,19 @@ function EditModal({
   const [formError, setFormError] = useState("");
 
   const allExistingUsers = useMemo(() => loadManagedUsers(), []);
+  type ApproverField = "regNoAp1" | "regNoAp2";
+  const [approverInputs, setApproverInputs] = useState<Record<ApproverField, { input: string; selectedId: string; touched: boolean }>>(() => {
+    const initialize = (field: ApproverField) => {
+      const reference = String(form[field] ?? "").trim();
+      const matches = matchingApproverReferences(allExistingUsers, reference);
+      const selected = matches.length === 1 ? matches[0] : undefined;
+      return { input: selected?.regNo || reference, selectedId: selected?.id || "", touched: false };
+    };
+    return { regNoAp1: initialize("regNoAp1"), regNoAp2: initialize("regNoAp2") };
+  });
   const isTargetOriginalUser = (candidate: User): boolean => {
     if (isNew || !originalUser) return candidate.id === form.id;
-    if (candidate.id === originalUser.id && candidate.company === originalUser.company) return true;
-    const origReg = String(originalUser.regNo ?? "").trim().toLowerCase();
-    if (
-      origReg &&
-      candidate.company === originalUser.company &&
-      String(candidate.regNo ?? "").trim().toLowerCase() === origReg
-    ) {
-      return true;
-    }
-    const origEmp = String(originalUser.employeeId ?? "").trim().toLowerCase();
-    if (
-      origEmp &&
-      candidate.company === originalUser.company &&
-      String(candidate.employeeId ?? "").trim().toLowerCase() === origEmp &&
-      (!origReg || !String(candidate.regNo ?? "").trim())
-    ) {
-      return true;
-    }
-    return false;
+    return candidate.id === originalUser.id && isSameCompanyUnit(candidate.company, originalUser.company);
   };
   const sameUnitDupRegUser = useMemo(() => {
     const effectiveReg = String(form.regNo || form.employeeId || "").trim().toLowerCase();
@@ -589,8 +589,8 @@ function EditModal({
             { label: "Division", key: "division" as keyof User, type: "text" },
             { label: "Department", key: "department" as keyof User, type: "text" },
             { label: "Bagian", key: "bagian" as keyof User, type: "text" },
-            { label: "Reg No AP1 (Approval 1)", key: "regNoAp1" as keyof User, type: "text" },
-            { label: "Reg No AP2 (Approval 2)", key: "regNoAp2" as keyof User, type: "text" },
+            { label: "Reg No Approval 1", key: "regNoAp1" as keyof User, type: "text" },
+            { label: "Reg No Approval 2", key: "regNoAp2" as keyof User, type: "text" },
           ].map(({ label, key, type }) => (
             <div key={key}>
               <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
@@ -614,13 +614,53 @@ function EditModal({
                       ? "border-amber-300 bg-amber-50/30 focus:ring-amber-400"
                       : "border-gray-200 focus:ring-blue-500"
                   }`}
-                  value={(form[key] as string) ?? ""}
+                  value={key === "regNoAp1" || key === "regNoAp2" ? approverInputs[key].input : (form[key] as string) ?? ""}
                   onChange={e => {
                     setFormError("");
+                    if (key === "regNoAp1" || key === "regNoAp2") {
+                      setApproverInputs((prev) => ({ ...prev, [key]: { input: e.target.value, selectedId: "", touched: true } }));
+                    }
                     f(key, e.target.value);
                   }}
                 />
               )}
+              {(key === "regNoAp1" || key === "regNoAp2") && (() => {
+                const state = approverInputs[key];
+                const candidates = findApproverCandidates(allExistingUsers, state.input);
+                const selected = candidates.length === 1 ? candidates[0] : candidates.find((user) => user.id === state.selectedId);
+                const safe = selected ? safeApproverReference(allExistingUsers, selected, state.input) : null;
+                if (!state.input.trim()) return null;
+                return (
+                  <div className="mt-1.5 space-y-1">
+                    {candidates.length > 1 && (
+                      <select
+                        aria-label={`Pilih pemilik ${label}`}
+                        value={state.selectedId}
+                        onChange={(event) => {
+                          setFormError("");
+                          setApproverInputs((prev) => ({ ...prev, [key]: { ...prev[key], selectedId: event.target.value, touched: true } }));
+                        }}
+                        className="w-full rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-gray-800 outline-none focus:ring-2 focus:ring-amber-300"
+                      >
+                        <option value="">Reg No duplikat — pilih pemilik</option>
+                        {candidates.map((candidate) => (
+                          <option key={candidate.id} value={candidate.id}>
+                            {candidate.name} · {candidate.employeeId} · {candidate.company} · {candidate.position || candidate.status}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {selected ? (
+                      <p className={`text-xs ${safe ? "text-emerald-700" : "text-rose-700"}`}>
+                        {selected.name} · ID {selected.employeeId} · {selected.company}
+                        {!safe && " — identitas belum unik; tidak aman dipilih sebagai approver."}
+                      </p>
+                    ) : candidates.length === 0 ? (
+                      <p className="text-xs text-amber-700">Reg No belum ditemukan pada data user.</p>
+                    ) : <p className="text-xs text-amber-700">Pilih pemilik Reg No agar approval tidak salah tujuan.</p>}
+                  </div>
+                );
+              })()}
               {key === "regNo" && sameUnitDupRegUser && (
                 <p className="mt-1 text-[11px] font-medium text-rose-600">
                   Reg No duplikat di {form.company} dengan {sameUnitDupRegUser.name} ({sameUnitDupRegUser.employeeId}). Tidak diizinkan duplikat Reg No dalam 1 unit usaha.
@@ -638,7 +678,7 @@ function EditModal({
                 <div className="mt-1.5 inline-flex items-start gap-1.5 rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-1 text-[11px] font-medium text-amber-800">
                   <AlertTriangle size={12} className="text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    Info: ID Karyawan sama dengan {dupEmpIdPeers.map((p) => `${p.name} (Reg No: ${p.regNo || "—"}, ${p.company})`).join("; ")}. Diizinkan selama Reg No pada unit ini unik.
+                    ID Karyawan sama dengan {dupEmpIdPeers.map((p) => `${p.name} (Reg No: ${p.regNo || "—"}, ${p.company})`).join("; ")}. Selesaikan duplikasi sebelum menyimpan agar data akun lain tidak tertimpa.
                   </span>
                 </div>
               )}
@@ -646,21 +686,21 @@ function EditModal({
           ))}
 
           {(() => {
-            const raw1 = String(form.regNoAp1 ?? "").trim();
-            const raw2 = String(form.regNoAp2 ?? "").trim();
+            const raw1 = approverInputs.regNoAp1.input.trim();
+            const raw2 = approverInputs.regNoAp2.input.trim();
             const pair = normalizeApproverPair(raw1, raw2);
             const singleFilled = (Boolean(raw1) && !raw2) || (!raw1 && Boolean(raw2));
             return (
               <div className="col-span-2">
                 {!pair.hasApprover ? (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-800">
-                    <strong>Belum ada approver:</strong> Reg No AP1 dan Reg No AP2 keduanya kosong.
+                    <strong>Belum ada approver:</strong> Reg No Approval 1 dan Reg No Approval 2 keduanya kosong.
                   </div>
                 ) : singleFilled ? (
                   <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-800">
                     Hanya satu Reg No terisi — otomatis ditetapkan sebagai <strong>Approver 1 &amp; Approver 2 ({pair.regNoAp1})</strong> saat disimpan.
                   </div>
-                ) : pair.regNoAp1.toLowerCase() === pair.regNoAp2.toLowerCase() ? (
+                ) : pair.regNoAp1.toLowerCase() === pair.regNoAp2.toLowerCase() && approverInputs.regNoAp1.selectedId === approverInputs.regNoAp2.selectedId ? (
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-800">
                     Approver 1 &amp; Approver 2 menggunakan Reg No yang sama (<strong>{pair.regNoAp1}</strong>).
                   </div>
@@ -1257,6 +1297,11 @@ function EditModal({
                 setFormError("Employee ID wajib diisi.");
                 return;
               }
+              const currentUsers = loadManagedUsers();
+              if (currentUsers.some((u) => !isTargetOriginalUser(u) && sameApproverEmployeeIdentity(u.employeeId, trimmedEmpId))) {
+                setFormError("Employee ID ini digunakan lebih dari satu akun. Penyimpanan belum aman karena database menggunakan Employee ID sebagai kunci; selesaikan duplikasi sebelum mengubah user ini.");
+                return;
+              }
               const effectiveRegNo = String(form.regNo || trimmedEmpId || "").trim();
               const conflictReg = loadManagedUsers().find(
                 (u) =>
@@ -1348,7 +1393,36 @@ function EditModal({
                 );
                 return;
               }
-              const ap = normalizeApproverPair(form.regNoAp1, form.regNoAp2);
+              const resolveApproverInput = (field: ApproverField): string | null => {
+                const state = approverInputs[field];
+                if (!state.touched) return String(form[field] ?? "");
+                const input = state.input.trim();
+                if (!normalizeApproverPair(input, "").hasApprover) return "";
+                const candidates = findApproverCandidates(currentUsers, input);
+                const selected = candidates.length === 1 ? candidates[0] : candidates.find((u) => u.id === state.selectedId);
+                if (!selected) {
+                  setFormError(candidates.length > 1
+                    ? `Pilih pemilik Reg No Approval ${field === "regNoAp1" ? "1" : "2"} yang duplikat.`
+                    : `Reg No Approval ${field === "regNoAp1" ? "1" : "2"} tidak ditemukan. Periksa data user terlebih dahulu.`);
+                  return null;
+                }
+                const safe = safeApproverReference(currentUsers, selected, input);
+                if (!safe) {
+                  setFormError(`Approver ${selected.name} tidak dapat dipilih dengan aman karena Employee ID atau referensinya juga duplikat. Selesaikan duplikasi identitas terlebih dahulu.`);
+                  return null;
+                }
+                return safe;
+              };
+              let ref1 = resolveApproverInput("regNoAp1");
+              let ref2 = resolveApproverInput("regNoAp2");
+              if (ref1 === null || ref2 === null) return;
+              const matches1 = matchingApproverReferences(currentUsers, ref1);
+              const matches2 = matchingApproverReferences(currentUsers, ref2);
+              if (matches1.length === 1 && matches2.length === 1 && matches1[0].id === matches2[0].id && (approverInputs.regNoAp1.touched || approverInputs.regNoAp2.touched)) {
+                if (approverInputs.regNoAp1.touched && !approverInputs.regNoAp2.touched) ref1 = ref2;
+                else ref2 = ref1;
+              }
+              const ap = normalizeApproverPair(ref1, ref2);
               const cleanEmpStatus = String(form.employeeStatus ?? "").trim();
               onSave({
                 ...form,
@@ -2858,18 +2932,7 @@ export function UserManagementPage() {
 
       const nextList: User[] =
         targetIdx >= 0
-          ? currentList
-              .map((u, idx) => (idx === targetIdx ? finalUpdated : u))
-              .filter((u, idx) => {
-                if (idx === targetIdx) return true;
-                // Bersihkan duplikat lama dari user yang sama pada unit yang sama apabila sebelumnya sempat tercatat ganda
-                if (u.company.trim().toLowerCase() !== origUnit) return true;
-                const uReg = String(u.regNo ?? "").trim().toLowerCase();
-                const uEmp = String(u.employeeId ?? "").trim().toLowerCase();
-                if (origReg && uReg === origReg) return false;
-                if (!origReg && origEmp && uEmp === origEmp) return false;
-                return true;
-              })
+          ? currentList.map((u, idx) => (idx === targetIdx ? finalUpdated : u))
           : [...currentList, finalUpdated];
 
       saveManagedUsers(nextList, finalUpdated, undefined, originalUser);
@@ -3219,16 +3282,8 @@ export function UserManagementPage() {
                 const isUserUnitPwdMode = userUnitCfg.enabledMethods.includes("password");
                 const userSec = getUserSecurityRecord(user.employeeId, user.regNo, user.company);
                 const resolveApproverForRow = (refVal?: string | null): ManagedUser | undefined => {
-                  const clean = String(refVal ?? "").trim();
-                  if (!clean) return undefined;
-                  const cleanLow = clean.toLowerCase();
-                  const sameUnit = users.find(
-                    (cand) =>
-                      isSameCompanyUnit(cand.company, user.company) &&
-                      ((cand.regNo ?? "").trim().toLowerCase() === cleanLow ||
-                        cand.employeeId.trim().toLowerCase() === cleanLow),
-                  );
-                  return sameUnit ?? resolveUniqueUserByApproverRef(users, clean, false);
+                  const matches = matchingApproverReferences(users, String(refVal ?? ""));
+                  return matches.length === 1 ? matches[0] : undefined;
                 };
                 const ap1User = resolveApproverForRow(user.regNoAp1);
                 const ap2User = resolveApproverForRow(user.regNoAp2);

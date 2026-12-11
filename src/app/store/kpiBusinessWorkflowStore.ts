@@ -1,3 +1,4 @@
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import {
   mergeKvMapRecord,
   loadPersistedState,
@@ -738,6 +739,7 @@ export function transitionKpiBusinessWorkflow(params: {
   if (action === "revision") {
     const note = String(revisionNote ?? "").trim();
     if (!note) throw new Error("Catatan revisi wajib diisi.");
+    const plainNote = revisionNotePlainText(note);
     const roleLabel =
       stage === "pending_checker"
         ? "Checker KPI Business"
@@ -765,7 +767,7 @@ export function transitionKpiBusinessWorkflow(params: {
       },
       actor,
       auditAction: "Reject",
-      auditDescription: `${actor.name} requested revision for ${settingScopeKey} (${phase}): ${note}`,
+      auditDescription: `${actor.name} requested revision for ${settingScopeKey} (${phase}): ${plainNote}`,
       submittedSettingItems: settingItems,
     });
     const ownerIds = collectKpiBusinessOwnerRecipientIds(scopeType, scopeName, current, allUsers);
@@ -773,7 +775,7 @@ export function transitionKpiBusinessWorkflow(params: {
       pushEmployeeNotification({
         employeeIds: ownerIds,
         title: `Revisi Diminta pada ${scopeType === "group" ? "KPI (Group)" : `KPI (Unit) — ${scopeName}`}`,
-        summary: `${actor.name} (${roleLabel}) meminta revisi.${note ? ` Catatan: ${note}` : ""}`,
+        summary: `${actor.name} (${roleLabel}) meminta revisi.${plainNote ? ` Catatan: ${plainNote}` : ""}`,
         category: "Approval",
         moduleName: "KPI Business",
         approvalStatus: "Revision",

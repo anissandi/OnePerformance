@@ -51,6 +51,7 @@ import type { StoredMasalahBlock, StoredRCASubmission, StoredRCAActionPlan } fro
 import ExportImportButton from "../../components/ExportImportButton";
 import { DualScrollTableContainer } from "../../components/DualScrollTableContainer";
 import { KpiMonthlyTargetDrawer, KpiTargetText } from "../../components/KpiMonthlyTargetDrawer";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import {
   dispatchTableFullscreen,
   getKpiTableScaleClasses,
@@ -7293,7 +7294,7 @@ function KPIWorkspace({
                         {rec.revisionBy ? ` (${rec.revisionBy})` : ""}:{" "}
                       </span>
                       <span className="whitespace-pre-wrap break-words text-gray-700">
-                        {rec.revisionNote || "Silakan perbaiki dan submit ulang KPI Business Tracking."}
+                        <RevisionNoteText value={rec.revisionNote || "Silakan perbaiki dan submit ulang KPI Business Tracking."} />
                       </span>
                     </div>
                     {rec.revisionDate && (
@@ -7546,7 +7547,7 @@ function KPIWorkspace({
                     <span className="font-semibold text-gray-800">
                       {revRole}{lastRev?.approverName ? ` (${lastRev.approverName})` : ""}:{" "}
                     </span>
-                    <span className="text-gray-700">{lastRev?.note || "Silakan perbaiki dan ajukan kembali Request Edit KPI Tracking."}</span>
+                    <span className="text-gray-700"><RevisionNoteText value={lastRev?.note || "Silakan perbaiki dan ajukan kembali Request Edit KPI Tracking."} /></span>
                   </div>
                   {lastRev?.decidedAt && <span className="text-[10px] text-gray-400 shrink-0">{lastRev.decidedAt}</span>}
                 </div>

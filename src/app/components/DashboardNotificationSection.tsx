@@ -76,6 +76,17 @@ export function DashboardNotificationSection() {
     }
   }, [location.hash, location.search]);
 
+  useEffect(() => {
+    const notificationId = new URLSearchParams(location.search).get("notification");
+    if (!notificationId) return;
+    const index = userNotifications.findIndex((item) => item.id === notificationId);
+    if (index < 0) return;
+    setIsSectionCollapsed(false);
+    setSelectedCategory("ALL");
+    setCurrentPage(Math.floor(index / PAGE_SIZE) + 1);
+    setExpandedIds((prev) => prev.includes(notificationId) ? prev : [...prev, notificationId]);
+  }, [location.key, location.search, userNotifications]);
+
   const filteredList =
     selectedCategory === "ALL"
       ? userNotifications

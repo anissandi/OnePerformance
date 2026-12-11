@@ -6,6 +6,11 @@ import { ROWS, SAMPLE_GOALS } from "../employee/SMARTGoals";
 import type { SmartGoal } from "../employee/SMARTGoals";
 import { SmartGoalsProgressCard } from "../../components/SmartGoalsProgressCard";
 import { RevisionNoteEditor } from "../../components/RevisionNoteEditor";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
+import { ApproverFlowTags } from "../../components/ApproverFlowTags";
+import { isSameCompanyUnit, loadManagedUsers, resolveUniqueUserByApproverRef } from "../../store/authStore";
+import { loadCycleManagementState } from "../../store/cycleStore";
+import { findBestWorkflowRecordForEmployee, loadWorkflowRecords, normalizeEmployeeId } from "../shared/appraisalWorkflowStore";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -609,7 +614,7 @@ function ApproverDecision({
             </div>
 
             {/* Feedback textarea */}
-            <div className="flex flex-col gap-1">
+            <div className="fixed bottom-[76px] right-0 z-[51] flex w-full max-w-4xl flex-col gap-1 border-t border-slate-200 bg-white p-4 shadow-xl">
               <label className="text-[10px] font-bold uppercase tracking-wide text-gray-500">Catatan / Feedback Approver</label>
               <RevisionNoteEditor
                 value={feedback}
@@ -657,7 +662,7 @@ function ApproverDecision({
                   ? "bg-green-50 border-green-200 text-green-800"
                   : "bg-amber-50 border-amber-200 text-amber-800"
               }`}>
-                {submission.approverFeedback || <span className="italic text-gray-400">Tidak ada feedback.</span>}
+                {submission.approverFeedback ? <RevisionNoteText value={submission.approverFeedback} /> : <span className="italic text-gray-400">Tidak ada feedback.</span>}
               </div>
               {submission.reviewedDate && (
                 <p className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1">
@@ -727,6 +732,9 @@ function DetailDrawer({
   const isPending = submission.status === "Pending Review";
   const statusCfg = STATUS_CONFIG[submission.status];
   const StatusIcon = statusCfg.icon;
+  const managedUsers = loadManagedUsers();
+  const owner = managedUsers.find((user) => normalizeEmployeeId(user.employeeId) === normalizeEmployeeId(submission.employeeId) && isSameCompanyUnit(user.company, employeeUnit));
+  const workflow = findBestWorkflowRecordForEmployee(loadWorkflowRecords(), submission.employeeId, "SMART Goals", "measurement", loadCycleManagementState().activeCycleYear);
 
   const handleConfirm = () => {
     if (confirmAction === "approve") onApprove(feedback, score);
@@ -759,6 +767,12 @@ function DetailDrawer({
               <X className="w-4 h-4 text-white" />
             </button>
           </div>
+        </div>
+        <div className="border-b border-slate-100 bg-white px-6 py-2">
+          <ApproverFlowTags
+            ap1={{ name: workflow?.decisions.approver1?.approverName || resolveUniqueUserByApproverRef(managedUsers, owner?.regNoAp1)?.name, status: workflow?.decisions.approver1?.status }}
+            ap2={{ name: workflow?.decisions.approver2?.approverName || resolveUniqueUserByApproverRef(managedUsers, owner?.regNoAp2)?.name, status: workflow?.decisions.approver2?.status }}
+          />
         </div>
 
         {/* ── Drawer body ── */}

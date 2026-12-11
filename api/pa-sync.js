@@ -1112,13 +1112,13 @@ export default async function handler(req, res) {
                 if ((!nextRegLow || !itReg) && sameEmpServer(it.employeeId, nextEmpId) && itUnit === targetUnit) return true;
                 return false;
               };
-              const firstIdx = existingList.findIndex(matchFn);
+              const idIdx = targetId ? existingList.findIndex((it) => String(it?.id ?? "").trim() === targetId && canonicalizeUnitName(it?.company ?? "").toLowerCase() === origUnit) : -1;
+              const fallbackMatches = existingList.map((it, idx) => matchFn(it) ? idx : -1).filter((idx) => idx >= 0);
+              const firstIdx = idIdx >= 0 ? idIdx : fallbackMatches.length === 1 ? fallbackMatches[0] : -1;
               const nextList =
                 firstIdx >= 0
-                  ? existingList
-                      .map((it, idx) => (idx === firstIdx ? { ...it, ...u, id: String(u.id || it.id || "") } : it))
-                      .filter((it, idx) => idx === firstIdx || !matchFn(it))
-                  : [...existingList, u];
+                  ? existingList.map((it, idx) => (idx === firstIdx ? { ...it, ...u, id: String(u.id || it.id || "") } : it))
+                  : fallbackMatches.length > 1 ? existingList : [...existingList, u];
               await pgRest(cfg, "pa_kv_state?on_conflict=state_key", {
                 method: "POST",
                 headers: { Prefer: "resolution=merge-duplicates,return=minimal" },

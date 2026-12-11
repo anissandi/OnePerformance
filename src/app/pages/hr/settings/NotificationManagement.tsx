@@ -445,6 +445,7 @@ export function NotificationManagementPage() {
       .filter(Boolean);
 
     broadcastNotification({
+      origin: "broadcast",
       title: bcTitle.trim(),
       summary: paragraphs[0] || bcTitle.trim(),
       body: paragraphs.length > 0 ? paragraphs : [bcTitle.trim()],

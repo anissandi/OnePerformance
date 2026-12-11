@@ -1,6 +1,7 @@
 import { resolveGradeColorHex, resolveGradeForScore } from "./scoringWeightStore";
 // @refresh reset
 import { getKpiMonthVisuals, lastFullyApprovedMonth, monthNameId } from "../../components/KpiMonthlyApprovalBar";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useRouteTab } from "../../utils/useRouteTab";
 import {
@@ -1567,7 +1568,7 @@ export function ViewProfile() {
                         <span className="text-[10px] text-gray-400">{note.date}</span>
                       </div>
                     </div>
-                    <p className="text-xs text-gray-700 leading-relaxed">{note.note}</p>
+                    <p className="text-xs text-gray-700 leading-relaxed whitespace-pre-wrap"><RevisionNoteText value={note.note} /></p>
                   </div>
                 ))}
               </div>

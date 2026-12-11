@@ -1,5 +1,6 @@
 // @refresh reset
 import { useEffect, useMemo, useState } from "react"
+import { RevisionNoteText } from "../../components/RevisionNoteText"
 import { useRouteTab } from "../../utils/useRouteTab"
 import {
   Building2,
@@ -1737,7 +1738,7 @@ function OwnerResultSection({
         {status === "Revision" && lastRevision && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
             <p className="font-semibold">Note Revisi · {lastRevision.approverName} ({lastRevision.date})</p>
-            <p className="mt-1 whitespace-pre-wrap">{lastRevision.note}</p>
+            <p className="mt-1 whitespace-pre-wrap"><RevisionNoteText value={lastRevision.note} /></p>
           </div>
         )}
         {(workflow.ownerResultHistory ?? []).filter((h) => h.status === "Approved" && h.note).map((h, i) => (
@@ -1745,7 +1746,7 @@ function OwnerResultSection({
             <p className="font-semibold">
               Komentar Approval {h.role === "approver1" ? "Approver 1" : "Approver 2"} · {h.approverName} ({h.date})
             </p>
-            <p className="mt-1 whitespace-pre-wrap">{h.note}</p>
+            <p className="mt-1 whitespace-pre-wrap"><RevisionNoteText value={h.note} /></p>
           </div>
         ))}
         {results.map((r, idx) => (

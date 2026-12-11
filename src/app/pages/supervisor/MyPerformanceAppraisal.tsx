@@ -1,4 +1,5 @@
 import { resolveGradeForScore } from "../shared/scoringWeightStore";
+import { RevisionNoteText } from "../../components/RevisionNoteText";
 // @refresh reset
 import { useAppraisalRevision } from "../shared/useAppraisalRevision";
 import { getAvailableAppraisalYears, loadCycleManagementState, loadEmployeeCycleArchive } from "../../store/cycleStore";
@@ -1634,13 +1635,13 @@ function ProjectOutsideTab() {
             <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700 mb-1">
               Catatan Approver 1 {wfProj?.decisions.approver1?.approverName ? `(${wfProj.decisions.approver1.approverName})` : ""}
             </p>
-            <p className="text-gray-700">{a1Comment || <span className="italic text-gray-400">Belum ada catatan</span>}</p>
+            <p className="text-gray-700">{a1Comment ? <RevisionNoteText value={a1Comment} /> : <span className="italic text-gray-400">Belum ada catatan</span>}</p>
           </div>
           <div className="bg-white rounded-xl border border-purple-100 p-3">
             <p className="text-[10px] font-bold uppercase tracking-wider text-purple-700 mb-1">
               Catatan Approver 2 {wfProj?.decisions.approver2?.approverName ? `(${wfProj.decisions.approver2.approverName})` : ""}
             </p>
-            <p className="text-gray-700">{a2Comment || <span className="italic text-gray-400">Belum ada catatan</span>}</p>
+            <p className="text-gray-700">{a2Comment ? <RevisionNoteText value={a2Comment} /> : <span className="italic text-gray-400">Belum ada catatan</span>}</p>
           </div>
         </div>
       )}

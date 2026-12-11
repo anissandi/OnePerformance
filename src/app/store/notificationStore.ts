@@ -126,6 +126,8 @@ export interface NotificationAttachment {
 
 export interface AppNotificationItem {
   id: string;
+  /** Explicit source for new broadcasts; absent on legacy and system notifications. */
+  origin?: "broadcast" | "system";
   title: string;
   summary: string;
   body: string[];

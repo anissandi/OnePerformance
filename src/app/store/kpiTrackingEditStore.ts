@@ -1,3 +1,4 @@
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import {
   canCheckerHandleCompanyUnit,
   canUserValidateHrIcf,
@@ -650,7 +651,7 @@ export function reviseKpiTrackingEditRequest(
   pushEmployeeNotification({
     employeeIds: [req.employeeId],
     title: `Revisi Request Edit KPI Tracking (${roleLabel})`,
-    summary: `Pengajuan Request Edit KPI Tracking Anda untuk bulan ${req.monthLabels.join(", ")} dikembalikan untuk revisi oleh ${roleLabel} (${actor.name}).${note?.trim() ? ` Catatan Revisi: ${note.trim()}` : ""}`,
+    summary: `Pengajuan Request Edit KPI Tracking Anda untuk bulan ${req.monthLabels.join(", ")} dikembalikan untuk revisi oleh ${roleLabel} (${actor.name}).${note?.trim() ? ` Catatan Revisi: ${revisionNotePlainText(note.trim())}` : ""}`,
     category: "Approval",
     moduleName: "KPI",
     approvalStatus: "Revision",

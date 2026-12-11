@@ -14,6 +14,10 @@ import { toast } from "sonner"
 import * as Dialog from "@radix-ui/react-dialog"
 import * as Tabs from "@radix-ui/react-tabs"
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor"
+import { RevisionNoteText } from "./RevisionNoteText"
+import { ApproverFlowTags } from "./ApproverFlowTags"
+import { isSameCompanyUnit, loadManagedUsers, resolveUniqueUserByApproverRef } from "../store/authStore"
+import { normalizeEmployeeId } from "../pages/shared/appraisalWorkflowStore"
 import { Calendar } from "./ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover"
 import type { ApprovalRow, ReviewerRole } from "./ReviewDrawer"
@@ -567,6 +571,15 @@ export function FeedbackApprovalDrawer({
   )
   const otherRole = reviewerRole === "approver1" ? "approver2" : "approver1"
   const lockedRowsToDisplay = locked && existingFollowUps?.length ? existingFollowUps : [followUpItem]
+  const users = loadManagedUsers()
+  const owner = users.find((user) => normalizeEmployeeId(user.employeeId) === normalizeEmployeeId(row.employeeId) && isSameCompanyUnit(user.company, row.companyUnit))
+  const feedbackStage = (role: ReviewerRole) => ({
+    name: submission?.ownerResultDecisions?.[role]?.approverName || submission?.followUpMeta?.[role]?.approverName || resolveUniqueUserByApproverRef(users, role === "approver1" ? owner?.regNoAp1 : owner?.regNoAp2)?.name,
+    status: submission?.ownerResultStatus === "Submitted" || submission?.ownerResultStatus === "Revision" || submission?.ownerResultStatus === "Approved"
+      ? submission?.ownerResultDecisions?.[role]?.status
+      : submission?.followUps[role]?.length ? "Selesai" : undefined,
+    pending: !readOnly && effectiveRole === role && (canDecideOwnerResult || !locked),
+  })
 
   return (
     <Dialog.Root
@@ -594,6 +607,9 @@ export function FeedbackApprovalDrawer({
               <X className="h-5 w-5" />
             </Dialog.Close>
           </header>
+          <div className="border-b border-slate-100 bg-white px-4 py-2 sm:px-8">
+            <ApproverFlowTags ap1={feedbackStage("approver1")} ap2={feedbackStage("approver2")} />
+          </div>
           <div className="mx-auto max-w-[1440px] space-y-6 px-4 py-6 sm:px-8">
             <p className="rounded-xl border border-sky-200 bg-sky-50/80 p-4 text-sm text-sky-900">
               Seluruh feedback anonim dan Summary / Catatan Penerima telah dirangkum dalam <strong>Tabel Summary Gabungan</strong> di bawah ini (terpisah antara kategori <strong>Positif</strong> dan <strong>Negatif</strong>). Berdasarkan tabel summary tersebut, berikan <strong>1 Tindak Lanjut Feedback</strong> terpadu untuk keseluruhan feedback.
@@ -1017,11 +1033,11 @@ export function FeedbackApprovalDrawer({
                             {h.status === "Approved" ? "Approved" : "Revisi"} · {h.role === "approver1" ? "Approver 1" : "Approver 2"} ·{" "}
                             {h.approverName} ({h.date})
                           </strong>
-                          {h.note ? ` — ${h.note}` : ""}
+                          {h.note && <> — <RevisionNoteText value={h.note} /></>}
                         </p>
                       ))}
                       {canDecideOwnerResult && (
-                        <div className="space-y-3 rounded-xl border border-gray-200 p-4">
+                        <div className="fixed inset-x-0 bottom-0 z-[55] max-h-[90vh] space-y-3 overflow-y-auto border-t border-gray-200 bg-white p-4 shadow-2xl sm:px-8">
                           <div className="block text-sm font-medium text-gray-700">
                             Komentar Approval / Note Revisi
                             <div className="mt-2">

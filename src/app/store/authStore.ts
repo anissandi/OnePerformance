@@ -2281,74 +2281,15 @@ export function markSessionAwayFromPaPage(now = Date.now()): void {
   safeSetLocalJson(AUTH_SESSION_KEY, { ...session, awayStartedAt: now });
 }
 
-const _cleanedRegNoDupSignatures = new Set<string>();
 
-/**
- * Memastikan tidak ada user dengan Reg No yang duplikat dalam 1 Unit Usaha yang sama.
- * Jika ditemukan duplikat Reg No pada Unit Usaha yang sama, salah satu dihapus otomatis
- * (mempertahankan akun yang sedang aktif / paling lengkap).
- */
+/** Pertahankan semua akun lama dan pastikan identitas UI tetap unik tanpa menghapus data. */
 export function deduplicateUsersByUnitAndRegNo(
   users: ManagedUser[],
   preferredKeepId?: string,
 ): { unique: ManagedUser[]; removedDuplicates: ManagedUser[] } {
-  let activeEmpLower = "";
-  try {
-    const rawActive = safeGetLocalRaw(ACTIVE_USER_KEY);
-    if (rawActive) {
-      activeEmpLower = String((JSON.parse(rawActive) as { employeeId?: string })?.employeeId ?? "")
-        .trim()
-        .toLowerCase();
-    }
-  } catch {
-    activeEmpLower = "";
-  }
-  const scoreUser = (u: ManagedUser): number => {
-    let s = 0;
-    if (preferredKeepId && u.id === preferredKeepId) s += 1000;
-    if (activeEmpLower && u.employeeId.trim().toLowerCase() === activeEmpLower) s += 500;
-    if (u.status === "Active") s += 100;
-    if (u.lastLogin) s += 20;
-    if (u.role) s += 10;
-    if (u.email) s += 5;
-    if (u.position && u.position !== "-") s += 5;
-    return s;
-  };
-
-  const byUnitReg = new Map<string, number>();
-  const unique: ManagedUser[] = [];
+  // Legacy duplicate identities may represent distinct accounts; never discard them automatically.
+  const unique: ManagedUser[] = users.map(normalizeManagedUserUnits);
   const removedDuplicates: ManagedUser[] = [];
-
-  for (const rawUser of users) {
-    const u = normalizeManagedUserUnits(rawUser);
-    const regClean = String(u.regNo ?? "").trim().toLowerCase();
-    const unitClean = canonicalizeCompanyUnitName(u.company).trim().toLowerCase();
-    if (!regClean || !unitClean) {
-      unique.push(u);
-      continue;
-    }
-    const key = `${unitClean}::${regClean}`;
-    const existingIdx = byUnitReg.get(key);
-    if (existingIdx === undefined) {
-      byUnitReg.set(key, unique.length);
-      unique.push(u);
-    } else {
-      const existing = unique[existingIdx];
-      if (
-        (u.allowDuplicateInUnit || existing.allowDuplicateInUnit) &&
-        u.id !== existing.id
-      ) {
-        unique.push(u);
-        continue;
-      }
-      if (scoreUser(u) > scoreUser(existing)) {
-        removedDuplicates.push(existing);
-        unique[existingIdx] = u;
-      } else {
-        removedDuplicates.push(u);
-      }
-    }
-  }
 
   // Pastikan setiap user memiliki id unik non-kosong agar operasi Edit User di tabel tidak pernah menabrak id lain
   const usedIds = new Set<string>();
@@ -2397,22 +2338,7 @@ export function loadManagedUsers(): ManagedUser[] {
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_MANAGED_USERS;
-    const { unique, removedDuplicates } = deduplicateUsersByUnitAndRegNo(parsed as ManagedUser[]);
-    if (removedDuplicates.length > 0) {
-      const sig = removedDuplicates.map((d) => `${d.company}:${d.regNo}:${d.employeeId}`).join("|");
-      safeSetLocalJson(USERS_KEY, unique);
-      if (!_cleanedRegNoDupSignatures.has(sig)) {
-        _cleanedRegNoDupSignatures.add(sig);
-        savePersistedState(USERS_KEY, unique);
-        const keptEmpIds = new Set(unique.map((u) => u.employeeId.trim().toLowerCase()));
-        for (const dup of removedDuplicates) {
-          if (dup.employeeId && !keptEmpIds.has(dup.employeeId.trim().toLowerCase())) {
-            void syncToSupabase({ kind: "user-delete", employeeId: dup.employeeId });
-          }
-        }
-        void syncToSupabase({ kind: "users-batch", users: unique });
-      }
-    }
+    const { unique } = deduplicateUsersByUnitAndRegNo(parsed as ManagedUser[]);
     const finalRaw = safeGetLocalRaw(USERS_KEY);
     _cachedManagedUsersRaw = finalRaw;
     _cachedManagedUsersActiveRaw = activeRaw;
@@ -2467,21 +2393,7 @@ export function saveManagedUsers(
     const prevEmpTrimmed = previousUser ? String(previousUser.employeeId ?? "").trim() : "";
     const prevEmpLower = prevEmpTrimmed.toLowerCase();
 
-    // Jika ini adalah operasi Edit User (previousUser tersedia), pastikan entri lama dari user yang sama tidak tertinggal ganda
-    if (normalizedChanged && previousUser) {
-      users = users.filter((u) => {
-        if (u.id === normalizedChanged.id) return true;
-        const uUnit = canonicalizeCompanyUnitName(u.company).trim().toLowerCase();
-        if (uUnit !== prevUnitCanon) return true;
-        const uReg = String(u.regNo ?? "").trim().toLowerCase();
-        const uEmp = String(u.employeeId ?? "").trim().toLowerCase();
-        if (prevRegLower && uReg === prevRegLower) return false;
-        if (!prevRegLower && prevEmpLower && uEmp === prevEmpLower) return false;
-        return true;
-      });
-    }
-
-    const { unique, removedDuplicates } = deduplicateUsersByUnitAndRegNo(users, normalizedChanged?.id);
+    const { unique } = deduplicateUsersByUnitAndRegNo(users, normalizedChanged?.id);
     users = unique;
     changedUser = normalizedChanged;
     savePersistedState(USERS_KEY, users);
@@ -2551,14 +2463,6 @@ export function saveManagedUsers(
       }
     }
 
-    if (removedDuplicates.length > 0) {
-      const keptEmpIds = new Set(users.map((u) => u.employeeId.trim().toLowerCase()));
-      for (const dup of removedDuplicates) {
-        if (dup.employeeId && !keptEmpIds.has(dup.employeeId.trim().toLowerCase())) {
-          void syncToSupabase({ kind: "user-delete", employeeId: dup.employeeId });
-        }
-      }
-    }
     window.dispatchEvent(new Event("pa-auth-updated"));
     if (changedUser) {
       void syncToSupabase({

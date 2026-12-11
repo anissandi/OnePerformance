@@ -1237,8 +1237,9 @@ export function DelegationTable({ mode = "settings" }: { mode?: "settings" | "ap
                       type="button"
                       disabled={!d.active && !canStart}
                       title={d.active ? "Hentikan delegasi (Stop)" : canStart ? "Mulai delegasi (Start)" : "Pilih Delegasi Kepada & aktifkan minimal 1 tag modul"}
+                      aria-label={d.active ? "Hentikan delegasi" : "Mulai delegasi"}
                       onClick={() => update(u, { active: !d.active }, d.active ? "Stop delegation" : "Start delegation")}
-                      className={`rounded-lg p-1.5 disabled:opacity-30 ${d.active ? "text-rose-600 hover:bg-rose-50" : "text-emerald-600 hover:bg-emerald-50"}`}
+                      className={`rounded-lg border p-1.5 transition-colors disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 ${d.active ? "border-transparent text-rose-600 hover:bg-rose-50" : "border-emerald-200 bg-emerald-100 text-emerald-700 hover:bg-emerald-200"}`}
                     >
                       {d.active ? <Ban className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
                     </button>

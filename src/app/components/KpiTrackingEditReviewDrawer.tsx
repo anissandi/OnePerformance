@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import type { ApprovalRow } from "./ReviewDrawer";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
+import { ApproverFlowTags } from "./ApproverFlowTags";
 import {
   getStageDisplayLabel,
   loadKpiTrackingEditRequests,
@@ -176,6 +178,10 @@ export function KpiTrackingEditReviewDrawer({
             </div>
           </div>
 
+          {chain && <ApproverFlowTags
+            ap1={{ name: chain.steps.find((step) => step.stage === "approver1")?.name, status: stageStepStatus("approver1").badge }}
+            ap2={{ name: chain.steps.find((step) => step.stage === "approver2")?.name, status: stageStepStatus("approver2").badge }}
+          />}
           {/* 4-Stage Approval Progress */}
           {chain && (
             <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-2xs space-y-3">
@@ -308,7 +314,7 @@ export function KpiTrackingEditReviewDrawer({
                             ? "Alasan Tolak Permintaan:"
                             : "Catatan:"}
                         </span>{" "}
-                        {d.note}
+                        <RevisionNoteText value={d.note} />
                       </p>
                     )}
                   </div>
@@ -435,8 +441,8 @@ export function KpiTrackingEditReviewDrawer({
 
         {/* 2. Popup Revision Request (Khusus Checker & Validator — input Catatan Revisi) */}
         {revisionPopupOpen && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4" onClick={() => setRevisionPopupOpen(false)}>
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
+          <div className="absolute inset-x-0 bottom-0 z-[60] max-h-[90vh] overflow-y-auto border-t border-slate-200 bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="w-full">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-11 h-11 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
                   <RotateCcw className="w-5 h-5 text-orange-600" />
@@ -458,11 +464,11 @@ export function KpiTrackingEditReviewDrawer({
                   placeholder="Tuliskan catatan revisi untuk karyawan..."
                 />
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setRevisionPopupOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-semibold text-gray-600 hover:bg-gray-50"
+                  className="px-5 py-2.5 rounded-xl border border-gray-200 text-sm font-semibold text-gray-600 hover:bg-gray-50"
                 >
                   Batal
                 </button>
@@ -475,7 +481,7 @@ export function KpiTrackingEditReviewDrawer({
                     setRevisionPopupOpen(false);
                     onRevision(note);
                   }}
-                  className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                  className="px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                 >
                   Kirim Revisi
                 </button>

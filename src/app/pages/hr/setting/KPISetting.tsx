@@ -15,6 +15,7 @@ import {
 import { EvidenceViewerModal } from "../../../components/EvidenceViewerModal";
 import { KPITableView } from "../../../components/KPITableView";
 import { RevisionNoteEditor, hasRevisionText } from "../../../components/RevisionNoteEditor";
+import { ApproverFlowTags } from "../../../components/ApproverFlowTags";
 import { KpiMonthlyTargetDrawer, KpiTargetText } from "../../../components/KpiMonthlyTargetDrawer";
 import { pushEmployeeNotification } from "../../../store/notificationStore";
 import { DualScrollTableContainer } from "../../../components/DualScrollTableContainer";
@@ -283,8 +284,8 @@ function SuccessModal({ message, onClose }: { message: string; onClose: () => vo
 function RevisionModal({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: (note: string) => void }) {
   const [note, setNote] = useState("");
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="bg-white rounded-2xl shadow-xl p-8 max-w-sm w-full mx-4">
+    <div className="fixed inset-x-0 bottom-0 z-50 max-h-[90vh] overflow-y-auto border-t border-slate-200 bg-white p-4 shadow-2xl sm:px-8">
+      <div className="w-full">
         <h3 className="font-bold text-gray-900 text-lg mb-1">Request Revision</h3>
         <p className="text-gray-500 text-sm mb-4">Describe what needs to be revised for this KPI setting.</p>
         <RevisionNoteEditor
@@ -942,6 +943,7 @@ export function HRSettingKPIPage() {
   const scopeType = kpiTab === "group" ? "group" : "unit";
   const scopeName = kpiTab === "group" ? selectedGroup : companyUnit;
   const workflowStage = resolveEffectiveKpiBusinessStage(scopeType, scopeName, currentScopeStatus);
+  const unitApprovers = kpiTab === "gm" ? resolveKpiUnitApproverChain(companyUnit, currentScopeStatus) : null;
   const approvalStatus: ApprovalStatus =
     workflowStage === "validated"
       ? "approved"
@@ -1430,6 +1432,10 @@ export function HRSettingKPIPage() {
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap">
             {statusBadge()}
+            <ApproverFlowTags
+              ap1={{ name: currentScopeStatus?.ap1ApprovedBy || unitApprovers?.ap1User?.name, status: currentScopeStatus?.ap1Approved ? "Approved" : undefined, pending: workflowStage === "pending_ap1" }}
+              ap2={{ name: currentScopeStatus?.ap2ApprovedBy || unitApprovers?.ap2User?.name, status: currentScopeStatus?.ap2Approved ? "Approved" : undefined, pending: workflowStage === "pending_ap2" }}
+            />
             <div className="flex items-center gap-2 px-3 py-1.5 bg-[#1A284F]/5 rounded-lg">
               <span className="text-xs font-bold text-[#1A284F]">Total KPI:</span>
               <span className="text-sm font-bold text-[#1A284F]">

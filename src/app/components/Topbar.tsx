@@ -385,12 +385,14 @@ export function Topbar({
   const bellRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
 
-  const handleSeeAllNotifications = () => {
+  const handleSeeAllNotifications = (notificationId?: string) => {
     setBellOpen(false);
     const validPortal = ["hr", "supervisor", "employee", "bod"].includes(role)
       ? role
       : "supervisor";
-    const targetPath = `/${validPortal}/dashboard/my?section=notifications#notification-section`;
+    const params = new URLSearchParams({ section: "notifications" });
+    if (notificationId) params.set("notification", notificationId);
+    const targetPath = `/${validPortal}/dashboard/my?${params.toString()}#notification-section`;
     navigate(targetPath);
     setTimeout(() => {
       const el = document.getElementById("notification-section");
@@ -510,9 +512,14 @@ export function Topbar({
                     return (
                       <div
                         key={n.id}
-                        onClick={() => markAsRead(n.id)}
+                        onClick={() => {
+                          markAsRead(n.id);
+                          if (n.origin === "broadcast") handleSeeAllNotifications(n.id);
+                        }}
                         className={`relative flex flex-col gap-1.5 px-4 py-3.5 border-b border-gray-100 cursor-pointer transition-colors ${
-                          n.isRead ? "bg-white hover:bg-gray-50/70" : "bg-amber-50/75 hover:bg-amber-100/60"
+                          n.origin === "broadcast"
+                            ? n.isRead ? "bg-sky-50/60 hover:bg-sky-100/60" : "bg-sky-100/75 hover:bg-sky-100"
+                            : n.isRead ? "bg-white hover:bg-gray-50/70" : "bg-amber-50/75 hover:bg-amber-100/60"
                         }`}
                       >
                         {!n.isRead && (
@@ -536,6 +543,7 @@ export function Topbar({
                           <span className={`px-1.5 py-0.5 rounded font-semibold ${catMeta.badgeBg} ${catMeta.badgeText}`}>
                             {catMeta.label}
                           </span>
+                          {n.origin === "broadcast" && <span className="rounded bg-sky-100 px-1.5 py-0.5 font-semibold text-sky-800">Broadcast</span>}
                           <span className="flex items-center gap-1">
                             <Clock className="w-3 h-3" />
                             {formatNotifTime(n.createdAt)}
@@ -545,17 +553,17 @@ export function Topbar({
                         <p className="text-xs text-gray-600 leading-relaxed pl-1 line-clamp-2">
                           {n.summary || n.body[0]}
                         </p>
-                        {resolvedRoute && (
+                        {(resolvedRoute || n.origin === "broadcast") && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               markAsRead(n.id);
-                              setBellOpen(false);
-                              navigate(resolvedRoute);
+                              if (n.origin === "broadcast") handleSeeAllNotifications(n.id);
+                              else if (resolvedRoute) { setBellOpen(false); navigate(resolvedRoute); }
                             }}
                             className="self-start flex items-center gap-1.5 mt-1 px-2.5 py-1 rounded-lg bg-[#1A284F] text-white text-[10px] font-bold hover:bg-[#131d3b] transition-colors"
                           >
-                            {n.ctaLabel || t("Open")}
+                            {n.origin === "broadcast" ? "Lihat Notifikasi" : n.ctaLabel || t("Open")}
                             <ArrowRight className="w-3 h-3" />
                           </button>
                         )}
@@ -569,7 +577,7 @@ export function Topbar({
               <div className="p-2.5 bg-gray-50/80 border-t border-gray-100">
                 <button
                   type="button"
-                  onClick={handleSeeAllNotifications}
+                  onClick={() => handleSeeAllNotifications()}
                   className="w-full py-2 px-3 rounded-xl bg-[#1A284F] hover:bg-[#131d3b] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   {t("See all notifications")}

@@ -82,6 +82,7 @@ import {
 } from "../../../store/kpiBusinessWorkflowStore";
 import { ModuleApprovalStatusBar } from "../../../components/ModuleApprovalStatusBar";
 import { KpiMonthlyTargetDrawer, KpiTargetText } from "../../../components/KpiMonthlyTargetDrawer";
+import { RevisionNoteText } from "../../../components/RevisionNoteText";
 import { ApproverNotesHistory } from "../../../components/ApproverNotesHistory";
 import { formatTodayDDMMYYYY } from "../../../utils/dateFormat";
 import { AlertCircle, Eye, Send, CheckCircle2, Edit3, Plus, Trash2, X, FileEdit, UserCircle2, Paperclip, Lock, Layers, Download, FileSpreadsheet, FileText, ArrowUp, ArrowDown, RotateCcw, Search } from "lucide-react";
@@ -12197,7 +12198,7 @@ function KPISection({ initialItems, isPersonal, isCorporate, hideCascading, divi
                   {revTypeLabel}{corpSt.revisionBy ? ` (${corpSt.revisionBy})` : ""}:{" "}
                 </span>
                 <span className="whitespace-pre-wrap break-words text-gray-700">
-                  {corpSt.revisionNote || "Perlu perbaikan sesuai arahan approver."}
+                  <RevisionNoteText value={corpSt.revisionNote || "Perlu perbaikan sesuai arahan approver."} />
                 </span>
               </div>
               {corpSt.revisionDate && (

@@ -153,6 +153,18 @@ const setActive = (u) => {
   globalThis.window.dispatchEvent(new Event("pa-auth-updated"));
 };
 
+// Membuka/mengedit User Management tidak boleh menghapus akun lama yang berbagi Reg No.
+{
+  const duplicate = { ...testUsers[2], id: "u-emp-legacy", employeeId: "EMP-506", name: "Akun lama" };
+  const records = [...testUsers, duplicate];
+  globalThis.localStorage.setItem("pa_managed_users_v1", JSON.stringify(records));
+  const loaded = mod.loadManagedUsers();
+  assert.equal(loaded.length, records.length);
+  assert.equal(JSON.parse(globalThis.localStorage.getItem("pa_managed_users_v1")).length, records.length);
+  assert.deepEqual(mod.deduplicateUsersByUnitAndRegNo(records).removedDuplicates, []);
+  globalThis.localStorage.setItem("pa_managed_users_v1", JSON.stringify(testUsers));
+}
+
 // ─── 1. Sub KPI Numbered Tag Formatting ───
 {
   assert.equal(
@@ -207,6 +219,22 @@ const setActive = (u) => {
     mod.resolveNotificationRouteForUser(empNotif.ctaRoute, testUsers[2], empNotif),
     `/employee/help-feedback/form?feedbackId=${created.id}`,
   );
+  const broadcast = await mod.createAndBroadcastNotification({
+    origin: "broadcast",
+    title: "Pengumuman",
+    summary: "Informasi untuk karyawan",
+    body: ["Informasi untuk karyawan"],
+    category: "Info",
+    senderName: testUsers[1].name,
+    senderRole: testUsers[1].role,
+    targetAll: false,
+    targetEmployeeIds: ["EMP-505"],
+    channels: ["Notifikasi Sistem"],
+  });
+  assert.equal(mod.getNotificationsForUser(testUsers[2]).find((n) => n.id === broadcast.id)?.origin, "broadcast");
+  assert.equal(mod.getNotificationsForUser(testUsers[0]).some((n) => n.id === broadcast.id), false);
+  mod.markNotificationAsRead(broadcast.id, "EMP-505");
+  assert.equal(mod.getNotificationsForUser(testUsers[2]).find((n) => n.id === broadcast.id)?.isRead, true);
 }
 
 // ─── 4. Group KPI Tracking (Net Profit & Fatality Accident) -> Personal Section Objective Achievement Auto-Sync ───

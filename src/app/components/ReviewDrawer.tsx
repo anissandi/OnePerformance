@@ -33,6 +33,9 @@ import { formatTodayDDMMYYYY, normalizeDateDDMMYYYY } from "../utils/dateFormat"
 import { MS_ITEMS, loadMasterMSItems, type MSItem } from "../pages/supervisor/ManagerialSkillCheckIn";
 import { KPITableView } from "./KPITableView";
 import { RevisionNoteEditor, hasRevisionText } from "./RevisionNoteEditor";
+import { RevisionNoteText } from "./RevisionNoteText";
+import { ApproverFlowTags } from "./ApproverFlowTags";
+import { revisionNotePlainText } from "../utils/revisionNoteFormat";
 import { UnifiedRCADetailTable } from "./UnifiedRCADetailTable";
 import { FeedbackApprovalDrawer } from "./FeedbackApprovalDrawer";
 import { getLatestEditedCellsDiffForEmployee } from "../store/kpiTrackingEditStore";
@@ -40,6 +43,7 @@ import {
   getActiveUser,
   isAdminOrHrIcfRole,
   loadManagedUsers,
+  resolvePersonalFourStepProfile,
   resolveEffectiveUserGrouping,
   resolveUniqueUserByApproverRef,
   type ManagedUser,
@@ -2911,6 +2915,9 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
 
   const workflowStage: WorkflowStageRole = row.workflowStageForRow ?? reviewerRole;
   const isFourStepType = row.type === "KPI" || row.type === "SMART Goals" || row.type === "RCA";
+  const flowProfile = isFourStepType && ownerUser
+    ? resolvePersonalFourStepProfile(ownerUser, row.type, "measurement", { flowMode: wfRec?.flowMode, hasRecord: Boolean(wfRec) })
+    : null;
   const isCheckerStage = isFourStepType && workflowStage === "checker";
   const isValidatorStage = isFourStepType && workflowStage === "validator";
 
@@ -3187,9 +3194,14 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
         </div>
       </div>
 
+      <div className="border-b border-slate-100 bg-white px-4 py-2 sm:px-8">
+        <ApproverFlowTags
+          ap1={{ name: ap1DisplayName, status: wfRec?.decisions.approver1?.status || (flowProfile && !flowProfile.orderedStages.includes("approver1") ? "Tidak berlaku" : undefined), pending: !effectiveReadOnly && workflowStage === "approver1" && (!flowProfile || flowProfile.orderedStages.includes("approver1")) }}
+          ap2={{ name: ap2DisplayName, status: wfRec?.decisions.approver2?.status || (flowProfile && !flowProfile.orderedStages.includes("approver2") ? "Tidak berlaku" : undefined), pending: !effectiveReadOnly && workflowStage === "approver2" && (!flowProfile || flowProfile.orderedStages.includes("approver2")) }}
+        />
+      </div>
       {/* ── Body ────────────────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto">
-        {step === "review" ? (
+      <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="px-8 py-8 space-y-6">
             {/* Riwayat Revisi jika ada */}
             {(wfRec?.revisionHistory?.length ?? 0) > 0 && (
@@ -3203,7 +3215,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     <div key={idx} className="bg-white border border-orange-100 rounded-lg px-3.5 py-2 text-xs flex items-start justify-between gap-3">
                       <div>
                         <span className="font-bold text-gray-800">{rev.role} — {rev.approverName}: </span>
-                        <span className="whitespace-pre-wrap break-words text-gray-700">{rev.note}</span>
+                        <span className="whitespace-pre-wrap break-words text-gray-700"><RevisionNoteText value={rev.note} /></span>
                       </div>
                       <span className="text-[10px] text-gray-400 shrink-0">{normalizeDateDDMMYYYY(rev.date)}</span>
                     </div>
@@ -3231,7 +3243,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     </div>
                     <div className="p-4">
                       <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-white border-blue-100 text-gray-800">
-                        {prevA1CommentText || <span className="text-gray-400 italic">Belum ada catatan dari Approver 1.</span>}
+                        {prevA1CommentText ? <RevisionNoteText value={prevA1CommentText} /> : <span className="text-gray-400 italic">Belum ada catatan dari Approver 1.</span>}
                       </p>
                     </div>
                   </div>
@@ -3251,7 +3263,7 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     </div>
                     <div className="p-4">
                       <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-white border-purple-100 text-gray-800">
-                        {prevA2CommentText || <span className="text-gray-400 italic">Belum ada catatan dari Approver 2.</span>}
+                        {prevA2CommentText ? <RevisionNoteText value={prevA2CommentText} /> : <span className="text-gray-400 italic">Belum ada catatan dari Approver 2.</span>}
                       </p>
                     </div>
                   </div>
@@ -3270,14 +3282,14 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
                     <div className="p-4">
                       {effectiveReadOnly || assessmentSubmitted ? (
                         <p className="text-xs leading-relaxed rounded-xl px-4 py-3 border bg-indigo-50/40 border-indigo-100 text-indigo-900">
-                          {(smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText)) || (
-                            <span className="text-gray-400 italic">Tidak ada komentar.</span>
-                          )}
+                          {(smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText))
+                            ? <RevisionNoteText value={smartComments[0] || (workflowStage === "approver1" ? prevA1CommentText : prevA2CommentText)} />
+                            : <span className="text-gray-400 italic">Tidak ada komentar.</span>}
                         </p>
                       ) : (
                         <textarea
                           rows={3}
-                          value={smartComments[0] ?? ""}
+                          value={revisionNotePlainText(smartComments[0] ?? "")}
                           onChange={(e) => setSmartComments((prev) => ({ ...prev, 0: e.target.value }))}
                           placeholder={`Wajib diisi: tuliskan komentar atau catatan review untuk ${row.type} ini sebelum melakukan Submit / Approve...`}
                           className="w-full text-xs border-2 border-indigo-100 focus:border-indigo-400 rounded-xl px-3.5 py-2.5 outline-none resize-none text-gray-700"
@@ -3289,36 +3301,10 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
               </div>
             )}
           </div>
-        ) : (
-          <div className="max-w-2xl mx-auto px-8 py-8 flex flex-col gap-5">
-            <div className="flex items-center gap-3 bg-orange-50 border border-orange-200 rounded-xl px-5 py-4">
-              <RotateCcw className="w-5 h-5 text-orange-500 shrink-0" />
-              <div>
-                <p className="text-sm font-bold text-orange-800">Request Revision</p>
-                <p className="text-xs text-orange-700 mt-0.5">{row.type} · {row.name}</p>
-              </div>
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-sm font-bold text-gray-700">
-                Revision Notes <span className="text-red-500">*</span>
-              </label>
-              <RevisionNoteEditor
-                value={revisionNote}
-                onChange={setRevisionNote}
-                placeholder="Describe what needs to be revised and why…"
-                rows={8}
-              />
-              <p className="text-xs text-gray-400">This note will be sent to the employee as feedback for revision.</p>
-            </div>
-            <button onClick={() => setStep("review")} className="text-sm text-gray-500 hover:text-gray-700 self-start flex items-center gap-1">
-              ← Back to review
-            </button>
-          </div>
-        )}
       </div>
 
       {/* ── Footer ──────────────────────────────────────────────────────────── */}
-      <div className="shrink-0 border-t border-gray-200 px-8 py-4 bg-white">
+      <div className="shrink-0 max-h-[90vh] overflow-y-auto border-t border-gray-200 px-4 py-4 sm:px-8 bg-white">
         {step === "review" ? (
           <div className="flex items-center justify-between gap-4">
             {/* Left: context hint */}
@@ -3433,18 +3419,15 @@ function StandardReviewDrawer({ row, reviewerRole, onClose, onApprove, onRevisio
             )}
           </div>
         ) : (
-          <div className="max-w-2xl mx-auto flex items-center gap-3">
-            <button onClick={() => setStep("review")} className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-semibold text-gray-600 hover:bg-gray-50 transition-colors">
-              Cancel
-            </button>
-            <button
-              disabled={!hasRevisionText(revisionNote)}
-              onClick={() => setShowRevisionConfirm(true)}
-              className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-orange-500 text-white text-sm font-semibold hover:bg-orange-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Send Revision Request
-            </button>
+          <div className="flex w-full flex-col gap-2">
+            <label className="text-sm font-bold text-gray-700">Revision Notes <span className="text-red-500">*</span></label>
+            <RevisionNoteEditor value={revisionNote} onChange={setRevisionNote} placeholder="Describe what needs to be revised and why…" rows={3} />
+            <div className="flex justify-end gap-3">
+              <button onClick={() => setStep("review")} className="px-5 py-2.5 rounded-xl border border-gray-200 text-sm font-semibold text-gray-600 hover:bg-gray-50">Cancel</button>
+              <button disabled={!hasRevisionText(revisionNote)} onClick={() => setShowRevisionConfirm(true)} className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-500 text-white text-sm font-semibold hover:bg-orange-600 disabled:opacity-40">
+                <RotateCcw className="w-4 h-4" /> Send Revision Request
+              </button>
+            </div>
           </div>
         )}
       </div>

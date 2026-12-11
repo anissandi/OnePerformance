@@ -1497,4 +1497,13 @@ const makeRow = (owner, type, phase, stage, roleForRow) => ({
   assert.equal(twoRes.finalScorePct, 90);
 }
 
+{
+  const first = { ...testUsers[0], id: "dup-ap-1", regNo: "DUP-REG", employeeId: "EMP-781" };
+  const second = { ...testUsers[0], id: "dup-ap-2", regNo: "DUP-REG", employeeId: "EMP-782", company: "PT RSTM" };
+  const peers = [first, second];
+  assert.equal(mod.resolveUniqueUserByApproverRef(peers, "EMP-782")?.id, second.id);
+  assert.equal(mod.doesUserMatchApproverRef(first, "EMP-782", peers), false);
+  assert.equal(mod.doesUserMatchApproverRef(second, "EMP-782", peers), true);
+}
+
 console.log("ALL KPI PERSONAL (DIRECTOR/GM/VGM) & KPI BUSINESS APPROVAL FLOW TESTS PASSED!");
