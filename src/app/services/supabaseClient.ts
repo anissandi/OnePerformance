@@ -16,8 +16,15 @@ export const SUPABASE_PROJECT_ID =
   inferredProjectId ||
   fallbackProjectId;
 
-export const SUPABASE_URL =
-  configuredSupabaseUrl.replace(/\/+$/, "") || `https://${SUPABASE_PROJECT_ID}.supabase.co`;
+export const SUPABASE_URL = (() => {
+  const raw = configuredSupabaseUrl.replace(/\/+$/, "");
+  if (!raw) return `https://${SUPABASE_PROJECT_ID}.supabase.co`;
+  // Integrasi Vercel–Supabase dapat mengisi VITE_SUPABASE_URL beserta suffix API,
+  // mis. https://<ref>.supabase.co/rest/v1 — suffix WAJIB dibuang karena base
+  // REST/Storage/Functions sudah ditambahkan sendiri di bawah. Tanpa ini semua
+  // request menjadi .../rest/v1/rest/v1 (404) dan upload Storage ikut gagal.
+  return raw.replace(/\/(rest|storage|auth|functions)\/v1.*$/i, "");
+})();
 
 export const SUPABASE_ANON_KEY =
   env.VITE_SUPABASE_ANON_KEY?.trim() ||
