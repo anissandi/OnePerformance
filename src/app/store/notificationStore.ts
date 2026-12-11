@@ -8,6 +8,7 @@ import {
   safeSetLocalJson,
   savePersistedState,
   syncToSupabase,
+  callEdgeApi,
   PA_APP_API_BASE,
   SUPABASE_ANON_KEY,
 } from "../services/supabaseClient";
@@ -1032,13 +1033,9 @@ export async function createAndBroadcastNotification(
       const recipients = loadManagedUsers().filter((u) =>
         u.status === "Active" && isNotificationTargetedToUser(newItem, u),
       );
-      await fetch(`${PA_APP_API_BASE}/notifications/dispatch`, {
+      await callEdgeApi("/notifications/dispatch", {
         method: "POST",
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           notification: newItem,
           recipientCount: recipients.length,

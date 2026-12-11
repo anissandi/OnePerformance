@@ -7,6 +7,7 @@ import {
   savePersistedState,
   mergeKvMapRecord,
   syncToSupabase,
+  callEdgeApi,
   PA_APP_API_BASE,
   SUPABASE_ANON_KEY,
 } from "../services/supabaseClient";
@@ -491,16 +492,12 @@ export async function requestOtpFromBackend(payload: {
       ? "WhatsApp"
       : "Corporate Email";
   try {
-    const res = await fetch(`${PA_APP_API_BASE}/otp/send`, {
+    const res = await callEdgeApi("/otp/send", {
       method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    if (res.ok) {
+    if (res?.ok) {
       const data = await res.json();
       if (data?.otpCode) {
         return { ok: true, demoOtpCode: String(data.otpCode), channelLabel };

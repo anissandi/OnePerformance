@@ -29,6 +29,38 @@ export const SUPABASE_ANON_KEY =
 export const PA_APP_API_BASE = `${SUPABASE_URL}/functions/v1/make-server-74dadec6/pa-app`;
 export const VERCEL_SYNC_API = "/api/pa-sync";
 
+/**
+ * Edge Function `make-server-74dadec6` boleh belum dideploy pada suatu environment
+ * (Supabase project ini belum punya function tersebut). Selama masa tenggang, semua
+ * pemanggilan ke Edge API dilewati agar tidak menambah latensi dan tidak membanjiri
+ * console dengan 404 pada setiap operasi tulis.
+ */
+const EDGE_API_COOLDOWN_MS = 10 * 60 * 1000;
+let edgeApiUnavailableUntil = 0;
+
+export function isEdgeApiUnavailable(): boolean {
+  return Date.now() < edgeApiUnavailableUntil;
+}
+
+export async function callEdgeApi(path: string, init?: RequestInit): Promise<Response | null> {
+  if (isEdgeApiUnavailable()) return null;
+  try {
+    const res = await fetch(`${PA_APP_API_BASE}${path}`, {
+      ...init,
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (res.status === 404) edgeApiUnavailableUntil = Date.now() + EDGE_API_COOLDOWN_MS;
+    return res;
+  } catch {
+    edgeApiUnavailableUntil = Date.now() + EDGE_API_COOLDOWN_MS;
+    return null;
+  }
+}
+
 async function callVercelSyncApi(init?: RequestInit, query = ""): Promise<Record<string, unknown> | null> {
   if (typeof window === "undefined") return null;
   try {
@@ -1411,13 +1443,9 @@ export async function syncToSupabase(payload: Record<string, unknown>): Promise<
     if ((vercelOk || directOk) && !isCriticalDualWrite) return;
     if (vercelOk && directOk) return;
 
-    await fetch(`${PA_APP_API_BASE}/sync`, {
+    await callEdgeApi("/sync", {
       method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
   } catch {
@@ -1664,15 +1692,11 @@ export async function uploadEvidenceFileToSupabase(
     form.append("month", fallbackRecord.month);
     form.append("kpiName", fallbackRecord.kpi);
 
-    const response = await fetch(`${PA_APP_API_BASE}/evidence/upload`, {
+    const response = await callEdgeApi("/evidence/upload", {
       method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      },
       body: form,
     });
-    if (response.ok) {
+    if (response?.ok) {
       const data = await response.json();
       if (data?.ok && data.evidence) {
         const ev = data.evidence as UploadedEvidenceRecord;
@@ -2525,13 +2549,9 @@ export async function notifyLoginToSupabase(user: {
     });
     if (insertedAudit) return;
 
-    await fetch(`${PA_APP_API_BASE}/login`, {
+    await callEdgeApi("/login", {
       method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(user),
     });
   } catch {
@@ -2540,6 +2560,7 @@ export async function notifyLoginToSupabase(user: {
 }
 
 async function fetchEdgeJsonFast(url: string, init?: RequestInit, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
+  if (isEdgeApiUnavailable()) return null;
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
@@ -2552,6 +2573,7 @@ async function fetchEdgeJsonFast(url: string, init?: RequestInit, timeoutMs = 15
         ...(init?.headers ?? {}),
       },
     });
+    if (res.status === 404) edgeApiUnavailableUntil = Date.now() + EDGE_API_COOLDOWN_MS;
     if (!res.ok) return null;
     const data = await res.json();
     return data && typeof data === "object" ? (data as Record<string, unknown>) : null;
@@ -2900,15 +2922,12 @@ export async function mergeKvMapRecord(
 
   // 2. Atomic server-side merge on Edge Function (writes to BOTH kv_store_74dadec6 & pa_kv_state via SERVICE_ROLE_KEY)
   try {
-    const res = await fetch(`${PA_APP_API_BASE}/sync`, {
+    const res = await callEdgeApi("/sync", {
       method: "POST",
-      headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "kv-map-merge", stateKey, recordKey, record, actorId }),
     });
+    if (!res) return;
     if (res.status === 403) {
       safeSetLocalJson(stateKey, localBase);
       return;
