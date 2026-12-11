@@ -2567,7 +2567,10 @@ export async function fetchBootstrapFromSupabase(): Promise<Record<string, unkno
     // Utamakan jalur cepat langsung ke Supabase PostgREST + Vercel Serverless API (/api/pa-sync).
     // Edge Function /bootstrap hanya dipanggil sebagai fallback apabila kedua jalur cepat kosong/gagal,
     // sehingga startup tidak pernah tertahan cold-start Edge Function.
-    const vercelPromise = callVercelSyncApi({ method: "GET" });
+    // Hanya minta daftar user dari server: seluruh `pa_kv_state` sudah diambil langsung
+    // via PostgREST di bawah. Tanpa `keys`, endpoint ini mengirim ulang semua KV
+    // (bootstrap sempat mengunduh ~18 MB karena data yang sama diambil dua kali).
+    const vercelPromise = callVercelSyncApi({ method: "GET" }, "?keys=pa_managed_users_v1");
 
     const [
       users,
