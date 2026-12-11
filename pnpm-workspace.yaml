@@ -1,2 +1,9 @@
-packages:
+﻿packages:
   - '.'
+
+# pnpm 10 memblokir postinstall dependency secara default. Dua paket berikut butuh
+# menjalankan script build-nya agar binary native (Tailwind Oxide & esbuild) siap dipakai
+# saat vite build di Vercel.
+onlyBuiltDependencies:
+  - '@tailwindcss/oxide'
+  - esbuild

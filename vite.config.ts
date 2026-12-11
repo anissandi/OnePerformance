@@ -24,6 +24,11 @@ function viteHmrSafeSendPlugin(): Plugin {
   }
 }
 
+// `manualChunks` hanya diaktifkan pada build produksi di Vercel (env VERCEL=1).
+// Test lokal (kpiApprovalFlows / batchFeaturesV729) mem-build single-file bundle lewat
+// config ini dan meng-import output[0], sehingga harus tetap satu chunk.
+const isVercelProductionBuild = process.env.VERCEL === "1";
+
 export default defineConfig({
   // Baca baik VITE_* maupun NEXT_PUBLIC_* (yang ditambahkan otomatis saat klik "Connect project" pada integrasi Supabase <-> Vercel,
   // tanpa mengekspos secret server seperti SUPABASE_SERVICE_ROLE_KEY atau POSTGRES_PASSWORD ke bundle browser).
@@ -97,6 +102,44 @@ export default defineConfig({
       '@radix-ui/react-toggle-group',
       '@radix-ui/react-tooltip',
     ],
+  },
+
+  // Pisahkan library vendor besar ke chunk terpisah agar bundle awal tidak lagi
+  // melebihi 500 kB (menghilangkan warning "Some chunks are larger than 500 kB"
+  // pada build Vercel) tanpa mengubah perilaku runtime aplikasi.
+  build: {
+    rollupOptions: {
+      output: isVercelProductionBuild
+        ? {
+            manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          const normalized = id.replace(/\\/g, "/");
+          if (normalized.includes("/xlsx/")) return "vendor-xlsx";
+          if (normalized.includes("/recharts/") || normalized.includes("/d3-") || normalized.includes("/victory-")) {
+            return "vendor-charts";
+          }
+          if (normalized.includes("/@mui/") || normalized.includes("/@emotion/")) return "vendor-mui";
+          if (normalized.includes("/@radix-ui/")) return "vendor-radix";
+          if (
+            normalized.includes("/react-dom/") ||
+            normalized.includes("/react-router/") ||
+            normalized.includes("/scheduler/") ||
+            normalized.includes("/react/")
+          ) {
+            return "vendor-react";
+          }
+          if (
+            normalized.includes("/lucide-react/") ||
+            normalized.includes("/sonner/") ||
+            normalized.includes("/motion/")
+          ) {
+            return "vendor-ui";
+          }
+              return "vendor";
+            },
+          }
+        : undefined,
+    },
   },
 
   // File types to support raw imports. Never add .css, .tsx, or .ts files to this.
