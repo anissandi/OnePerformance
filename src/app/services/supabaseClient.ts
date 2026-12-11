@@ -2597,7 +2597,15 @@ export async function fetchBootstrapFromSupabase(): Promise<Record<string, unkno
       vercelData,
     ] = await Promise.all([
       restSelect("pa_users", "select=*&order=employee_id.asc"),
-      restSelect("pa_kv_state", "select=*"),
+      // Lazy-load: dua key ini tidak perlu ikut bootstrap.
+      // - sg_checkin_entries_v1 (2,1 MB) = key legacy tanpa pembaca aktif
+      //   (yang dipakai: sg_checkin_by_emp_v2 / sg_checkin_entries_v2).
+      // - pa_system_notifications_v3_clean (677 KB) selalu di-refresh oleh realtime sync
+      //   (Layout -> refreshKvKeysFromBackend), jadi memuat di sini hanya duplikasi.
+      restSelect(
+        "pa_kv_state",
+        "select=*&state_key=not.in.(sg_checkin_entries_v1,pa_system_notifications_v3_clean)",
+      ),
       restSelect("pa_master_catalogs", "select=*"),
       restSelect("pa_evidence_files", "select=*&order=created_at.desc"),
       restSelect("pa_audit_trail", "select=*&order=id.desc&limit=150"),
