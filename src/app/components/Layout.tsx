@@ -1,6 +1,6 @@
 // @refresh reset
 import { Navigate, Outlet, useLocation } from "react-router";
-import { Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { LangProvider } from "../context/LangContext";
@@ -37,21 +37,6 @@ function writeUserSidebarHidden(next: boolean) {
   } catch {
     // ignore
   }
-}
-
-/**
- * Fallback saat halaman (React.lazy per route) masih diunduh.
- * Ditaruh di dalam layout agar sidebar/topbar tetap terlihat saat berpindah menu.
- */
-function PageLoadingFallback() {
-  return (
-    <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-live="polite">
-      <div className="flex flex-col items-center gap-3">
-        <div className="h-9 w-9 animate-spin rounded-full border-4 border-[#1A284F]/15 border-t-[#1A284F]" />
-        <p className="text-sm font-medium text-[#1A284F]">Memuat halaman…</p>
-      </div>
-    </div>
-  );
 }
 
 export function AppLayout() {
@@ -234,9 +219,7 @@ export function AppLayout() {
             />}>
         <div key={activeUser.employeeId} className="contents">
           <AppraisalCycleYearShell>
-            <Suspense fallback={<PageLoadingFallback />}>
-              <Outlet />
-            </Suspense>
+            <Outlet />
           </AppraisalCycleYearShell>
         </div>
         <ApproverLoginReminderModal />

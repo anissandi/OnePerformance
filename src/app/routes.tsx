@@ -1,77 +1,76 @@
-﻿import { lazy, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { Navigate, createBrowserRouter, useLocation, useRouteError } from "react-router"
-const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
+import { LoginPage } from "./pages/LoginPage"
 import { AppLayout } from "./components/Layout"
-const AnalyticsDashboard = lazy(() => import("./pages/hr/AnalyticsDashboard").then((m) => ({ default: m.AnalyticsDashboard })));
-const HRApprovals = lazy(() => import("./pages/hr/Approvals").then((m) => ({ default: m.HRApprovals })));
-const HRModuleActivation = lazy(() => import("./pages/hr/ModuleActivation").then((m) => ({ default: m.HRModuleActivation })));
-const HRManagementOverride = lazy(() => import("./pages/hr/ManagementOverride").then((m) => ({ default: m.HRManagementOverride })));
-const AppraisalForm = lazy(() => import("./pages/employee/AppraisalForm").then((m) => ({ default: m.AppraisalForm })));
-const SMARTGoalsPage = lazy(() => import("./pages/employee/SMARTGoals").then((m) => ({ default: m.SMARTGoalsPage })));
-const KPIPage = lazy(() => import("./pages/employee/KPIPage").then((m) => ({ default: m.KPIPage })));
-const RCAPage = lazy(() => import("./pages/employee/RCAPage").then((m) => ({ default: m.RCAPage })));
-const SupervisorDashboard = lazy(() => import("./pages/supervisor/Dashboard").then((m) => ({ default: m.SupervisorDashboard })));
-const ProjectOutsidePage = lazy(() => import("./pages/employee/ProjectOutsidePage").then((m) => ({ default: m.ProjectOutsidePage })));
-const ProjectOutsideCombinedPage = lazy(() => import("./pages/shared/ProjectOutsideCombinedPage").then((m) => ({ default: m.ProjectOutsideCombinedPage })));
-const DocumentsPage = lazy(() => import("./pages/shared/DocumentsPage").then((m) => ({ default: m.DocumentsPage })));
-const ViewProfile = lazy(() => import("./pages/shared/ViewProfile").then((m) => ({ default: m.ViewProfile })));
-const ApprovalsDelegationPage = lazy(() => import("./pages/hr/ApprovalManagement").then((m) => ({ default: m.ApprovalsDelegationPage })));
-const HRApprovalManagement = lazy(() => import("./pages/hr/ApprovalManagement").then((m) => ({ default: m.HRApprovalManagement })));
-const HRSettingKPIPage = lazy(() => import("./pages/hr/setting/KPISetting").then((m) => ({ default: m.HRSettingKPIPage })));
-const OpenLockPage = lazy(() => import("./pages/hr/setting/OpenLock").then((m) => ({ default: m.OpenLockPage })));
-const ScoresCalibration = lazy(() => import("./pages/hr/ScoresCalibration").then((m) => ({ default: m.ScoresCalibration })));
-const CalibrationSetting = lazy(() => import("./pages/hr/CalibrationSetting").then((m) => ({ default: m.CalibrationSetting })));
-const CalibrationAdjustment = lazy(() => import("./pages/hr/CalibrationAdjustment").then((m) => ({ default: m.CalibrationAdjustment })));
-const HRMonitoringKPI = lazy(() => import("./pages/hr/monitoring/KPIMonitoring").then((m) => ({ default: m.HRMonitoringKPI })));
-const HRMonitoringSmartGoals = lazy(() => import("./pages/hr/monitoring/SmartGoalsMonitoring").then((m) => ({ default: m.HRMonitoringSmartGoals })));
-const HRMonitoringAppraisalForm = lazy(() => import("./pages/hr/monitoring/AppraisalFormMonitoring").then((m) => ({ default: m.HRMonitoringAppraisalForm })));
-const HRMonitoringProject = lazy(() => import("./pages/hr/monitoring/ProjectMonitoring").then((m) => ({ default: m.HRMonitoringProject })));
-const HRMonitoringManagerialSkill = lazy(() => import("./pages/hr/monitoring/ManagerialSkillMonitoring").then((m) => ({ default: m.HRMonitoringManagerialSkill })));
-const HRMonitoringManagementInterview = lazy(() => import("./pages/hr/monitoring/ManagementInterviewMonitoring").then((m) => ({ default: m.HRMonitoringManagementInterview })));
-const SupervisorManagerialSkillCheckIn = lazy(() => import("./pages/supervisor/ManagerialSkillCheckIn").then((m) => ({ default: m.SupervisorManagerialSkillCheckIn })));
-const SupervisorManagementInterviewCheckIn = lazy(() => import("./pages/supervisor/ManagementInterviewCheckIn").then((m) => ({ default: m.SupervisorManagementInterviewCheckIn })));
-const SupervisorMonitoringKPI = lazy(() => import("./pages/supervisor/monitoring/KPIMonitoring").then((m) => ({ default: m.SupervisorMonitoringKPI })));
-const SupervisorMonitoringSmartGoals = lazy(() => import("./pages/supervisor/monitoring/SmartGoalsMonitoring").then((m) => ({ default: m.SupervisorMonitoringSmartGoals })));
-const SupervisorMonitoringAppraisalForm = lazy(() => import("./pages/supervisor/monitoring/AppraisalFormMonitoring").then((m) => ({ default: m.SupervisorMonitoringAppraisalForm })));
-const SupervisorMonitoringProject = lazy(() => import("./pages/supervisor/monitoring/ProjectMonitoring").then((m) => ({ default: m.SupervisorMonitoringProject })));
-const SupervisorMonitoringManagerialSkill = lazy(() => import("./pages/supervisor/monitoring/ManagerialSkillMonitoring").then((m) => ({ default: m.SupervisorMonitoringManagerialSkill })));
-const SupervisorMonitoringManagementInterview = lazy(() => import("./pages/supervisor/monitoring/ManagementInterviewMonitoring").then((m) => ({ default: m.SupervisorMonitoringManagementInterview })));
-const SupervisorMonitoringInterDeptFeedback = lazy(() => import("./pages/supervisor/monitoring/InterDepartmentFeedbackMonitoring").then((m) => ({ default: m.SupervisorMonitoringInterDeptFeedback })));
-const LoginManagementPage = lazy(() => import("./pages/hr/settings/UserManagement").then((m) => ({ default: m.LoginManagementPage })));
-const UserManagementPage = lazy(() => import("./pages/hr/settings/UserManagement").then((m) => ({ default: m.UserManagementPage })));
-const AccessManagementPage = lazy(() => import("./pages/hr/settings/AccessManagement").then((m) => ({ default: m.AccessManagementPage })));
-const MenuManagementPage = lazy(() => import("./pages/hr/settings/MenuManagement").then((m) => ({ default: m.MenuManagementPage })));
-const NotificationManagementPage = lazy(() => import("./pages/hr/settings/NotificationManagement").then((m) => ({ default: m.NotificationManagementPage })));
-const AuditTrailPage = lazy(() => import("./pages/hr/settings/AuditTrail").then((m) => ({ default: m.AuditTrailPage })));
-const DataSyncPage = lazy(() => import("./pages/hr/settings/DataSync").then((m) => ({ default: m.DataSyncPage })));
-const ArchivePage = lazy(() => import("./pages/hr/settings/ArchivePage").then((m) => ({ default: m.ArchivePage })));
-const FeedbackFormPage = lazy(() => import("./pages/shared/FeedbackPage").then((m) => ({ default: m.FeedbackFormPage })));
-const FeedbackFollowUpPage = lazy(() => import("./pages/shared/FeedbackPage").then((m) => ({ default: m.FeedbackFollowUpPage })));
-const CalibrationSettingApproval = lazy(() => import("./pages/bod/CalibrationSettingApproval").then((m) => ({ default: m.CalibrationSettingApproval })));
-const MasterAppraisalForm = lazy(() => import("./pages/hr/settings/MasterAppraisalForm").then((m) => ({ default: m.MasterAppraisalForm })));
-const MasterManagerialSkill = lazy(() => import("./pages/hr/settings/MasterManagerialSkill").then((m) => ({ default: m.MasterManagerialSkill })));
-const MasterKPIPage = lazy(() => import("./pages/hr/settings/MasterKPI").then((m) => ({ default: m.MasterKPIPage })));
-const MasterCompanyPage = lazy(() => import("./pages/hr/settings/MasterCompany").then((m) => ({ default: m.MasterCompanyPage })));
-const SupervisorSettingKPIPage = lazy(() => import("./pages/supervisor/setting/KPISetting").then((m) => ({ default: m.SupervisorSettingKPIPage })));
-const SmartGoalsCheckInPage = lazy(() => import("./pages/supervisor/SmartGoalsCheckIn").then((m) => ({ default: m.SmartGoalsCheckInPage })));
-const SmartGoalsApproverReview = lazy(() => import("./pages/supervisor/SmartGoalsApproverReview").then((m) => ({ default: m.SmartGoalsApproverReview })));
-const SupervisorApprovals = lazy(() => import("./pages/supervisor/Approvals").then((m) => ({ default: m.SupervisorApprovals })));
-const SupervisorMyPerformanceAppraisal = lazy(() => import("./pages/supervisor/MyPerformanceAppraisal").then((m) => ({ default: m.SupervisorMyPerformanceAppraisal })));
-const PerformanceAppraisalSummary = lazy(() => import("./pages/shared/PerformanceAppraisalSummary").then((m) => ({ default: m.PerformanceAppraisalSummary })));
-const StaffDashboard = lazy(() => import("./pages/staff/StaffDashboard").then((m) => ({ default: m.StaffDashboard })));
-const StaffMyPA = lazy(() => import("./pages/staff/StaffMyPA").then((m) => ({ default: m.StaffMyPA })));
-const StaffSettingPage = lazy(() => import("./pages/staff/StaffSettingPage").then((m) => ({ default: m.StaffSettingPage })));
-const StaffMeasurementPage = lazy(() => import("./pages/staff/StaffMeasurementPage").then((m) => ({ default: m.StaffMeasurementPage })));
-const StaffViewProfile = lazy(() => import("./pages/staff/StaffViewProfile").then((m) => ({ default: m.StaffViewProfile })));
-const EmployeeSettingKPIPage = lazy(() => import("./pages/staff/EmployeeSettingKPIPage").then((m) => ({ default: m.EmployeeSettingKPIPage })));
-const InterDepartmentFeedback = lazy(() => import("./pages/supervisor/InterDepartmentFeedback").then((m) => ({ default: m.InterDepartmentFeedback })));
-const FeedbackApprovalsPage = lazy(() => import("./pages/shared/FeedbackApprovalsPage").then((m) => ({ default: m.FeedbackApprovalsPage })));
-const BODCalibrationApproval = lazy(() => import("./pages/bod/CalibrationApproval").then((m) => ({ default: m.BODCalibrationApproval })));
-const SupervisorCalibration = lazy(() => import("./pages/supervisor/Calibration").then((m) => ({ default: m.SupervisorCalibration })));
-const YearEndVerification = lazy(() => import("./pages/hr/YearEndVerification").then((m) => ({ default: m.YearEndVerification })));
-const CycleManagement = lazy(() => import("./pages/hr/CycleManagement").then((m) => ({ default: m.CycleManagement })));
-const HRCycleHistory = lazy(() => import("./pages/shared/CycleHistory").then((m) => ({ default: m.HRCycleHistory })));
-const SupervisorCycleHistory = lazy(() => import("./pages/shared/CycleHistory").then((m) => ({ default: m.SupervisorCycleHistory })));
+import { AnalyticsDashboard } from "./pages/hr/AnalyticsDashboard"
+import { HRApprovals } from "./pages/hr/Approvals"
+import { HRModuleActivation } from "./pages/hr/ModuleActivation"
+import { HRManagementOverride } from "./pages/hr/ManagementOverride"
+import { AppraisalForm } from "./pages/employee/AppraisalForm"
+import { SMARTGoalsPage } from "./pages/employee/SMARTGoals"
+import { KPIPage } from "./pages/employee/KPIPage"
+import { RCAPage } from "./pages/employee/RCAPage"
+import { SupervisorDashboard } from "./pages/supervisor/Dashboard"
+import { ProjectOutsidePage } from "./pages/employee/ProjectOutsidePage"
+import { ProjectOutsideCombinedPage } from "./pages/shared/ProjectOutsideCombinedPage"
+import { DocumentsPage } from "./pages/shared/DocumentsPage"
+import { ViewProfile } from "./pages/shared/ViewProfile"
+import { ApprovalsDelegationPage, HRApprovalManagement } from "./pages/hr/ApprovalManagement"
+import { HRSettingKPIPage } from "./pages/hr/setting/KPISetting"
+import { OpenLockPage } from "./pages/hr/setting/OpenLock"
+import { ScoresCalibration } from "./pages/hr/ScoresCalibration"
+import { CalibrationSetting } from "./pages/hr/CalibrationSetting"
+import { CalibrationAdjustment } from "./pages/hr/CalibrationAdjustment"
+import { HRMonitoringKPI } from "./pages/hr/monitoring/KPIMonitoring"
+import { HRMonitoringSmartGoals } from "./pages/hr/monitoring/SmartGoalsMonitoring"
+import { HRMonitoringAppraisalForm } from "./pages/hr/monitoring/AppraisalFormMonitoring"
+import { HRMonitoringProject } from "./pages/hr/monitoring/ProjectMonitoring"
+import { HRMonitoringManagerialSkill } from "./pages/hr/monitoring/ManagerialSkillMonitoring"
+import { HRMonitoringManagementInterview } from "./pages/hr/monitoring/ManagementInterviewMonitoring"
+import { SupervisorManagerialSkillCheckIn } from "./pages/supervisor/ManagerialSkillCheckIn"
+import { SupervisorManagementInterviewCheckIn } from "./pages/supervisor/ManagementInterviewCheckIn"
+import { SupervisorMonitoringKPI } from "./pages/supervisor/monitoring/KPIMonitoring"
+import { SupervisorMonitoringSmartGoals } from "./pages/supervisor/monitoring/SmartGoalsMonitoring"
+import { SupervisorMonitoringAppraisalForm } from "./pages/supervisor/monitoring/AppraisalFormMonitoring"
+import { SupervisorMonitoringProject } from "./pages/supervisor/monitoring/ProjectMonitoring"
+import { SupervisorMonitoringManagerialSkill } from "./pages/supervisor/monitoring/ManagerialSkillMonitoring"
+import { SupervisorMonitoringManagementInterview } from "./pages/supervisor/monitoring/ManagementInterviewMonitoring"
+import { SupervisorMonitoringInterDeptFeedback } from "./pages/supervisor/monitoring/InterDepartmentFeedbackMonitoring"
+import { LoginManagementPage, UserManagementPage } from "./pages/hr/settings/UserManagement"
+import { AccessManagementPage } from "./pages/hr/settings/AccessManagement"
+import { MenuManagementPage } from "./pages/hr/settings/MenuManagement"
+import { NotificationManagementPage } from "./pages/hr/settings/NotificationManagement"
+import { AuditTrailPage } from "./pages/hr/settings/AuditTrail"
+import { DataSyncPage } from "./pages/hr/settings/DataSync"
+import { ArchivePage } from "./pages/hr/settings/ArchivePage"
+import { FeedbackFormPage, FeedbackFollowUpPage } from "./pages/shared/FeedbackPage"
+import { CalibrationSettingApproval } from "./pages/bod/CalibrationSettingApproval"
+import { MasterAppraisalForm } from "./pages/hr/settings/MasterAppraisalForm"
+import { MasterManagerialSkill } from "./pages/hr/settings/MasterManagerialSkill"
+import { MasterKPIPage } from "./pages/hr/settings/MasterKPI"
+import { MasterCompanyPage } from "./pages/hr/settings/MasterCompany"
+import { SupervisorSettingKPIPage } from "./pages/supervisor/setting/KPISetting"
+import { SmartGoalsCheckInPage } from "./pages/supervisor/SmartGoalsCheckIn"
+import { SmartGoalsApproverReview } from "./pages/supervisor/SmartGoalsApproverReview"
+import { SupervisorApprovals } from "./pages/supervisor/Approvals"
+import { SupervisorMyPerformanceAppraisal } from "./pages/supervisor/MyPerformanceAppraisal"
+import { PerformanceAppraisalSummary } from "./pages/shared/PerformanceAppraisalSummary"
+import { StaffDashboard } from "./pages/staff/StaffDashboard"
+import { StaffMyPA } from "./pages/staff/StaffMyPA"
+import { StaffSettingPage } from "./pages/staff/StaffSettingPage"
+import { StaffMeasurementPage } from "./pages/staff/StaffMeasurementPage"
+import { StaffViewProfile } from "./pages/staff/StaffViewProfile"
+import { EmployeeSettingKPIPage } from "./pages/staff/EmployeeSettingKPIPage"
+import { InterDepartmentFeedback } from "./pages/supervisor/InterDepartmentFeedback"
+import { FeedbackApprovalsPage } from "./pages/shared/FeedbackApprovalsPage"
+import { BODCalibrationApproval } from "./pages/bod/CalibrationApproval"
+import { SupervisorCalibration } from "./pages/supervisor/Calibration"
+import { YearEndVerification } from "./pages/hr/YearEndVerification"
+import { CycleManagement } from "./pages/hr/CycleManagement"
+import {
+  HRCycleHistory,
+  SupervisorCycleHistory,
+} from "./pages/shared/CycleHistory"
 import {
   getActiveUser,
   getEffectiveLockedUnitsForUser,
@@ -126,7 +125,7 @@ function SupervisorMonitoringManagementInterviewNoAssess() {
   return <HRMonitoringManagementInterview />
 }
 import { Placeholder } from "./components/Placeholder"
-const EvidencePage = lazy(() => import("./pages/hr/evidence/EvidencePage").then((m) => ({ default: m.EvidencePage })));
+import { EvidencePage } from "./pages/hr/evidence/EvidencePage"
 
 function HREvidenceKPI() {
   return <EvidencePage type="KPI Tracking" />

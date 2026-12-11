@@ -1,5 +1,5 @@
 // @refresh reset
-import { Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { RouterProvider } from "react-router";
 import { Toaster } from "sonner";
 import { router } from "./routes";
@@ -33,16 +33,7 @@ export default function App() {
 
   return (
     <>
-      <Suspense
-        fallback={
-          <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#F5F7FB]">
-            <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#1A284F]/15 border-t-[#1A284F]" />
-            <p className="text-sm font-medium text-[#1A284F]">Memuat halaman…</p>
-          </div>
-        }
-      >
-        <RouterProvider router={router} />
-      </Suspense>
+      <RouterProvider router={router} />
       <SessionGreetingModals />
       <Toaster position="top-right" richColors closeButton />
     </>
