@@ -16,6 +16,9 @@ __figma__entrypoint__.ts
 
 logs/
 *.log
+# Artefak lokal tooling (Vercel / Supabase CLI)
+.vercel/
+supabase/.temp/
 /.figma/design-context/
 # Platform-managed agentplat state, not project source. In the
 # client-initiated single-repo workspace layout (make's `Path: "."` spec) the
