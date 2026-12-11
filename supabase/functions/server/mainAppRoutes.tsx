@@ -697,8 +697,15 @@ mainAppRoutes.get("/kv", async (c) => {
       const allRows = await readAllBackendKvRows(client);
       for (const r of allRows) kvMap[r.state_key] = r.state_value;
     }
-    const usersRes = await client.from("pa_users").select("*").order("employee_id");
-    return c.json({ ok: true, kvMap, users: usersRes.data ?? [] });
+    // Kirim daftar user hanya bila diminta: tanpa `keys` (bootstrap) atau keys memuat
+    // pa_managed_users_v1. Tanpa ini setiap refresh KV ikut mengirim seluruh pa_users.
+    const wantsUsers = rawKeys.length === 0 || rawKeys.includes("pa_managed_users_v1");
+    let users: unknown[] = [];
+    if (wantsUsers) {
+      const usersRes = await client.from("pa_users").select("*").order("employee_id");
+      users = usersRes.data ?? [];
+    }
+    return c.json({ ok: true, kvMap, users });
   } catch (err) {
     return c.json({ ok: false, error: err instanceof Error ? err.message : "KV read failed" }, 503);
   }
@@ -754,6 +761,11 @@ mainAppRoutes.get("/bootstrap", async (c) => {
       client.from("pa_kpi_business").select("*").order("updated_at", { ascending: false }),
       client.from("pa_smart_goals").select("*").order("updated_at", { ascending: false }),
     ]);
+    // Samakan dengan bootstrap klien: dua key ini tidak perlu dikirim
+    // (sg_checkin_entries_v1 = legacy 2,1 MB; notifikasi selalu di-refresh realtime sync).
+    const kvRowsFiltered = (kvRows ?? []).filter(
+      (r) => r.state_key !== "sg_checkin_entries_v1" && r.state_key !== "pa_system_notifications_v3_clean",
+    );
     const userRows = usersRes.data ?? [];
     if (userRows.some((u: Record<string, unknown>) => u?.company === "ASD" || u?.company === "RSUP ASD")) {
       await client.from("pa_users").update({ company: "PT RSUP ASD", updated_at: new Date().toISOString() }).in("company", ["ASD", "RSUP ASD"]);
@@ -787,7 +799,7 @@ mainAppRoutes.get("/bootstrap", async (c) => {
       interviewSchedules: schedulesRes.data ?? [],
       auditTrail: auditRes.data ?? [],
       notifications: notifRes.data ?? [],
-      kvStates: kvRows ?? [],
+      kvStates: kvRowsFiltered,
       interDeptFeedbacks: idfRes.data ?? [],
       rcaSubmissions: rcaRes.data ?? [],
       kpiTrackings: ktRes.data ?? [],
