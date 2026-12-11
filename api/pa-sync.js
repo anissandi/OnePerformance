@@ -701,9 +701,15 @@ export default async function handler(req, res) {
             .join(",")})`
         : "pa_kv_state?select=state_key,state_value";
 
+      // Kirim daftar user HANYA bila diminta (tanpa `keys` = bootstrap penuh, atau
+      // keys menyertakan pa_managed_users_v1). Tanpa ini, setiap refresh KV ikut
+      // mengirim seluruh isi pa_users (~250 KB) dan menjalankan normalisasi PATCH.
+      const wantsUsers =
+        !keysParam || keysParam.split(",").some((k) => k.trim() === "pa_managed_users_v1");
+
       const [kvRes, usersRes] = await Promise.all([
         pgRest(cfg, kvQuery),
-        pgRest(cfg, "pa_users?select=*&order=employee_id.asc"),
+        wantsUsers ? pgRest(cfg, "pa_users?select=*&order=employee_id.asc") : Promise.resolve(null),
       ]);
       const mwRes = keysParam ? null : await pgRest(cfg, "pa_module_windows?select=*");
       const catRes = keysParam ? null : await pgRest(cfg, "pa_master_catalogs?select=*");
@@ -711,13 +717,13 @@ export default async function handler(req, res) {
       const schedRes = keysParam ? null : await pgRest(cfg, "pa_interview_schedules?select=*&order=updated_at.desc");
 
       const kvRows = kvRes.ok ? await kvRes.json() : [];
-      const users = usersRes.ok ? await usersRes.json() : [];
+      const users = usersRes && usersRes.ok ? await usersRes.json() : [];
       const moduleWindows = mwRes && mwRes.ok ? await mwRes.json() : [];
       const masterCatalogs = catRes && catRes.ok ? await catRes.json() : [];
       const calibrationSettings = calSetRes && calSetRes.ok ? await calSetRes.json() : [];
       const interviewSchedules = schedRes && schedRes.ok ? await schedRes.json() : [];
       // Auto-migrate baris pa_users di database yang masih bernama "ASD" / "RSUP ASD" -> "PT RSUP ASD"
-      if (Array.isArray(users) && users.some((u) => u && (u.company === "ASD" || u.company === "RSUP ASD"))) {
+      if (wantsUsers && Array.isArray(users) && users.some((u) => u && (u.company === "ASD" || u.company === "RSUP ASD"))) {
         const nowIso = new Date().toISOString();
         await pgRest(cfg, "pa_users?company=in.(ASD,RSUP%20ASD)", {
           method: "PATCH",
@@ -728,7 +734,7 @@ export default async function handler(req, res) {
         }
       }
       // Auto-normalize pasangan reg_no_ap1 & reg_no_ap2 di pa_users jika salah satu kosong
-      if (Array.isArray(users)) {
+      if (wantsUsers && Array.isArray(users)) {
         const nowIso = new Date().toISOString();
         for (const u of users) {
           if (!u) continue;
@@ -752,11 +758,11 @@ export default async function handler(req, res) {
         }
       }
       return res.status(200).json({
-        ok: kvRes.ok || usersRes.ok,
+        ok: kvRes.ok || Boolean(usersRes && usersRes.ok),
         isServiceRole: cfg.isServiceRole,
         supabaseHost: cfg.url.replace(/^https?:\/\//, ""),
         kvStatus: kvRes.status,
-        usersStatus: usersRes.status,
+        usersStatus: usersRes ? usersRes.status : 0,
         kvStates: Array.isArray(kvRows) ? kvRows : [],
         kvMap,
         users: Array.isArray(users) ? users : [],
